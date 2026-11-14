@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 24), kernel
+As of 2026-11-14 (rev 25), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the user factory image's CP3A Edge TPU firmware at
 `/usr/lib/firmware/updates/google/edgetpu-janeiro.fw`. The plan of record is
@@ -12,7 +12,11 @@ inference is claimed.** The p0a boot now reports `transport: ok` and
 is still missing, so `setup_proven` stays false and the self-test exits 3. The
 second stock run (U400) booted stock Android, but a `user` build gives no root,
 dmesg or vendor files, so its capture is partial and P1a (the stock HAL in the
-vendor chroot) is the live producer route. The 50% charge limit is active.
+vendor chroot) is the live producer route. U403/U404 moved P1a forward: the
+chroot's stale harness was the `cannot open hal` error, the stock HAL's v4
+table loads, and with `/dev/edgetpu` present its `entry[3]` path creates a real
+VII group (24 KiB cmdq, 12 KiB rspq). The gate is still `ok` and the setup is
+still undone; no inference is claimed. The 50% charge limit is active.
 
 Rev 10 first withdrew the KCI-6 route (the driver's enum has no code 6, U269),
 then U276 corrected the reason: with a **mapped** 512 KiB scratch, code 6 with
@@ -28,6 +32,55 @@ firmware up. The stock oracle remains the only *proven* producer; the image's
 only firmware-setup code is the NNAPI DBA HAL (`libdarwinn_dba_hal_runtime.so`,
 `Hal::CreatePredictor`, whose submit takes the global scratches the firmware
 asks for), which this port has never driven.
+
+## 2026-11-14 (U404: the stock HAL creates a real VII group once /dev/edgetpu exists)
+
+`halcall device 15` inside `/var/lib/omamobile-tpu/chroot` first answered
+`entry[3]: 2` and `This root process failed to open /dev/edgetpu. Error: No
+such file or directory.` The chroot had no `/dev` mount. After `mount --bind
+/dev $R/dev`, `ln -sfn janeiro /dev/edgetpu` and the same for
+`/dev/edgetpu-soc`, the call printed the runtime's setup:
+
+```
+runtime wakelock on fd 3: 0
+ioctl fd 3 req 0x4014ed06 -> 0 attr cmdq_kb 24 rspq_kb 12 cmd 48 rsp 24 flags 0x38
+ioctl fd 3 req 0x4008ed05 -> 0 event_id 0 efd 4
+ioctl fd 3 req 0xed08 -> 0
+watch: cq 0xffff... rq 0xffff... 0x6487a25e 0x0 0x3 0x202c53cf ...
+```
+
+and the driver logged `OPEN_DEVICE ret 0`, `finalize: kci_finalized ret 0`,
+`finalize: mailbox_attached 1 context 1`. While the client was alive,
+`/sys/kernel/debug/edgetpu/janeiro/viiq` read:
+
+```
+group vcid=0 context=1 entries=768
+0000: 6487a25e 00000000 00000003 202c53cf 00000000 00000000 00000000 00000000
+```
+
+`entry[3]` does not return; the harness's post-call hold is never reached, so
+run it in the background and read `viiq` while alive. When the client exits the
+group is removed and `viiq` is empty; that is expected. The first word is the
+A14 build id `0x6487a25e` while the phone's firmware is CP3A A17
+(`fw_info=0x5ea28764...`); do not swap firmware on that alone. The gate still
+reads `ok` and the firmware still refuses the command with `Setup is not done
+yet ... type 0` (`0xf000009`); `setup_proven` is false. This boot's one TPU
+power-up was spent by the test; reboot before another device client.
+
+## 2026-11-14 (U403: the stale chroot harness, and the HAL table)
+
+The chroot's `/vendor/bin/edgetpu-run` was the 11,824-byte Nov 6 build, before
+the `hal` mode existed: `edgetpu-run hal` fell through to the model path and
+printed `cannot open hal`. The current `tools/edgetpu-run.c` builds to 72,432
+bytes (`out/tpu-client/edgetpu-run-new`) and is installed as
+`/vendor/bin/edgetpu-run-new`. `hal` prints the version-4 table:
+`GetDarwinnHalFunctions` at `0x16946ec` returns a static table at `0x22b79a8`;
+`[1]` is `0x16946f8`, `[3]` is `0x1694828`, `[20]` is `0x1695180`, and
+`[21..23]` are past the table. The chroot's `liblog.so` and bionic links were
+also pointing at laptop paths; they now point at `/system/lib64/liblog.so` and
+`/apex/com.android.runtime/lib64/bionic/*`. `halcall init` (entry[1] then
+entry[3]) hung before the `/dev` fix with no KCI traffic; it has not been
+retried with `/dev` present. That retry is the next step (TPU-PLAN M1).
 
 ## 2026-11-14 (U402: TPU alive on the p0a rootfs after the CP3A firmware)
 
