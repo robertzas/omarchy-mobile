@@ -42,6 +42,177 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U413 (2026-11-14): servicemanager survives; tachyon's addService does not
+
+The private chroot's `/system/lib64/liblog.so` had its `bl __stack_chk_fail`
+at file offset `0x60d0` (U32's `0x60d4` return address) replaced with a `nop`
+(`1f 20 03 d5`, sha256 `d4703168…`); the untouched copy is `liblog.so.orig`.
+With `libselinuxallow.so` (built with `tools/android-selinux-allow.map`, so its
+21 entry points carry `@@LIBSELINUX_R`) and `libabortmsg.so` preloaded on the
+host side of `chroot`,
+
+    LD_PRELOAD=/system/lib64/libabortmsg.so:/system/lib64/libselinuxallow.so \
+      setsid chroot $R /system/bin/servicemanager /dev/vndbinder
+
+servicemanager **stays up** (pid 9141, then 9549/10004; `SELINUX-SHIM`
+printed, no stack corruption, no abort). A shell wrapper does not work: the
+chroot has no `/system/bin/sh`. The host `chroot` also warns it cannot preload
+the paths; that is noise.
+
+Tachyon behaves differently now: with servicemanager dead it stayed up (U411);
+with servicemanager up it aborts. Under the abort shim:
+
+    ABORT-MSG Check failed: status == STATUS_OK
+    ABORT-SHIM returning
+    libc: Fatal signal 4 (SIGILL)
+
+so its `AServiceManager_addService` returned non-OK (the SIGILL is the abort
+shim returning by design). Installing the repo's
+`device/cheetah/tpu-vintf-manifest.xml` at `$R/vendor/etc/vintf/manifest.xml`
+(package-scoped `com.google.edgetpu` and `com.google.edgetpu.tachyon`, the U40
+schema) before servicemanager started did not change it, and servicemanager
+logs no `Found`/`register` line. Next: make the lazysvc shim print the real
+`AStatus` from `AServiceManager_addService` and run servicemanager with `-v`.
+
+No TPU client ran in this boot after chain7 (its one power-up), and
+`omamobile-bootctl dump /dev/sdd1` reads slot b `active: yes, successful: no,
+retry-count: 2`, so no reboot was spent on a chain test.
+
+## U412 (2026-11-14): slot B's boot marker is refused on this bootloader
+
+`omamobile-boot-success` fails on every boot with
+
+    omamobile-bootctl: devinfo version 3.19 is not the verified 3.15 layout; refusing to write
+
+so slot B is never marked successful. Each reboot therefore spends one of
+ABL's three tries, and the 2026-11-14 fallback into slot A's stock recovery
+(the build `CP41.260702.001`, bootloader `cloudripper-17.0-16466937`) is what
+that looks like when they run out; `fastboot --set-active=b` + `fastboot
+reboot` recovered Arch in about 20 s. Instance: the phone booted
+`reboot,recovery`, `slot-successful:b` read `no`, retry-count 0. Until the
+device package verifies the 3.19 layout: keep reboots few, prefer
+`bin/omamobile push` (it does not clear the flag), never test an unproven
+image, and do not write `devinfo` by hand.
+
+## U411 (2026-11-14): the Tachyon chain in the CP3A chroot
+
+The p0a reinstall removed `/usr/lib/omamobile-vendor/edgetpu/root` and
+`/root/tpu-*`; the chain was rebuilt in `/var/lib/omamobile-tpu/chroot`.
+
+- binderfs: `mkdir -p /dev/binderfs` (the mount point did not exist), then
+  `mount -t binder binder /dev/binderfs` gives `binder` (507:0), `hwbinder`
+  (507:2), `vndbinder` (507:3) and `binder-control`. Bind it into the chroot and
+  mount `/proc` there.
+- Shims from `tools/android-*.c` built with the pinned clang (aarch64-linux-
+  android30, `-shared -fPIC -nostdlib`): nosid, lazysvc, permission, vlog,
+  stackchk, an empty `libc_malloc_hooks.so` (bionic asks for
+  `hooks_initialize` and continues), and the chroot already had
+  `libpropsshim.so`. `android-segv-shim.c` does not build against this clang
+  (`mcontext_t` has no `pc`/`regs`).
+- `com.google.edgetpu.tachyon-service` **runs and stays up** with no preload
+  once `/proc` is mounted (pid confirmed after 12 s and after 3 s in the
+  chain). It aborted earlier only because `/proc/self/cmdline` was missing.
+- `vendor.google.edgetpu_app_service@1.0-service` cannot link:
+  `com.google.edgetpu_app_service-V6-ndk.so` is not in the CP3A vendor or
+  system_ext images (they ship V3 only).
+- `servicemanager` aborts with `stack corruption detected (-fstack-protector)`.
+  U32/U37 found the cause: the stock `liblog.so`'s hidden-alias path. The fix
+  is a `liblog.so` rebuilt from `tools/android-log-stderr.c`, but it must carry
+  the stock **versions**: `readelf -V liblog.so.orig` lists `LIBLOG`,
+  `LIBLOG_L/M/O/Q/R`, `LIBLOG_37`, `LIBLOG_PRIVATE`, `LIBC`, `LIBC_N`;
+  `libbase.so` needs `LIBLOG_M` and `LIBLOG_R`, `servicemanager` needs
+  `LIBLOG`. A plain build is rejected with `cannot find "liblog.so" from
+  verneed[0]`. The next attempt needs `.symver` aliases per version.
+- With the chain partially up (tachyon running, servicemanager dead), the CP3A
+  HAL's finalize logs `mailbox_attached 1 context 1` (U408's was detachable and
+  unattached) but still submits no VII element; no gate line; gate `ok`,
+  `spent:false`. The stock `liblog.so` was restored afterwards
+  (`liblog.so.orig`).
+
+## U405-U410 (2026-11-14): the CP3A pair, and a detachable group that waits
+
+Commands and outputs of the rev-61 strides. The full status text is in
+TPU-STATUS.md; this is the evidence row.
+
+### U405: `entry[1]` hangs with `/dev` present
+
+`halcall init` on a fresh boot (`spent:false`, gate `ok`, CP2A firmware) printed
+`hal table 0xffffb36e29a8 version 4` and then mmaps only; no `entry[1]` status
+line in 40 s, empty `viiq`, no KCI traffic, `spent:false` after the timeout.
+Entry[1] blocks before it opens the device. Do not retry without a new
+instrument.
+
+### U406: the running pair was CP2A
+
+- `/var/lib/omamobile-tpu/chroot/SOURCE` =
+  `google/cheetah/cheetah:17/CP2A.260705.006/15641320:user/release-keys`.
+- The firmware rev 60 ran: 985,344 B, sha256
+  `145993a4e300c64d95f5d811008062f47c083f17ed649f5c046d44eb23160b21` (the CP2A
+  image; the same file U55 called the A14 pair).
+- `out/vendor-chroot-edgetpu/root/vendor/lib64/libdarwinn_hal.so` sha256
+  `7c0d3c8af686da5adef94d99e9d11754e1046918172840f54413e58e85564203`, 37,089,408 B.
+
+### U407: the CP3A firmware loads and powers up
+
+Installed `out/tpu-fw/cp3a-factory-edgetpu-janeiro.fw` (1,039,168 B, sha256
+`7ea9100f…`) as `/usr/lib/firmware/updates/google/edgetpu-janeiro.fw`
+(`…fw.cp2a` kept), then stopped the modem and rebooted. Boot log (dmesg):
+
+    edgetpu janeiro: loaded prod firmware (1.0 925724637)
+    edgetpu janeiro: power-up ok: PSM0_STATUS=0x4b27091 PSM1_STATUS=0xe893 LPM_CONTROL=0x148 …
+    edgetpu janeiro: kci_send code 11 tpu_addr 0x1015c000 size 16 len 0 -> 0
+
+`omamobile-tpu --json`: `fw_info=b7dc1f6a0000000003000000dd6f2d37`,
+`transport:"ok"`, `spent:false`, `setup_proven:false`.
+
+### U408: the matched CP3A HAL sends nothing
+
+With the CP3A `libdarwinn_hal.so` (33,448,672 B, sha256 `6c0bb7dd…`),
+`libedgetpu_util.so` and `libtachyon_core.so` installed in the chroot and
+`/dev` bind-mounted, `halcall device 30` printed the group creation, the event
+registration, the finalize and the queue watch, then nothing:
+
+    runtime wakelock on fd 3: 0
+    ioctl fd 3 req 0x4014ed06 -> 0 attr cmdq_kb 24 rspq_kb 12 cmd 48 rsp 24 flags 0x38
+    ioctl fd 3 req 0x4008ed05 -> 0 event_id 0 efd 4
+    ioctl fd 3 req 0xed08 -> 0
+    watch: cq … 0x6a1fdcb7 0x0 0x3 0x372d6fdd 0x0 …
+
+The driver logged `finalize: detachable 1 wakelock 1 context 1073741824`,
+`edgetpu_mailbox_init_vii: pasid 1 mailbox 1` (cmdq iova `0x1015c000`) and
+`OPEN_DEVICE ret 0`; there is **no** `mailbox_attached` line, **no** VII
+submission, and **no** gate line. The gate stayed `ok`, `spent:false`. The four
+words in slot 0 are the firmware-info reply read little-endian
+(`b7dc1f6a` -> `6a1fdcb7`, `dd6f2d37` -> `372d6fdd`).
+
+### U409: the CP3A factory files
+
+Extracted from the owner's image with `debugfs` (vendor.img is ext4, not
+sparse; vendor_dlkm.img holds the modules flat in `/lib/modules`):
+`libdarwinn_hal.so` 33,448,672 B, `libedgetpu_util.so` 3,587,336 B,
+`libtachyon_core.so` 1,015,720 B, `libedgetpu_tflite_compiler.so` 64,810,592 B,
+`/firmware/google/edgetpu-janeiro.fw` 1,039,168 B (TPUF length `0xfcb40`,
+image config `… 02 03 …`), `vendor_dlkm/janeiro.ko` 438,664 B,
+`vendor_dlkm/gxp.ko` 687,688 B. The CP3A HAL's `GetDarwinnHalFunctions` is at
+`0x152f9ec` and `Firmware setup failed for commands[%d]…` at file offset
+`0x1a098e`.
+
+### U410: neither HAL nor driver is the A17 producer
+
+- `nm janeiro.ko | grep edgetpu_kci` has the same KCI set as the mainline
+  driver; no setup function. `llvm-objdump -d
+  --disassemble-symbols=mobile_firmware_setup_buffer janeiro.ko` shows the GSA
+  authenticate, the `TPUF` magic check and the IOMMU mappings - the image load,
+  not a VII/KCI setup send.
+- The CP3A HAL leaves a **detachable** group finalized with no mailbox attach
+  and blocks. That is the shape of a client waiting for the Tachyon/GXP side,
+  not of a producer.
+
+Next: P4, the Tachyon chain. The p0a reinstall removed
+`/usr/lib/omamobile-vendor/edgetpu/root` and `/root/tpu-*`; the chain must be
+rebuilt from `tools/tpu-exec.py`, `tools/tpu-hold.c`, the `tools/android-*`
+shims and the CP3A chroot's own service binaries. No inference.
+
 ## U402 (2026-11-14): TPU alive on the p0a rootfs after the CP3A firmware
 
 The user's factory image (`cheetah-cp3a.261005.002.a1`) supplied

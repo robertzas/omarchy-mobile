@@ -2,6 +2,23 @@
 
 Findings from real hardware, newest first. `BRINGUP-M1.md` is the research map written before first boot.
 
+## 2026-11-14: the TPU's CP2A/CP3A pair, and the matched A17 stack
+
+- **The TPU ran a mismatched generation pair until today.** The vendor chroot's
+  `SOURCE` is `CP2A.260705.006`; its `libdarwinn_hal.so` is 37,089,408 B and the
+  firmware in `/usr/lib/firmware/updates/google/` was the CP2A image (985,344 B,
+  sha256 `145993a4…`). The owner's CP3A factory image ships a different HAL
+  (33,448,672 B) and a larger firmware (1,039,168 B, sha256 `7ea9100f…`).
+- **The CP3A firmware loads on the mainline driver** [V]: after the swap (a
+  clean reboot with the modem stopped), `power-up ok`, KCI 11 -> 0,
+  `fw_info=b7dc1f6a0000000003000000dd6f2d37`, `transport: ok`, `spent:false`.
+  Keep the CP2A file as `…fw.cp2a`.
+- **The matched CP3A HAL still does not send the setup** [V]: `entry[3]`
+  creates the group, finalizes it `detachable 1` with no mailbox attach, and
+  blocks; no VII element and no gate line. The queue's first slot is the
+  firmware-info reply. The shipped `janeiro.ko` has no setup sender either, so
+  the A17 setup is the Tachyon/GXP path's. [TPU-PLAN](TPU-PLAN.md) P4.
+
 ## 2026-11-13: the release kernel kernel-2026.11.13 boots, power off stays off, double tap wakes from sleep
 
 `kernel-2026.11.13` is linux-omarchy-mobile's `omamobile` at `36d61a33795b`:

@@ -18,6 +18,148 @@ table loads, and with `/dev/edgetpu` present its `entry[3]` path creates a real
 VII group (24 KiB cmdq, 12 KiB rspq). The gate is still `ok` and the setup is
 still undone; no inference is claimed. The 50% charge limit is active.
 
+## 2026-11-14 (U413: servicemanager stays up with the patched liblog and the
+## versioned SELinux shim)
+
+The stock `liblog.so` in the private chroot has its `bl __stack_chk_fail` at
+file offset `0x60d0` (U32's `0x60d4` return address) replaced with a `nop`
+(`1f 20 03 d5`; sha256 `d4703168…`), with the untouched copy kept as
+`liblog.so.orig`. On top of that, servicemanager runs with
+`LD_PRELOAD=/system/lib64/libabortmsg.so:/system/lib64/libselinuxallow.so`
+(the latter built with `tools/android-selinux-allow.map`, so its symbols carry
+`@@LIBSELINUX_R` as the vendor lib does) and **stays up** (pid 9141, no
+`stack corruption detected`, `SELINUX-SHIM` printed). The preload is set on the host side of `chroot`(`LD_PRELOAD=… setsid chroot $R /system/bin/servicemanager /dev/vndbinder`),
+which passes the paths through; the host `chroot` also warns that it cannot
+preload them itself, which is noise. A shell wrapper does not work (the chroot
+has no `/system/bin/sh`).
+
+With servicemanager up, `com.google.edgetpu.tachyon-service` now **aborts**
+(it stayed up when servicemanager was dead): under the abort shim it prints
+`Check failed: status == STATUS_OK` - its own `addService` returned non-OK.
+The repo's `device/cheetah/tpu-vintf-manifest.xml` was installed at
+`$R/vendor/etc/vintf/manifest.xml` (package-scoped `com.google.edgetpu` and
+`com.google.edgetpu.tachyon`, the U40 schema) before servicemanager started,
+and it still aborts; servicemanager logs no `Found`/`register` line at all.
+Next: make the lazysvc shim print the real `AStatus` from
+`AServiceManager_addService` (U71's ambiguity), run servicemanager with `-v`,
+and confirm its manifest path is the one installed. No TPU client ran: this
+boot's power-up was spent on chain7, and slot B has two tries left.
+
+## 2026-11-14 (U412: the boot-success marker is refused; keep reboots few)
+
+`omamobile-boot-success.service` fails on every boot of this bootloader
+(`cloudripper-17.0-16466937`): `omamobile-bootctl: devinfo version 3.19 is not
+the verified 3.15 layout; refusing to write`. So slot B stays unmarked and each
+reboot spends one of ABL's three tries; the 2026-11-14 fallback to slot A's
+stock recovery happened that way and was recovered with
+`fastboot --set-active=b` + `fastboot reboot`. `omamobile-bootctl dump
+/dev/sdd1` (read-only) on 2026-11-14: slot a active no/successful yes/retry 0;
+**slot b active yes/successful no/retry-count 2**, fastboot-ok no. Do not write
+devinfo by hand; the fix is the device package verifying the 3.19 layout. Until
+then: few reboots, `push` rather than a fastboot write, and no unproven image.
+
+## 2026-11-14 (U411: the Tachyon chain runs in the CP3A chroot; the HAL
+## attaches but still sends nothing)
+
+The p0a reinstall wiped `/usr/lib/omamobile-vendor/edgetpu/root` and
+`/root/tpu-*`, so the chain was rebuilt inside `/var/lib/omamobile-tpu/chroot`:
+binderfs mounted at `/dev/binderfs` (mkdir first, then `mount -t binder binder`),
+bound into the chroot, `/proc` mounted, `/dev` bound with `edgetpu -> janeiro`,
+and the shims built from `tools/android-*.c` (nosid, lazysvc, permission, vlog,
+stackchk, an empty `libc_malloc_hooks.so`, and `libpropsshim.so` was already
+there). The CP3A `com.google.edgetpu.tachyon-service` **runs and stays up**
+without any preload once `/proc` is mounted (12 s, then 3 s in the chain); the
+app service cannot link (`com.google.edgetpu_app_service-V6-ndk.so` is not in
+the CP3A images, which ship V3). `servicemanager` aborts with
+`stack corruption detected (-fstack-protector)`; TPU-HISTORY U32/U37 found the
+cause: it is the stock `liblog.so`'s hidden-alias path, and the fix is a
+`liblog.so` rebuilt from `tools/android-log-stderr.c`. That shim must carry the
+stock symbol **versions** - a plain build is rejected with `cannot find
+"liblog.so" from verneed[0]` - so it needs a version script from the stock
+`liblog.so.orig`'s version names (the next step). With the chain up (tachyon
+running, servicemanager not yet), the CP3A HAL's finalize now logs
+`mailbox_attached 1 context 1` (U408's was detachable and unattached), but it
+still submits no VII element, the firmware logs no gate line and the gate stays
+`ok`/`spent:false`. No inference.
+
+## 2026-11-14 (U410: the CP3A HAL leaves a detachable group and waits; the
+## Tachyon path is the lead)
+
+The matched CP3A HAL's `halcall device` (U408) creates the group, registers
+event 0, finalizes, and then **blocks**. The driver logs
+`finalize: detachable 1 wakelock 1 context 1073741824` and **no**
+`mailbox_attached` line; no VII element is submitted and the firmware logs no
+gate line. The group's command queue slot 0 holds the firmware-info reply bytes
+(`6a1fdcb7 00000000 03000000 372d6fdd`, i.e. `fw_info=b7dc1f6a…` read as
+little-endian words), written after `OPEN_DEVICE`. So on A17 the HAL does not
+produce the setup: it waits for the Tachyon/GXP path to attach and set the TPU
+up. Offline, the CP3A vendor `janeiro.ko` (from `vendor_dlkm.img`, 438,664 B)
+has no setup-sender symbol: its `mobile_firmware_setup_buffer` is the image
+load only (GSA authenticate, `TPUF` magic check, mappings). P2's
+"driver-sends-it" hypothesis is therefore disfavoured; P4 (GXP/Tachyon) is the
+lead. No inference.
+
+## 2026-11-14 (U409: the CP3A factory files, extracted)
+
+From the owner's CP3A factory image
+(`~/omamobile-kernel/downloads/cheetah-cp3a.261005.002.a1-factory-5b5b06ad.zip`,
+vendor.img read with debugfs): `libdarwinn_hal.so` 33,448,672 B (sha256
+`6c0bb7dd…`), `libedgetpu_util.so` 3,587,336 B, `libtachyon_core.so`
+1,015,720 B, `libedgetpu_tflite_compiler.so` 64,810,592 B, and
+`/firmware/google/edgetpu-janeiro.fw` 1,039,168 B (sha256 `7ea9100f…`, TPUF
+declared length `0xfcb40`, image config words `…02 03…`). The CP2A chroot's
+HAL is 37,089,408 B (sha256 `7c0d3c8a…`) and the firmware rev 60 ran is
+985,344 B (sha256 `145993a4…`, declared length `0xef900`). The CP3A HAL's
+`GetDarwinnHalFunctions` is at `0x152f9ec` (the CP2A one is `0x16946ec`), and
+`Firmware setup failed for commands[%d]…` is at file offset `0x1a098e`.
+
+## 2026-11-14 (U408: the matched CP3A HAL sends nothing)
+
+With the CP3A firmware and the CP3A vendor libs installed, `halcall device 30`
+created and finalized the group exactly as U404, then stopped:
+
+    runtime wakelock on fd 3: 0
+    ioctl fd 3 req 0x4014ed06 -> 0 attr cmdq_kb 24 rspq_kb 12 cmd 48 rsp 24 flags 0x38
+    ioctl fd 3 req 0x4008ed05 -> 0 event_id 0 efd 4
+    ioctl fd 3 req 0xed08 -> 0
+    watch: cq ... 0x6a1fdcb7 0x0 0x3 0x372d6fdd 0x0 ...
+
+and the driver: `finalize: detachable 1 wakelock 1 context 1073741824`,
+`edgetpu_mailbox_init_vii: pasid 1 mailbox 1` (cmdq iova `0x1015c000`), then
+`OPEN_DEVICE ret 0`. There is no command submission, no `mailbox_attached`
+line, no gate line, and the gate stayed `ok` with `spent:false`. The first
+word of slot 0 is the firmware-info reply (`0xb7dc1f6a` byte-reversed).
+
+## 2026-11-14 (U407: the CP3A firmware loads and powers up)
+
+The CP3A factory firmware was installed at
+`/usr/lib/firmware/updates/google/edgetpu-janeiro.fw` (the `updates/` path
+shadows the base one, U378), with `…fw.cp2a` kept beside it. A clean reboot
+(modern stopped first) came up with `power-up ok: PSM0_STATUS=0x4b27091 …`,
+`loaded prod firmware (1.0 925724637)`, KCI 11 -> 0, `fw_info`
+`b7dc1f6a0000000003000000dd6f2d37`, `transport: ok`, `spent:false`,
+`setup_proven:false`. So the newer firmware is compatible with the mainline
+driver's mobile-firmware path; the swap itself changed only `fw_info`.
+
+## 2026-11-14 (U406: the running pair was CP2A, not CP3A)
+
+The chroot's `SOURCE` reads
+`google/cheetah/cheetah:17/CP2A.260705.006/15641320:user/release-keys`, and the
+firmware rev 60 ran (sha256 `145993a4…`, 985,344 B) is the CP2A image. The
+CP3A factory image ships a different HAL (33,448,672 B) and firmware
+(1,039,168 B), so every "the A14 HAL against the A17 firmware" comparison in
+rev 60 compared two different generations. This revision's first stride is to
+test the matching CP3A pair (U407-U408).
+
+## 2026-11-14 (U405: entry[1] hangs even with /dev present)
+
+`halcall init` on a fresh boot (`spent:false`, gate `ok`, CP2A firmware) printed
+the version-4 table and then only mmaps; no `entry[1]` status line, no group,
+empty `viiq`, no KCI traffic, and `spent:false` after the `timeout 40` killed
+it. So entry[1] blocks before opening the device and is not the setup
+producer; do not retry it without new instrumentation (U403's next step is
+answered).
+
 Rev 10 first withdrew the KCI-6 route (the driver's enum has no code 6, U269),
 then U276 corrected the reason: with a **mapped** 512 KiB scratch, code 6 with
 the U262 command answers `12` (`UNIMPLEMENTED`), not `3`. The firmware does
