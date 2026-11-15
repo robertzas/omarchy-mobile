@@ -1,22 +1,22 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 74): **the chain runs on one binder domain and every
-service registers; `Hal::Create` still returns 2, and the firmware's one-time
-setup still has no producer.** U452 supersedes U451's app-service paragraph:
-its `Check failed: status == STATUS_OK` was the SYST/VNDR parcel mismatch (the
-system servicemanager had loaded the vendor libbinder), not a missing
-servicemanager. With the system manager, app service, DBA, vendor service,
-Tachyon, power HAL and HAL on `/dev/binder` (system libbinder) and the vendor
-manager on the vendor copy, the vendor/app/DBA registrations and the HAL's
-Power HAL lookup pass. The HAL still logs `Non-ok status from HAL: 2`,
-`hal_ == nullptr` and a CompilerSpawner EOF, and the app service never opens
-`/dev/edgetpu`; its strings point at the vendor-service connection and
-`/dev/gxp` permission. The NNAPI client still waits for `IDevice/default`
-(the HAL's instance is `google-edgetpu`). No model has run and no inference is
-claimed. Next: load `gxp.ko`, give `/dev/gxp` group 1000 mode 0660 and bind it
-into the chroot (`/dev/gxp` is absent on the current boot), then the
-gxp/vendor-service create path and the wrapper's `Hal::Create`.
+Status (2026-11-15, rev 75): **the app-service permission wall is solved for
+bring-up and both the HAL and the TFLite delegate reach the firmware; the
+firmware's one-time setup is the only remaining blocker.** U453 supersedes
+U452's "the app service never opens `/dev/edgetpu`": the private app-service
+binary's `getEdgeTpuFd` is patched at two points (the `IsCurrentAppAllowed`
+status branch and its 5 s `package_native` wait), so it opens `/dev/edgetpu`
+and returns the fd. The HAL's `Hal::Create` now goes on to
+`Sync VII command failed: error_code=9; Firmware setup failed for
+commands[0]`, and the delegate, run on the system binder domain with
+`TPU_LP="$SYS_LP"`, gets the fd and sends the same sync; the firmware's
+`Setup is not done yet ... type 0` gate (KCI 9 `FAILED_PRECONDITION`) is the
+wall. The HAL still logs `Non-ok status from HAL: 2`, `hal_ == nullptr` and a
+CompilerSpawner EOF; the app service's `getDspFd` remains the gxp stub and
+`/dev/gxp` is absent. No model has run and no inference is claimed. Next: the
+firmware setup producer (G0a's handler, G0c/G0e's chain, the stock oracle),
+not the app-service permission.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -146,6 +146,12 @@ Ghidra on `libdarwinn_dba_hal_runtime.so`, with the ELF image base fixed
   `VirtualDevice::Setup` is the same sync. The `error_code=9` lines in the
   chain log are the HAL's `file.cc:1506`/`VirtualDevice::Setup`, not the
   DBA's; U447's "the DBA sends the setup" is withdrawn.
+- **U453: the delegate reaches the same sync.** With the app service's
+  `getEdgeTpuFd` patched and the delegate on the system binder domain, the
+  delegate's create gets a device fd and sends the runtime's type-0 sync; the
+  firmware answers KCI 9 with `Setup is not done yet ... type 0`. The
+  app-service permission is therefore no longer the blocker; the firmware
+  setup is.
 
 ### 2.4 What is not the setup (refuted; do not repeat)
 
@@ -214,6 +220,13 @@ flatbuffer`. A `T10=5` run with the 24-byte scratch descriptor also gated.
 This repeats U18's all-`0xFF` control at every byte: the gate precedes the
 payload parse, so the `%d` is a constant or a per-context state. The payload
 and element-header routes are closed; G0a/G0c are next.
+
+**U453: the delegate now produces the sync, not the setup.** The delegate's
+create (system binder domain, `TPU_LP="$SYS_LP"`) gets the fd from the
+patched app service and sends the runtime's type-0 sync; the firmware refuses
+it with KCI 9 exactly as it refuses the HAL's. `gate_lines` 1 -> 4 on the
+run. The next producer to find is the firmware's own type-5 setup command
+with its global scratches (U262, G0a), not another app-service or sync path.
 
 ### 2.6 The stock chain
 
@@ -508,6 +521,27 @@ writes `/var/lib/omamobile/tpu-setup-proven`.
 - **U452: do not trust the old 0x14d9a24/0x14e0380 Ghidra addresses.** They are
   not function entries; `SetupFirmware` is `FUN_01432154` and its per-command
   sync is `FUN_014325b4` in the CP3A HAL, found from their log strings.
+- **U453: the app service's `getEdgeTpuFd` is patched for bring-up, not
+  committed.** Two 4-byte changes in the private
+  `out/tpu-client/edgetpu_app_service.nocheck` (sha256 `96696acd...`): at
+  `0x8414` the `IsCurrentAppAllowed` call `97ffff33` becomes `f9000bff`
+  (`str xzr, [sp, #0x10]`, a null OK status) and at `0x841c` the status
+  branch `b4000394` becomes `14000004` (`b 0x842c`, the open). The first
+  attempted encoding `f90007ff` stores at `[sp, #8]`, leaves the status
+  garbage and aborts the app service in `AStatus_delete`; use `f9000bff`.
+  The original is `642bce25...`; keep it as `.642bce.orig`. Never commit the
+  binary.
+- **U453: the app service must stay on `/dev/binder` with the system
+  libbinder.** A vendor-domain copy cannot link: the system `libsensor.so`
+  imports `IPermissionController` from the system libbinder (U445).
+- **U453: run the delegate with `TPU_LP="$SYS_LP"`.** The chain's services
+  are on the system domain (U452); a vendor-first path makes the delegate
+  look on `/dev/vndbinder` for `IEdgeTpuAppService` and fail with status 13.
+  The system-first path is what lets its `getEdgeTpuFd` reach the app
+  service and send the sync.
+- **U453: copy `libnometrics.so` into `/system/lib64`.** The delegate's
+  `DELEGATE_PRELOAD` names the system path; the stock chroot only ships
+  `/vendor/lib64/libnometrics.so`. The chain copies it when absent.
 - **U451: do not read the NNAPI wait as a HAL service failure.** The client
   waits for `IDevice/default`; the HAL's instance is `google-edgetpu`, and the
   chroot runs no system servicemanager.

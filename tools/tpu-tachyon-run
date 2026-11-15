@@ -230,6 +230,11 @@ cp /root/libpermissionshim.so "$R/system/lib64/libpermissionshim.so" 2>/dev/null
 # The DBA service's serving-thread shim (U284). Without it the DBA aborts in
 # libperfmgr and never sends the firmware's one-time setup command (U447).
 cp /root/libdbaserve.so "$R/system/lib64/libdbaserve.so" 2>/dev/null
+# The delegate's preload names /system/lib64/libnometrics.so; the stock chroot
+# only ships the vendor copy (the DBA preload uses that). Without this copy the
+# delegate fails to link before it ever reaches the app service (U453).
+[ -e "$R/system/lib64/libnometrics.so" ] || \
+	cp "$R/vendor/lib64/libnometrics.so" "$R/system/lib64/libnometrics.so" 2>/dev/null
 
 # U451/U452: the app service's system libbinder opens /dev/binder (its NDK's
 # compile-time default) and needs the system libraries for its libsensor
@@ -413,6 +418,11 @@ TPU_LP="$SYS_LP" \
 	tpud 1000 "$APP_PRELOAD" /system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
 sleep 3
 echo "app service pid: $(pgrep -f vendor.google.edgetpu_app_service | head -1)" >>"$LOG"
+# U453: the app service stays on the system domain. A vendor-domain copy
+# cannot link at all: the system libsensor.so it imports needs
+# IPermissionController from the system libbinder, which the vendor libbinder
+# does not export (U445). The delegate therefore runs with SYS_LP below, so
+# its lookups use /dev/binder with the rest of the chain.
 
 log "edgetpu dba service"
 # The DBA service publishes com.google.edgetpu.dba.IDevice/default and links
@@ -526,7 +536,12 @@ elif [ "${BT:-0}" = "1" ]; then
 	kill "$dpid" 2>/dev/null
 	wait "$dpid" 2>/dev/null
 else
-	timeout 25 python3 -c "$PY" "$DUID" "$DELEGATE_PRELOAD" \
+	# U453: the app service, vendor service and Tachyon are on the system
+	# binder domain (U452), and the app service cannot run on the vendor one
+	# (libsensor.so needs the system libbinder's IPermissionController). Run
+	# the delegate with SYS_LP too; otherwise its lookups go to
+	# /dev/vndbinder, find no IEdgeTpuAppService, and create returns 13.
+	TPU_LP="$SYS_LP" timeout 25 python3 -c "$PY" "$DUID" "$DELEGATE_PRELOAD" \
 		/vendor/bin/edgetpu-run /vendor/etc/model.tflite >>"$LOG" 2>&1
 	echo "delegate rc: $?" >>"$LOG"
 fi

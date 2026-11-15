@@ -108,6 +108,37 @@ static const char *get_platform_value(void)
 {
 	return is_tachyon_service() ? TACHYON_PLATFORM_VALUE : platform_value;
 }
+
+/* The Edge TPU app service asks whether the calling app is allowed. With no
+ * system_server there is no package_native service, so its PackageManager
+ * check ends in "Failed to connect to package_native." and the HAL's
+ * getEdgeTpuFd fails before the app service opens /dev/edgetpu. The service
+ * has its own dev-build escapes: ro.build.type userdebug/eng, ro.build.tags
+ * dev-keys, and vendor.edgetpu.service.allow_unlisted_app=true (it logs
+ * "Proceed anyways since allow_unlisted_app is set to true"). Answer them for
+ * this process alone; every other service keeps stock's values. */
+static int is_app_service(void)
+{
+	static int cached = -1;
+	char buf[256];
+	long fd, n;
+
+	if (cached >= 0)
+		return cached;
+	cached = 0;
+	fd = syscall4(56 /* openat */, -100 /* AT_FDCWD */,
+		      (long)"/proc/self/cmdline", 0, 0);
+	if (fd < 0)
+		return 0;
+	n = syscall4(63 /* read */, fd, (long)buf, sizeof(buf) - 1, 0);
+	syscall4(57 /* close */, fd, 0, 0, 0);
+	if (n <= 0)
+		return 0;
+	buf[n] = 0;
+	cached = contains(buf, "edgetpu_app_service");
+	return cached;
+}
+
 static const char empty_value[] = "";
 /* The tachyon service sets its core VLOG level from this property. Level 2
  * logs the core's command dispatch and firmware-setup path; level 3 adds the
@@ -136,11 +167,31 @@ static int is_name(const char *name, const char *want)
 	return name[i] == want[i];
 }
 
+static const char app_build_type[] = "userdebug";
+static const char app_build_tags[] = "dev-keys";
+static const char app_allow_unlisted[] = "true";
+
+static const char *app_property(const char *name)
+{
+	if (!name || !is_app_service())
+		return 0;
+	if (is_name(name, "ro.build.type"))
+		return app_build_type;
+	if (is_name(name, "ro.build.tags"))
+		return app_build_tags;
+	if (is_name(name, "vendor.edgetpu.service.allow_unlisted_app"))
+		return app_allow_unlisted;
+	return 0;
+}
+
 int __system_property_get(const char *name, char *value)
 {
 	const char *v = "1";
+	const char *app = app_property(name);
 
-	if (name && is_name(name, "servicemanager.ready"))
+	if (app)
+		v = app;
+	else if (name && is_name(name, "servicemanager.ready"))
 		v = "true";
 	else if (name && is_name(name, "ro.build.version.sdk"))
 		v = sdk_value;
@@ -163,9 +214,12 @@ const void *__system_property_find(const char *name)
 int __system_property_read_callback(const void *pi, void (*cb)(void *, const char *, const char *, uint32_t), void *cookie)
 {
 	const char *value = "1";
+	const char *app = app_property(last_name);
 
 	(void)pi;
-	if (is_name(last_name, "servicemanager.ready"))
+	if (app)
+		value = app;
+	else if (is_name(last_name, "servicemanager.ready"))
 		value = "true";
 	else if (is_name(last_name, "ro.build.version.sdk"))
 		value = sdk_value;

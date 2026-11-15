@@ -1,24 +1,23 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 74.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 74) and
-`device/cheetah/TPU-STATUS.md` (U452 at the top). The full log is
+**2026-11-15, rev 75.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 75) and
+`device/cheetah/TPU-STATUS.md` (U453 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
-claimed.** The chain now runs on one binder domain: the system servicemanager,
-app service (uid 1000), DBA, vendor service, Tachyon, power HAL and Darwinn
-HAL (uid 10000) all use the system libbinder on `/dev/binder`, and the vendor
-servicemanager keeps the vendor copy. Every registration passes and the HAL
-connects to the Power HAL, but `Hal::Create` still returns 2, `hal_` is null,
-the CompilerSpawner gets an EOF, and the app service never opens
-`/dev/edgetpu`. Its strings name the next checks: "Failed to connect to
-EdgeTPU vendor service.", "Failed to open EdgeTPU device fd: " and "Edgetpu
-app service does not have permission to access gxp device". On this boot
-`/dev/gxp` is absent and `gxp.ko` is not loaded; load the module and set the
-node to root:1000 0660 (the chain binds it into the chroot) before the next
-run. The firmware's one-time setup still has no producer.
+claimed.** The chain runs on the system binder domain (`SYS_LP`), with the
+vendor servicemanager on the vendor copy. The app service's `getEdgeTpuFd`
+is patched for bring-up (two 4-byte changes in the private chroot binary) and
+opens `/dev/edgetpu` without the `package_native` wait; the HAL's
+`Hal::Create` and the TFLite delegate both get the device fd and send the
+runtime's type-0 sync, and the firmware refuses both with KCI 9
+`FAILED_PRECONDITION` / `Setup is not done yet ... type 0`. The firmware's
+one-time type-5 setup with global scratches (U262) is the only remaining
+blocker on this path. The HAL still logs `Non-ok status from HAL: 2`,
+`hal_ == nullptr` and a CompilerSpawner EOF; the app service's `getDspFd`
+remains the gxp stub and `/dev/gxp` is absent on this boot.
 
 ## 0. The correction that matters (U440)
 
@@ -89,10 +88,11 @@ the payload schema is what is missing.
 - **The chain is fully up on the current boot**: system servicemanager, power
   HAL, vendor, tachyon, app service, DBA, HAL, all on `/dev/binder` with the
   system libbinder (U452). Every registration passes; the HAL connects to the
-  power HAL; `Hal::Create` still returns 2 and the app service never opens
-  `/dev/edgetpu` (the gxp/vendor-service path). `/dev/gxp` is absent and
-  `gxp.ko` is not loaded on this boot; load it before the next chain. No
-  `IDevice/default` is registered.
+  power HAL. The app service's `getEdgeTpuFd` is patched for bring-up (U453)
+  and opens `/dev/edgetpu`; the HAL and the delegate reach the firmware's
+  KCI 9 setup gate. The HAL still returns 2 with `hal_ == nullptr` and a
+  CompilerSpawner EOF (the gxp/vendor-service path), and `/dev/gxp` is absent
+  and `gxp.ko` is not loaded on this boot. No `IDevice/default` is registered.
 - **The NNAPI client loads** with the stub `libstatssocket.so` and reaches
   `DeviceManager::findAvailableDevices`; it waits for the missing HAL service.
   The runtime is not the blocker; the setup is.
@@ -114,8 +114,22 @@ come up; with the map held the HAL's create returns 2 (the GXP's VD 1), and
 releasing the map reset the phone. The app service stays on `/dev/binder`
 (its addService finds no servicemanager; the HAL's connector status 2); the
 NNAPI client waits for `IDevice/default` (the HAL's instance is
-`google-edgetpu`). The next step is G0a's offline type-1 handler, the A17
-HAL's serializer payload and the stock slot-A oracle.
+`google-edgetpu`). **Result (U453): the app-service permission wall is gone; the delegate
+reaches the firmware.** Two 4-byte patches in the private app service binary:
+at `0x8414` the `IsCurrentAppAllowed` call (`97ffff33`) becomes `f9000bff`
+(`str xzr, [sp, #0x10]`, a null OK status), and at `0x841c` the status branch
+(`b4000394`) becomes `14000004` (`b 0x842c`, the open). The first encoding
+`f90007ff` stores at `[sp, #8]`, leaves the status garbage and aborts the app
+service in `AStatus_delete`; use `f9000bff`. The original is `642bce25...`;
+keep it. The delegate must run with `TPU_LP="$SYS_LP"`: the vendor-first path
+looks on `/dev/vndbinder` and fails with status 13. With the system path it
+gets the fd and sends the runtime sync; the firmware answers KCI 9, the same
+gate as the HAL (`gate_lines` 1 -> 4). A second vendor-domain app service
+cannot link (system `libsensor.so` needs `IPermissionController`), so the app
+service stays on `/dev/binder`. The chain also copies `libnometrics.so` into
+`/system/lib64` for the delegate's `DELEGATE_PRELOAD`. The next step is the
+firmware setup producer (G0a's handler, G0c/G0e), not another app-service
+permission or sync path.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -294,6 +308,15 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 - **Do not use the old 0x14d9a24/0x14e0380 Ghidra addresses.** The CP3A
   `SetupFirmware` is `FUN_01432154` and its per-command sync is
   `FUN_014325b4`, found from the log strings (U452).
+- **U453: do not put the app service on the vendor domain or run the delegate
+  vendor-first.** The system `libsensor.so` needs the system libbinder's
+  `IPermissionController`, so a vendor-domain app service does not link; the
+  services are on `/dev/binder` (U452), so the delegate must use
+  `TPU_LP="$SYS_LP"` or its `IEdgeTpuAppService` lookup fails with status 13.
+- **U453: the app-service patch is `0x8414: 97ffff33 -> f9000bff` and
+  `0x841c: b4000394 -> 14000004`.** `f90007ff` is the wrong encoding (stores
+  at `[sp,#8]`, garbage status, abort in `AStatus_delete`). The patched
+  binary is bring-up only; the original is `642bce25...`.
 
 ## 7. Safety and privacy
 

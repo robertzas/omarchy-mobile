@@ -42,6 +42,46 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U453 (2026-11-15): the app service's permission wall falls; the delegate reaches the firmware; KCI 9 is the remaining wall
+
+The app service's `getEdgeTpuFd` needed two 4-byte changes in the private
+chroot binary, not one. The status branch at `0x841c` (`b4000394` ->
+`14000004`, `b 0x842c`) lets the open run, but `IsCurrentAppAllowed` still
+spent about 5 s waiting on the missing `package_native`; the HAL's call took
+5007 ms and a second caller timed out. Replacing the call at `0x8414`
+(`97ffff33`, `bl 0x80e0`) with `f9000bff` (`str xzr, [sp, #0x10]`, a null OK
+status) opens `/dev/edgetpu` immediately. A first attempt used `f90007ff`
+(`str xzr, [sp, #8]`), which left the status pointer garbage and aborted the
+app service in `AStatus_delete` (pid 194045); the correct encoding is
+`f9000bff`. Patched binary: `out/tpu-client/edgetpu_app_service.nocheck`,
+sha256 `96696acd2453c1beaac175ca808a4e1f33e6e90c18073034a5cc7a979785852c`;
+original `642bce256774cb851f641a8a322610ff3b446af93e55649a506deba69e262509`,
+kept as `.642bce.orig` and at `/root/edgetpu_app_service.642bce.orig`.
+Bring-up only; never commit the binary.
+
+Results: the HAL's `getEdgeTpuFd` succeeds, and `Hal::Create` reaches the
+firmware sync (`Sync VII command failed: error_code=9; Firmware setup failed
+for commands[0]`, then `Non-ok status from HAL: 2`, `hal_ == nullptr` and the
+CompilerSpawner EOF). The delegate still returned status 13 because it ran
+vendor-first: the chain's services are on `/dev/binder` (U452), while the
+delegate looked on `/dev/vndbinder`. Running it with `TPU_LP="$SYS_LP"`
+puts it on the system domain; it finds the app service, gets the fd, and its
+`create device` sends the runtime's type-0 sync (`vii-elem`, `vii-payload`,
+KCI tx), which the firmware refuses with KCI 9 and `Setup is not done yet ...
+type 0`. `gate_lines` went from 1 to 4; `create device status` is the
+firmware's 13, not a permission error. `omamobile-tpu --json`: `device:true`,
+`gate_lines:4`, `transport:"ok"`, `spent:false`, `setup_proven:false`.
+
+A vendor-domain app service instance cannot work: the system `libsensor.so`
+needs `IPermissionController` from the system libbinder, and preloading
+`/vendor/lib64/libbinder.so` makes the link fail (`cannot locate symbol ...
+referenced by /system/lib64/libsensor.so`). The app service stays on
+`/dev/binder`. The chain now copies `libnometrics.so` from `/vendor/lib64` to
+`/system/lib64` when absent, because the delegate's `DELEGATE_PRELOAD` names
+the system path. The firmware's one-time type-5 setup with global scratches
+(U262) remains the only blocker on the delegate path; `/dev/gxp` and the
+HAL's CompilerSpawner are separate.
+
 ## U452 (2026-11-15): one binder domain; every service registers; Hal::Create still 2 on the gxp/vendor-service path
 
 U451's "the app service stays on `/dev/binder` and its addService finds no
