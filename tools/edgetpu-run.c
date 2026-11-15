@@ -820,7 +820,7 @@ static unsigned envu(const char *name, unsigned dflt) {
 // firmware"). EDGETPU_MAP_BUFFER pins a user page and returns the device
 // address, so use that for the payload instead.
 static void mapped_mode(unsigned code, unsigned p0, const char *file,
-                        unsigned type12) {
+                        unsigned type12, unsigned repeat) {
   unsigned plen = 0x80;
   unsigned attr[5] = {24, 12, 48, 24, 0x58};
   int ev[2] = {0, -1};
@@ -947,6 +947,36 @@ static void mapped_mode(unsigned code, unsigned p0, const char *file,
       puthex(*(unsigned *)(rq + 24 + i));
     }
     put("\n");
+  }
+  /* REPEAT>1 sends the same element again in the same group. The firmware's
+     setup is a two-step handshake: the first sync completes it (event 0x16),
+     the next sync consumes the global scratch. Stock's SetupFirmware sends
+     five, so a single-element run can never see the gate open. */
+  if (repeat > (type12 ? 2U : 1U)) {
+    unsigned rep;
+
+    for (rep = type12 ? 2 : 1; rep < repeat; rep++) {
+      unsigned char *ex = cq + 48 * rep;
+
+      for (i = 0; i < 48; i++)
+        ex[i] = 0;
+      *(unsigned long *)(ex + 0) = rep + 1;
+      *(unsigned short *)(ex + 8) = (unsigned short)code;
+      ex[10] = (unsigned char)envu("T10", 0x0b);
+      *(unsigned long *)(ex + 16) = map[2];
+      *(unsigned long *)(ex + 24) = plen;
+      *(volatile unsigned *)(csr + 12) = rep + 1;
+      *(volatile unsigned *)(csr + 0) = 1;
+      for (i = 0; i < 400000; i++)
+        __asm__ __volatile__("");
+      put("mapped: rsp");
+      putdec(rep + 1);
+      for (i = 0; i < 24; i += 4) {
+        put(" ");
+        puthex(*(unsigned *)(rq + 24 * rep + i));
+      }
+      put("\n");
+    }
   }
 }
 
@@ -2662,7 +2692,8 @@ int main(int argc, char **argv) {
     mapped_mode(argc > 2 ? (unsigned)argdec(argv[2]) : 11,
                 argc > 3 ? (unsigned)argdec(argv[3]) : 0,
                 argc > 4 ? argv[4] : 0,
-                argc > 5 ? (unsigned)argdec(argv[5]) : 0);
+                argc > 5 ? (unsigned)argdec(argv[5]) : 0,
+                argc > 6 ? (unsigned)argdec(argv[6]) : 1);
     return 0;
   }
   if (argc > 1 && streq(argv[1], "payload")) {

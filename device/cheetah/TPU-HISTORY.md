@@ -42,6 +42,18 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
+
+The element's `+12` word is the command type. Code 0, code 1 and code 256
+(`+9=1`) all answered the gate (`0xf000009`, `type 0`). With `+12=1` (the
+A17 HAL's setup element; the A14 `make_elem` leaves it 0) the first element
+answered `9/0x14140000` — not the gate — the second answered
+`9/0xf000009`, and the log had one `Setup is not done yet ... type 0` line
+(the second). The setup handler is reached; its payload/global scratch is
+rejected with `0x14140000`; `gate_lines` 1, `setup_proven:false`. The runner
+now takes `TYPE12=n`; `edgetpu-run` line 908 already wrote the 4th argument to
+`+12`. Next: the setup payload's scratch table and the `+0x159` completion.
+
 ## U459 (2026-11-15): the app service is the cross-domain wall
 
 The vendor service was moved to `/dev/vndbinder` (pid 30684, registered

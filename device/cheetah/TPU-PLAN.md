@@ -1,35 +1,20 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 82): **the app service is the cross-domain wall; the
-Tachyon session reaches it only on the system binder, where the Tachyon
-service does not answer `create`.** U459 moved the vendor service to vndbinder
-(pid 30684, registered `com.google.edgetpu.IEdgeTpuVendorService/default`) and
-still got service 13: the vendor service is not the missing peer; the app
-service is. A vendor-domain app service with a `libbinderperm.so` shim gets
-past `IPermissionController` and fails at `SurfaceControl` from
-`libandroid_runtime`; its system runtime cannot mix with the vendor
-`libbinder`. The system vendor service (31771) and tachyon (31782), restarted
-after the app service (22742), still leave the 29 KB client timing out at
-`create`. U458 ran the 29 KB client on the vendor-domain chain with
-`TPU_UID=10000`: `create: OK`, `uid=10000 privileged=1`, then
-`createSession: NOT-OK ... service 13 "Failed to connect to the EdgeTPU
-service"` (UID 1000 had returned service 12). The app service stays on the
-system binder; a vendor-domain copy cannot link. The U443-built system-domain
-client timed out at `create` on a fresh system chain. KCI 6 is closed: the
-firmware's setup handler is FUN_100c16c0 and its dispatch is not static. U457
-sent the KCI 6
-`{u64 addr, u32 size, u32 class}` payload with class 14, 15 and 16 on a fresh
-boot; every send answered 14 (UNAVAILABLE), so the code has no handler on this
-image. U456 measured the real OPEN_DEVICE (`first 1`, `vcid 1`, ret 0) and it
-does not open the gate. The consumer `FUN_100bd9b8` checks `+0x159`; the
-writer of `+0x158` is the Thumb function `FUN_100c16c0`, which sets it to 1 at
-`0x100c196e` and returns through the VII handler layer. Neither function has a
-direct branch, absolute pointer or `movw/movt` reference in the raw image, so
-their dispatch is relocated or built at load. The next work is that
-registration path (G0a), not another KCI probe. The stock slot-A oracle stays
-deferred (no debuggable stock image; the 2026-11-14 attempt was a `user`
-build). No model has run and no inference is claimed.
+Status (2026-11-15, rev 83): **the setup command is the element's `+12`
+type: with `+12=1` the first command reaches a new error, `9 0x14140000`,
+instead of the gate; the setup still does not complete and the next command
+still gates.** U460 tested the element type words: code 0, code 1 and code
+256 (`+9=1`) all answered the gate (`0xf000009`, `type 0`); the `+12` word was
+0 in every earlier run. With `+12=1` the first element answered
+`9 0x14140000` (not `0xf000009`), the second answered `9 0xf000009`, and the
+firmware logged one `Setup is not done yet ... type 0` line (the second). The
+A17 HAL's setup element carries 1 at `+12`; the A14 `make_elem`'s
+"reserved" 0 is the A14's only. The setup handler is reached; its
+payload/global scratch is rejected with `0x14140000`. The next work is the
+payload's scratch table and the `+0x159` completion (G0a), not another
+element-code sweep. The app-service cross-domain wall (U459) still stands for
+the userspace route. No model has run and no inference is claimed.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -350,11 +335,18 @@ The firmware is a raw A32 image at link base `0x10000000`
 (with `+0x158` set) reads the global scratch list from
 `*(this + 0x214) + 0x148`, accepts a size class of `0xe..0x10`, and calls the
 buffer methods. The four setup strings have no direct references; they are in
-the indexed log table. The producer that sets `+0x159`/`+0x158` is the open
-item. The A14 `edgetpu-kci.h` has codes 0-14 with 6 skipped, so 25/26/27 are
-A17-specific; its command-element layout matches `make_elem`. Next: find the
-`+0x159` writer (Ghidra callers/vtable of `FUN_100bd9b8`) and the payload
-fields, not another element-type sweep.
+the indexed log table. The A14 `edgetpu-kci.h` has codes 0-14 with 6 skipped,
+so 25/26/27 are A17-specific; its command-element layout matches `make_elem`.
+
+**Result (U460, the setup channel):** the element's `+12` word is the command
+type. Code 0, code 1 and code 256 (`+9=1`) all hit the gate (`0xf000009`,
+`type 0`); with `+12=1` the first element answered `9 0x14140000`, the second
+`9 0xf000009`, and the log had one gate line (the second). The setup handler
+is reached, but its payload/global scratch is rejected with `0x14140000`.
+The A17 HAL's setup element carries 1 at `+12`; the A14 `make_elem` leaves it
+0. Next: decode `0x14140000` in `FUN_100c16c0`, fix the setup payload's
+scratch table (the `setup-t1.bin` ranges), then the completion (`+0x159`) and
+the second sync, not another element-code sweep.
 
 Tools: `logs/tpu/ghidra/MarkEntries.java` (vector-table functions),
 `DumpDecomp.java`/`DumpMore.java` (runtime), capstone (`tools/tpu-fw.py`).

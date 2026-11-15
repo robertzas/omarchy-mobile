@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 43), kernel
+As of 2026-11-15 (rev 44), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** U456 measured the real KCI
+on the TPU and no inference is claimed.** U460 found the setup type: the element's `+12` word is the command type. Code 0, code 1 and code 256 (`+9=1`) all hit the gate; with `+12=1` the first element answered `9/0x14140000`, the second `9/0xf000009`, and the log had one `type 0` gate line (the second). The setup handler is reached; its payload/global scratch is rejected with `0x14140000`. The next is the setup payload's scratch table and the `+0x159` completion. U456 measured the real KCI
 OPEN_DEVICE (`mailbox_map 0x2 priv 1 vcid 1 first 1`, ret 0) and it does not
 open the gate: rev 78's first_open hypothesis is refuted. U457 closed KCI 6:
 class 14, 15 and 16 all answer 14 (UNAVAILABLE), so that door has no setup

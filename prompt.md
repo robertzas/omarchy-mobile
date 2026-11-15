@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 82.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 82) and
-`device/cheetah/TPU-STATUS.md` (U459 at the top). The full log is
+**2026-11-15, rev 83.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 83) and
+`device/cheetah/TPU-STATUS.md` (U460 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -46,6 +46,15 @@ the vendor `libbinder`. Restarting the system vendor service and Tachyon
 service after the app service still leaves the system client timing out at
 `create`. No setup, no session, no inference.
 
+**U460 found the setup type.** The element's `+12` word is the command type.
+Code 0, code 1 and code 256 (`+9=1`) all hit the gate; with `+12=1` the first
+element answered `9/0x14140000` (not `0xf000009`), the second answered
+`9/0xf000009`, and the log had one `type 0` gate line (the second). The setup
+handler is reached, but its payload/global scratch is rejected with
+`0x14140000`. The A17 HAL's setup element carries 1 at `+12`; the A14
+`make_elem`'s 0 is the A14's only. The next test is the setup payload's
+scratch table, then the `+0x159` completion — not another element-code sweep.
+
 ## 0. The correction that matters (U440)
 
 For two days the plan called `0x1610cc` in
@@ -64,8 +73,11 @@ file-relative offsets) proves otherwise:
 
 So the type-0 command in the U435-U439 runs **is the runtime's sync**, not the
 firmware's setup. The `firmware_setup_done_` flag means "my command list is
-synced". No AP-side producer of the firmware setup exists in the runtime or the
-big HAL, and the shipped `janeiro.ko` has no setup sender either.
+synced". The earlier claim that no AP-side producer exists was wrong: U460
+shows the setup is the element's `+12` type 1 (the A17 HAL's setup element;
+the A14 `make_elem` leaves it 0). The runtime's type-0 sync is gated until
+that setup completes; with `+12=1` the first command reaches the setup handler
+but still returns `9/0x14140000`.
 
 ## 0.1 The producer after U456
 
@@ -79,12 +91,13 @@ KCI 6 is closed: U457 sent class 14, 15 and 16 and every send answered 14
 is the return code. The offline lead is the setup handler: the `+0x158` writer
 is the Thumb `FUN_100c16c0`, and neither it nor the consumer `FUN_100bd9b8`
 has a direct branch, absolute pointer or `movw/movt` pair in the raw image.
-The dispatch is relocated or built at load; find that registration path
-(G0a), not another KCI probe. The 51-entry table at `0x10001414` is the IRQ
-vector table, not the KCI code table. U459's userspace result leaves this
-offline lead unchanged: the next device test is a vendor-compatible app
-service or a system Tachyon service that answers `create`, and the next
-offline work is still G0a.
+The dispatch is relocated or built at load; the setup type is at `+12`
+(U460), and the next work is the setup payload's scratch table and the
+`+0x159` completion (G0a), not another KCI or element-code probe. The
+51-entry table at `0x10001414` is the IRQ vector table, not the KCI code
+table. U459's userspace result leaves the app-service route separate: a
+vendor-compatible app service or a system Tachyon service that answers
+`create` is still the userspace blocker.
 
 ## 1. What the firmware itself says (the lead)
 
