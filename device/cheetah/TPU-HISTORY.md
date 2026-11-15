@@ -42,6 +42,40 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U440 (2026-11-14): the runtime's setup sender is only a sync; the firmware's setup command is still missing
+
+Offline, no phone change. Ghidra re-imported
+`out/tpu-client/libdarwinn_dba_hal_runtime.so` with the correct image base
+(0x100000; the earlier NOFUNC results were the base mismatch), then decompiled
+the functions around the addresses the plan had recorded:
+
+- `0x2610cc` = `VirtualDevice::Setup`: early return if `this+0x198 & 1`; build
+  one 0x28-byte command per object on `[this+0x68, this+0x70)`; for each, call
+  `0x261744` with the byte at `this+0x248` (a cluster bitset); on success set
+  `this+0x198 = 1`. `0x261744` logs `Sync VII command enqueue failed
+  temporarily. Re-trying.` and `Sync VII command failed: error_code=%u`; the
+  failure formatter is `Firmware setup failed for commands[%d],
+  cluster_id_bitset in hex: %x.`
+- `0x260df4` = fatal-error formatter (`Virtual device has encountered a fatal
+  error: %s.`), not a setup sender.
+- `0x260d54` = check fatal error, then `Setup`; `0x2629d0` = `Setup`, then
+  `0x261bd4` ("execute deferred requests").
+
+Conclusion: the type-0 element of U435-U439 is the runtime's **sync**, and
+`firmware_setup_done_` is its per-device command-list flag, not the firmware's
+one-time setup. The firmware's own strings name the missing step: a setup
+command with global scratch buffers (`No global scratches were provided in
+setup command.`, `Global scratch is too small…`, `Setup is already done…`).
+The firmware image is a raw A32 image (header 0x1000, vector table at
+`0x10001000`, link base `0x10000000`); its Ghidra project and the 45-entry
+Thumb pointer table at `0x10001414` are in `logs/tpu/ghidra/`.
+
+The next step is G0b in the plan: one fresh boot, KCI code 6 with a zero and
+then a mapped-scratch payload, and the firmware log as the oracle. The only
+KCI code the kernel enum skips is 6; it parses its DMA payload (3 for a bad
+payload, 12 with a mapped scratch on A14, U276), and the uniform 3 was not
+proof of a missing handler (U272). No inference ran.
+
 ## U439 (2026-11-14): six seconds of a live GXP map with core 0 still does not set the TPU up
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, fresh boot (uptime

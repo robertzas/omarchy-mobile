@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 31), kernel
+As of 2026-11-14 (rev 32), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** `omamobile-tpu --json` reports
@@ -29,7 +29,40 @@ yes), so a reset returns to slot B. The TPU+GXP map without the wake survives
 (U417); the wake and the HAL are the next differentials. U435: with U434's metrics shim preloaded, the create returns
 (`t[4] rc=13`) but the firmware still refuses the runtime's setup as type 0;
 the next test maps the runtime's own TPU fd into the GXP firmware. The 50%
-charge limit is active and the phone is on the charger.
+charge limit is active and the phone is on the charger. U440 (below) proves the
+runtime's `0x1610cc` is only a per-cluster sync of its own commands; the
+firmware's one-time setup command (with global scratch buffers) is still
+missing, and KCI code 6 is the next probe.
+
+## 2026-11-14 (U440: the runtime's "setup" is only a per-cluster sync; the firmware's setup command is still missing)
+
+Ghidra on `libdarwinn_dba_hal_runtime.so`, with the ELF image base fixed
+(0x100000, so add it to the old file-relative addresses), decompiled the
+function the plan had called the setup sender. `0x2610cc` is
+`VirtualDevice::Setup`: it returns early if `this+0x198 & 1`, builds one
+0x28-byte command per object on `[this+0x68, this+0x70)`, calls `0x261744` for
+each with the cluster byte from `this+0x248`, and sets `this+0x198 = 1` on
+success. `0x261744` logs `Sync VII command enqueue failed temporarily.
+Re-trying.` and `Sync VII command failed: error_code=%u`; the failure formatter
+is `Firmware setup failed for commands[%d], cluster_id_bitset in hex: %x.`
+The function before it, `0x260df4`, is a fatal-error formatter (`Virtual device
+has encountered a fatal error: %s.`), not a setup sender. So the type-0
+command in U435-U439 is the runtime's **sync**, and `firmware_setup_done_`
+means "my command list is synced". The firmware's one-time setup is below
+every AP HAL and the driver.
+
+The firmware image itself names the missing step: a **setup command carrying
+global scratch buffers** (`No global scratches were provided in setup command.`,
+`Global scratch is too small…`, `Setup is already done…`). The prime suspect
+is **KCI code 6**, the one code the kernel enum skips: it parses its DMA
+payload (a bad payload answers 3; a mapped 512 KiB scratch with the HAL's
+128-byte payload answered 12 on A14, U276), and the uniform 3 is an invalid
+argument, not proof of a missing handler (U272/U276). G0b probes it on one
+fresh boot with the firmware log as the oracle; G0a looks for the handler in
+the raw A32 firmware offline.
+
+No model has run and no inference is claimed. The current boot's power-up is
+spent; the next device experiment starts from a clean boot.
 
 ## 2026-11-14 (U434: the create is blocked in the runtime's metrics logger, waiting for a binder property that never appears)
 
