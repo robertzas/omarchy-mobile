@@ -1074,6 +1074,11 @@ static void fwlog_scan_g(unsigned char *g_log) {
 
   if (!g_log)
     return;
+  /* The ring can hold a thousand old gate lines; a scan of all of them can
+   * outlast the caller's timeout. FWLOG=0 skips the dump for a response-only
+   * run. */
+  if (!envu("FWLOG", 1))
+    return;
   {
     unsigned t = *(unsigned *)(g_log + 0x40);
     unsigned lim;
@@ -1694,16 +1699,17 @@ static void gate2_mode(const char *file) {
   if ((long)g_csr < 0 || (long)g_cq < 0 || (long)g_rq < 0)
     return;
 
-  /* phase A: baseline */
+  /* phase A: baseline; G2CODE picks the element code (type at +8) */
   for (i = 0; i < (int)plen; i++)
     page[i] = base[i];
-  make_elem(elem, 0, 11, map[2], plen);
+  make_elem(elem, envu("G2CODE", 0), 11, map[2], plen);
   submit_elem(elem);
   put("gate2: A baseline rsp word2 ");
   puthex(*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8));
   put("\n");
 
-  /* phase B: element +12 swept as u32 */
+  /* phase B: element +12 swept as u32 (G2B=0 skips the 200-submission flood) */
+  if (envu("G2B", 1))
   for (v = 1; v <= 200 && g_idx < 260; v++) {
     make_elem(elem, 0, 11, map[2], plen);
     *(unsigned *)(elem + 12) = (unsigned)v;
@@ -1719,16 +1725,20 @@ static void gate2_mode(const char *file) {
   put("\n");
   fwlog_scan_g(g_log);
 
-  /* phase C: unmapped iova */
-  make_elem(elem, 0, 11, 0xdeadbee000UL, 64);
-  submit_elem(elem);
-  put("gate2: C unmapped rsp word2 ");
-  puthex(*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8));
-  put("\n");
-  fwlog_scan_g(g_log);
+  /* phase C: unmapped iova. The firmware dereferences the payload before the
+   * setup gate, so this is a deliberate firmware Data Abort and reload; keep
+   * it behind G2C=0. */
+  if (envu("G2C", 1)) {
+    make_elem(elem, 0, 11, 0xdeadbee000UL, 64);
+    submit_elem(elem);
+    put("gate2: C unmapped rsp word2 ");
+    puthex(*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8));
+    put("\n");
+    fwlog_scan_g(g_log);
+  }
 
   /* phase D: dma-buf mapped payload (runtime's address class) */
-  {
+  if (envu("G2D", 1)) {
     unsigned long alloc[3];
     int hfd = (int)syscall(56, -100, "/dev/dma_heap/system", 2, 0);
 
@@ -1765,13 +1775,14 @@ static void gate2_mode(const char *file) {
           puthex(dmap[2]);
           put("\n");
           if (r == 0 && dmap[2]) {
-            make_elem(elem, 0, 11, dmap[2], plen);
+            make_elem(elem, envu("G2CODE", 0), 11, dmap[2], plen);
             submit_elem(elem);
             put("gate2: D dmabuf-payload rsp word2 ");
             puthex(*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8));
             put("\n");
             fwlog_scan_g(g_log);
             /* phase E: crafted Command in the dma-buf, f1..f15 = v */
+            if (envu("G2E", 1))
             for (v = 1; v <= 200 && g_idx < 500; v++) {
               for (k = 0; k < 0x80; k++)
                 dbuf[k] = 0;

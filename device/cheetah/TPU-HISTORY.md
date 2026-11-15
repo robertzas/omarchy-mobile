@@ -42,6 +42,60 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U455 (2026-11-15): phase C crashes the firmware, code 5 and cmdsweep do not bypass the gate, and the setup consumer is FUN_100bd9b8
+
+Held boot (uptime about 12 h, `tpu-hold` pid 890), kernel
+`7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, on the charger. No
+reboot and no write to the phone.
+
+**The firmware dereferences the element payload before the setup gate.**
+Phase C's element with the unmapped iova `0xdeadbee000` produced
+`vii-payload iova 0xdeadbee000 size 64: no mapping`, a Data Abort backtrace
+(`0x100CF0D8`, `0x100CF3D8`, `0x100CF7FC`, `0xFF02E9E`, `0xFF030D6`,
+`0x10018656`, `0x1001E7C8`, `0x1000D006`, `0x100D2D16`), `firmware non-fatal
+crash event: 1`, `firmware unrecoverable crash`, `watchdog restart`, and
+`loaded prod firmware (1.0 925724637)`. The phone stayed up; the TPU firmware
+reloaded itself. **Do not send an element with an unmapped payload iova
+again.** This also means the payload is read unconditionally: the gate is a
+later type check, not a reachability check.
+
+**Phase D (dma-buf) is mapped and readable, but the response was
+confounded.** `dma_heap/system` allocated a 4 KiB buffer, `EDGETPU_MAP_DMABUF`
+returned device address `0xffffe000`, and the element was submitted. The
+response was `0xff000a` with a timeout (`WAIT`), but the group had been created
+before phase C's firmware reload, so this is not a clean measurement of the
+dma-buf path. The host `MAP_BUFFER` payload at `0xffefc000` is demonstrably
+readable: the driver copies 128 bytes and the firmware parses it. More dma-buf
+work is not the next step.
+
+**Element code 5 does not bypass the gate.** `G2CODE=5` set the element's u16
+at `+8` to 5 (`vii-elem ... 000b0005 ...`), and the firmware still answered
+`0xf000009`; the ring line is the parsed command type, not the `+8` field. The
+128-byte payload parses as type 0. Do not sweep `+8`.
+
+**`cmdsweep` is negative.** A crafted Command flatbuffer with 32 u16 vtable
+fields, first all `(i%24)+1` and then all `((i*7)%24)+1`, still read type 0
+for every element; the single-field fallback also read 0 for all 32 fields.
+The setup type is not a vtable slot in that layout. The real payload is the
+runtime's three-field sync (type 0); the setup is a different command.
+
+**The setup consumer is `FUN_100bd9b8`.** Ghidra (`fw2.log`) decompiled the
+VII handler around the global-scratch string. The function checks
+`*(char *)(this + 0x159)`: clear, it logs and returns 9
+(`FAILED_PRECONDITION`, the gate); set, it clears the byte and, when
+`*(char *)(this + 0x158)` is set, reads the global scratch list from
+`*(this + 0x214) + 0x148`, accepts a size class of `0xe..0x10`, and calls the
+buffer methods. The four setup strings have no direct references; they are in
+the indexed log table. **The producer that sets `+0x159`/`+0x158` is still
+open** (G0a step 3). The A14 `edgetpu-kci.h` confirms the command element
+layout (`seq` u64, `code` u16, `reserved[3]` u16, `dma { address, size, flags
+}`); its codes are 0-14 with 6 skipped, so 25/26/27 are A17-specific and have
+no stock-driver names.
+
+The tool gained `G2CODE`, `G2C`, `G2D` and `FWLOG` switches; `FWLOG=0` skips
+the stale-ring dump, and `G2C=0` keeps the deliberate Data Abort out of a run.
+`tools/tpu-exec.py` passes the new variables. No inference ran.
+
 ## U454 (2026-11-15): +12 is reserved, KCI 17-31 are mapped, and the A17 NN service sends the same type-5 command
 
 Held boot (uptime about 11 h, `tpu-hold` pid 890), kernel

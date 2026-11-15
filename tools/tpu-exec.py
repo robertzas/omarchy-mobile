@@ -37,7 +37,8 @@ def base_env():
                  "BSIZE", "CH", "SH", "IH", "RH", "SAME", "SETUP", "SETUP_N",
                  "SETUP_ADDR", "STYPE", "CVER_MAJOR", "CVER_MINOR", "RUN_UID",
                  "TPU_VLOG", "DELEGATE_UID", "COMPILER", "H2", "FDH2", "IVH", "CH", "H3", "FDH3", "J2",
-                 "E12", "E28", "E36", "E44", "T10"):
+                 "E12", "E28", "E36", "E44", "T10", "G2B", "G2C",
+                 "G2D", "G2CODE", "G2E", "FWLOG", "WAIT"):
             env[k] = v
     return env
 

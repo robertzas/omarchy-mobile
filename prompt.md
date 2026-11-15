@@ -1,6 +1,6 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 76.** Read this first in a new context, then `AGENTS.md`,
+**2026-11-15, rev 77.** Read this first in a new context, then `AGENTS.md`,
 `device/cheetah/TPU-PLAN.md` (the plan of record, rev 76) and
 `device/cheetah/TPU-STATUS.md` (U454 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
@@ -17,7 +17,14 @@ runtime's type-0 sync, and the firmware refuses both with KCI 9
 one-time type-5 setup with global scratches (U262) is the only remaining
 blocker on this path. The HAL still logs `Non-ok status from HAL: 2`,
 `hal_ == nullptr` and a CompilerSpawner EOF; the app service's `getDspFd`
-remains the gxp stub and `/dev/gxp` is absent on this boot.
+remains the gxp stub and `/dev/gxp` is absent on this boot. U455 closed the
+phase C/D and code-5/cmdsweep leads: an unmapped payload iova is a firmware
+Data Abort and reload (never again), phase D's dma-buf is mapped but was
+confounded by that reload, element `+8 = 5` does not bypass the gate, and a
+crafted 32-field flatbuffer still parses as type 0. Ghidra found the setup
+consumer `FUN_100bd9b8` (`this+0x159` clear returns 9; set consumes the
+global scratches at `this+0x214+0x148`); the producer of `+0x159`/`+0x158` is
+the open item.
 
 ## 0. The correction that matters (U440)
 
@@ -150,6 +157,20 @@ CompilerSpawner EOF. The app service's `getDspFd` is a 3-instruction stub at
 with the type-5 payload as a 64 KiB `kci_dma` scratch still answer 9 and
 leave the payload untouched; a capstone scan found no `0x30a1` immediate, so
 the log-table anchor is still open.
+
+**Result (U455): the payload read is unconditional; the consumer is known.**
+An element with the unmapped iova `0xdeadbee000` took a firmware Data Abort,
+non-fatal crash, unrecoverable crash and watchdog reload; the phone stayed up.
+The firmware reads the payload before the setup gate, so an unmapped iova is
+never a probe. Phase D's dma-buf mapped and was readable, but its `0xff000a`
+timeout followed that reload and is inconclusive. `G2CODE=5` still answered
+`0xf000009`; the gate type is parsed from the payload, and the 128-byte
+payload is type 0. `cmdsweep`'s 32-field flatbuffer still read type 0 for both
+patterns and every single field. Ghidra decompiled `FUN_100bd9b8`: it returns
+9 while `*(char *)(this + 0x159)` is clear; when set it clears the byte and
+reads the global scratch list from `*(this + 0x214) + 0x148`, accepting a size
+class of `0xe..0x10`. The producer of `+0x159`/`+0x158` is the next item. The
+A14 `edgetpu-kci.h` has codes 0-14 with 6 skipped; 25/26/27 are A17-specific.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -374,6 +395,17 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 - **U454: the real A17 NN service is a sync sender.** It sends the same
   128-byte type-5 command and gates; do not expect `prepareModel` to open the
   gate by itself.
+- **U455: never send an element with an unmapped payload iova.** The firmware
+dereferences it before the gate; `0xdeadbee000` gave a Data Abort, a non-fatal
+then unrecoverable crash and a watchdog firmware reload. `G2C=0` keeps the
+old phase C out of a run.
+- **U455: element `+8 = 5` does not bypass the gate, and the 32-field
+`cmdsweep` flatbuffer still reads type 0.** The gate type is parsed from the
+payload; the captured payload is type 0. Do not repeat either sweep.
+- **U455: the setup consumer is `FUN_100bd9b8`.** `this+0x159` clear returns
+9; set consumes the global scratches at `this+0x214+0x148` (size class
+`0xe..0x10`). Find the writer of `+0x159`/`+0x158`; do not guess another
+payload first.
 
 ## 7. Safety and privacy
 
@@ -393,9 +425,9 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 
 ## 8. Files
 
-- `device/cheetah/TPU-PLAN.md`: rev 76, the plan of record (G0a-G3, G0f).
-- `device/cheetah/TPU-STATUS.md`: U454 at the top, the live status.
-- `device/cheetah/TPU-HISTORY.md`: the full log; U454 at the top.
+- `device/cheetah/TPU-PLAN.md`: rev 77, the plan of record (G0a-G3, G0f).
+- `device/cheetah/TPU-STATUS.md`: U455 at the top, the live status.
+- `device/cheetah/TPU-HISTORY.md`: the full log; U455 at the top.
 - `tools/tpu-nnapi.c`: the bionic NNAPI client.
 - `out/tpu-client/libdbaserve.so`, `out/neuralnetworks/libneuralnetworks.so`:
   the DBA serving shim and the NNAPI runtime (private).

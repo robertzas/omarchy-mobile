@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 38), kernel
+As of 2026-11-15 (rev 39), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** U453: the app service's
@@ -20,6 +20,32 @@ path, and closed the element's `+12` (reserved) and KCI 17-31 (20 is a
 no-op; 25-27 are the only FAILED_PRECONDITION codes). No code opens the gate.
 `omamobile-tpu --json` after U454: `device:true`, `transport:"ok"`,
 `setup_proven:false` (the dmesg ring had wrapped, so `gate_lines` read 0).
+U455 closed the phase C/D and code-5/cmdsweep leads: an unmapped payload iova
+is a firmware Data Abort and reload (never again), the dma-buf is mapped but
+phase D's response was confounded by that reload, element `+8 = 5` does not
+bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
+Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
+set consumes the global scratches at `this+0x214+0x148`. The producer that
+sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U455: phase C crashes, code 5 and cmdsweep are negative, the consumer is FUN_100bd9b8)
+
+The held boot ran the phase D/`cmdsweep` probes. An element with the unmapped
+payload iova `0xdeadbee000` made the firmware take a Data Abort, report a
+non-fatal then unrecoverable crash, and reload (`watchdog restart`, `loaded
+prod firmware`); the phone stayed up. The firmware reads the payload before
+the setup gate, so the gate is a type check after the copy, and an unmapped
+iova is never a valid probe. Phase D's dma-buf mapped (`0xffffe000`) and was
+readable, but its group predated the phase C reload, so its `0xff000a` timeout
+is inconclusive. Element code 5 (`G2CODE=5`) still answered `0xf000009`;
+the gate's type is parsed from the payload. `cmdsweep`'s 32-field crafted
+flatbuffer, both patterns and the single-field fallback, still read type 0.
+The Ghidra decompilation of the VII handler (`FUN_100bd9b8`) shows the setup
+consumer: `this+0x159` clear returns KCI 9; set clears the byte, reads the
+global scratch list at `this+0x214+0x148`, accepts a size class of `0xe..0x10`
+and calls the buffer methods. The producer of `+0x159`/`+0x158` is open. The
+A14 `edgetpu-kci.h` has codes 0-14 with 6 skipped; 25/26/27 are A17-specific.
+No inference ran and no reboot was taken.
 
 ## 2026-11-15 (U454: +12 is reserved, KCI 17-31 mapped, the NN service gates too)
 

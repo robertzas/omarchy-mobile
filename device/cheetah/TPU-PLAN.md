@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 75): **the app-service permission wall is solved for
+Status (2026-11-15, rev 77): **the app-service permission wall is solved for
 bring-up and both the HAL and the TFLite delegate reach the firmware; the
 firmware's one-time setup is the only remaining blocker.** U453 supersedes
 U452's "the app service never opens `/dev/edgetpu`": the private app-service
@@ -16,7 +16,12 @@ wall. The HAL still logs `Non-ok status from HAL: 2`, `hal_ == nullptr` and a
 CompilerSpawner EOF; the app service's `getDspFd` remains the gxp stub and
 `/dev/gxp` is absent. No model has run and no inference is claimed. Next: the
 firmware setup producer (G0a's handler, G0c/G0e's chain, the stock oracle),
-not the app-service permission.
+not the app-service permission. U455 adds the consumer: an unmapped payload
+iova is a firmware Data Abort and reload, the dma-buf phase D is confounded
+by that reload, element `+8 = 5` and the 32-field `cmdsweep` flatbuffer do not
+bypass the gate, and Ghidra found `FUN_100bd9b8` (`this+0x159` clear returns
+9; set consumes the global scratches at `this+0x214+0x148`). The producer of
+`+0x159`/`+0x158` is the next offline item.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -261,7 +266,7 @@ stop condition and a rollback.
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
-| G0a | Offline: locate the gate/setup handler in the A17 firmware | the state the gate checks and what sets it, or the setup command's fields |
+| G0a | Offline: locate the gate/setup handler in the A17 firmware | **partial (U455: consumer `FUN_100bd9b8`; `+0x159` gate, `+0x158` scratch; producer open)** |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
 | G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | **negative (U454: 9 with the type-5 payload and scratch; no setup line)** |
 | G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
@@ -290,6 +295,17 @@ The firmware is a raw A32 image at link base `0x10000000`
 4. **Pass:** the handler's code and the exact payload layout. **Stop:** if the
    image is position-independent with no resolvable table, record that and
    fall back to G0b's black-box probing.
+
+**Result (U455, partial):** the setup consumer is `FUN_100bd9b8`. It returns
+9 while `*(char *)(this + 0x159)` is clear; when set, it clears the byte and
+(with `+0x158` set) reads the global scratch list from
+`*(this + 0x214) + 0x148`, accepts a size class of `0xe..0x10`, and calls the
+buffer methods. The four setup strings have no direct references; they are in
+the indexed log table. The producer that sets `+0x159`/`+0x158` is the open
+item. The A14 `edgetpu-kci.h` has codes 0-14 with 6 skipped, so 25/26/27 are
+A17-specific; its command-element layout matches `make_elem`. Next: find the
+`+0x159` writer (Ghidra callers/vtable of `FUN_100bd9b8`) and the payload
+fields, not another element-type sweep.
 
 Tools: `logs/tpu/ghidra/MarkEntries.java` (vector-table functions),
 `DumpDecomp.java`/`DumpMore.java` (runtime), capstone (`tools/tpu-fw.py`).
@@ -378,8 +394,9 @@ firmware answers `Setup is not done yet ... type 0`. It then aborts at
 after `Non-ok status from HAL: 2` and the CompilerSpawner EOF, neither of
 which is the gate. The service is another sync sender.
 
-**Next:** G0a's offline gate handler and the KCI 25/26/27 handlers; then the
-dma-buf phase D test; the stock slot-A oracle last. **Pass:** a setup line and
+**Next:** the `+0x159` producer and the setup payload fields (G0a); phase D
+was measured and its dma-buf run is confounded by the U455 reload, so do not
+repeat it. The stock slot-A oracle stays last. **Pass:** a setup line and
 the HAL's init 0; **stop:** a reset. One change, one boot.
 
 ### G0f: KCI 25/26/27 (next, one boot)
