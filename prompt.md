@@ -146,7 +146,10 @@ with `libdarwinn_hal.so`, sends the 128-byte type-5 command
 aborts at `hal_ != nullptr` / `IDevice` registration after status 2 and the
 CompilerSpawner EOF. The app service's `getDspFd` is a 3-instruction stub at
 `0x8580`, but the NN connector has no `GetDspFd`, so it is not that abort.
-`gate2` timed out in phase B before the dma-buf phase D/E.
+`gate2` timed out in phase B before the dma-buf phase D/E. KCI 25/26/27
+with the type-5 payload as a 64 KiB `kci_dma` scratch still answer 9 and
+leave the payload untouched; a capstone scan found no `0x30a1` immediate, so
+the log-table anchor is still open.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -358,8 +361,12 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
   before trusting an env knob.
 - **U454: KCI 20 is not the setup.** It returns 0 and writes a zero
   `kci_result`, logs nothing, and a VII element after it still gates. 17/18
-  and 23/28-31 are UNIMPLEMENTED; 25/26/27 (FAILED_PRECONDITION) are the next
-  probe.
+  and 23/28-31 are UNIMPLEMENTED; 25/26/27 are FAILED_PRECONDITION even with
+  the type-5 payload and a 64 KiB scratch, so they are gated consumers, not
+  the producer.
+- **U454: do not use `0x30a1` as the log-table anchor.** No `movw`/`mov`
+  immediate carries it in either mode; the string table needs a different
+  anchor.
 - **U454: do not blame `getDspFd` for `hal_ == nullptr`.** The app service's
   `getDspFd` is a stub at `0x8580`, but the NN service's connector has no
   `GetDspFd`; `/dev/gxp` is present on the held boot. The abort is the NN

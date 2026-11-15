@@ -72,6 +72,18 @@ the setup. 17/18/23/28-31 answer UNIMPLEMENTED (12). 25/26/27 answer
 FAILED_PRECONDITION (9) - the only KCI codes that do - and are a new lead,
 but they log no setup line. 15/16/22/24 answer INVALID_ARGUMENT (3).
 
+**KCI 25/26/27 with the type-5 payload are still refused.** Each was sent
+with the 128-byte type-5 command as a 64 KiB `kci_dma` descriptor whose
+scratch vector names the same range (`0x1015c000`). All three answered 9 and
+left `kci_result` byte-for-byte the payload; no setup or scratch line
+appeared. They are gated consumers, not the setup as probed.
+
+**The `0x30a1` log-id anchor is not an immediate.** A capstone scan of the
+whole code region in Thumb and ARM modes found no `movw`/`mov`/`movz` of
+`0x30a1`; the earlier note's "message id" was a guess. The log table needs a
+different anchor (the four strings' table entries, not an instruction
+immediate).
+
 **The real A17 NN service sends the same command.** With the chain up
 (`HAL_ONLY=1 DBA=0`) the service
 `/vendor/bin/hw/android.hardware.neuralnetworks@service-darwinn-aidl` starts

@@ -39,6 +39,11 @@ and the service aborts at `hal_ != nullptr` / `IDevice` registration, after
 its status 2 and CompilerSpawner EOF. That makes the HAL another sync sender,
 not the producer.
 
+KCI 25/26/27 with the same type-5 payload as a 64 KiB `kci_dma` scratch
+still answer 9 and leave `kci_result` untouched; they are gated consumers,
+not the setup as probed. A capstone scan found no `0x30a1` immediate, so the
+log-table anchor is still open.
+
 `getDspFd` is a three-instruction stub at app-service `0x8580` returning
 error 16 ("does not have permission to access gxp device"), but the NN
 service's `EdgeTpuServiceAppConnector` has no `GetDspFd`; `/dev/gxp` is

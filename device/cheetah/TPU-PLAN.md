@@ -263,7 +263,7 @@ stop condition and a rollback.
 | --- | --- | --- |
 | G0a | Offline: locate the gate/setup handler in the A17 firmware | the state the gate checks and what sets it, or the setup command's fields |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
-| G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | a setup line, or a handler identified |
+| G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | **negative (U454: 9 with the type-5 payload and scratch; no setup line)** |
 | G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
 | G0e | One boot: the A17 NN HAL's `prepareModel` through the NNAPI runtime | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
@@ -384,15 +384,12 @@ the HAL's init 0; **stop:** a reset. One change, one boot.
 
 ### G0f: KCI 25/26/27 (next, one boot)
 
-U454 found the only KCI codes that answer `FAILED_PRECONDITION` (9) on the
-A17 image. They are the only untested codes whose refusal is a precondition
-rather than a missing handler. With the TPU held, send each with a 16-byte
-zero payload, a 128-byte type-5 payload, and a mapped 64 KiB `kci_scratch`
-descriptor, reading `kci_last`, `kci_result` and the firmware log after each.
-**Pass:** a setup/scratch line, or a success plus a VII element that no longer
-gates. **Stop:** a reset, or a send that stops answering; do not sweep past a
-failed send. **Rollback:** reboot; the slot is marked and the hold dies with
-the boot.
+**Result (U454): negative as probed.** Codes 25/26/27 answer 9 with a 16-byte
+zero payload and again with the 128-byte type-5 command as a 64 KiB
+`kci_dma` descriptor whose scratch vector names that range; `kci_result` is
+the untouched payload and no setup/scratch line appears. They are gated
+consumers, not the setup. Do not spend another boot on this payload shape;
+read their handlers in the firmware (G0a) before another send.
 
 ### G0d: stock oracle (owner-gated)
 
