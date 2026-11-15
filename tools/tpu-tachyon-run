@@ -174,6 +174,22 @@ if [ -e /dev/janeiro ] && [ ! -e "$R/dev/janeiro" ]; then
 fi
 ln -sfn janeiro "$R/dev/edgetpu"
 ln -sfn janeiro "$R/dev/edgetpu-soc"
+# U452: the Edge TPU app service checks /dev/gxp (the GXP control node) and
+# refuses with "does not have permission to access gxp device" when it is
+# missing or not group 1000. The gxp.ko load happens outside this script; the
+# /dev rbind above is a snapshot taken before the module load, so a new node
+# does not propagate into the chroot. Bind it here like janeiro and give the
+# app service's uid (1000) access; the vendor service needs it too.
+if [ -e /dev/gxp ]; then
+	chown root:1000 /dev/gxp 2>/dev/null
+	chmod 660 /dev/gxp 2>/dev/null
+	if [ ! -e "$R/dev/gxp" ]; then
+		: >"$R/dev/gxp"
+		run mount --bind /dev/gxp "$R/dev/gxp"
+	fi
+else
+	log "no /dev/gxp: load gxp.ko before the chain (the app service needs it)"
+fi
 [ -e "$R/dev/dma_heap/system" ] || mknod "$R/dev/dma_heap/system" c 249 0
 for n in binder hwbinder vndbinder; do
 	if [ -e "/dev/binderfs/$n" ] && [ ! -e "$R/dev/binderfs/$n" ]; then
@@ -215,12 +231,12 @@ cp /root/libpermissionshim.so "$R/system/lib64/libpermissionshim.so" 2>/dev/null
 # libperfmgr and never sends the firmware's one-time setup command (U447).
 cp /root/libdbaserve.so "$R/system/lib64/libdbaserve.so" 2>/dev/null
 
-# U451: the app service's system libbinder opens /dev/binder (its NDK's
-# compile-time default); making /vendor/bin/vndservicemanager readable and
-# patching the driver string did not change it. Its addService therefore finds
-# no servicemanager, and the HAL's app connector fails with status 2. The app
-# service is not the firmware setup producer; the chain keeps the system
-# libraries for its libsensor imports (U445) and the failure stays documented.
+# U451/U452: the app service's system libbinder opens /dev/binder (its NDK's
+# compile-time default) and needs the system libraries for its libsensor
+# imports (U445). U451 left it without a context manager; U452 starts the
+# system servicemanager and keeps the app service on that domain (uid 1000).
+# On /dev/vndbinder its SYST parcels meet the vendor manager's VNDR and its
+# addService returns -129 before the HAL ever sees the service.
 
 # The DBA service registers lazily, and Android 14's servicemanager refuses
 # registerLazyService for an instance the VINTF manifest does not declare
@@ -250,10 +266,11 @@ fi
 LPATH=/apex/com.android.tethering/lib64:/system_ext/lib64:/vendor/lib64:/system/lib64:/apex/com.android.runtime/lib64/bionic
 # The delegate is the one caller that must run as an app uid: EACCES on
 # /dev/edgetpu is what makes the util library ask the app service for a
-# device instead of opening the driver itself. The services run as root
-# (RUN_UID for all of them), because a service that cannot open /dev/janeiro
-# cannot serve a device to anyone, which is what made "RUN_UID=10000" report
-# status 13. DELEGATE_UID sets the delegate alone.
+# device instead of opening the driver itself. The vendor services run as
+# root, because a service that cannot open /dev/janeiro cannot serve a device
+# to anyone, which is what made "RUN_UID=10000" report status 13. The Darwinn
+# HAL is the exception: it runs as HAL_UID (an app uid) on the system domain
+# so it reaches the app service (U452). DELEGATE_UID sets the delegate alone.
 DUID=${DELEGATE_UID:-10000}
 # servicemanager links libbinder (C++), not libbinder_ndk, so it must not get
 # the lazy-registration shim: that shim's AServiceManager_addService has no
@@ -266,13 +283,34 @@ DUID=${DELEGATE_UID:-10000}
 # whole chain silently fails to start. Each chroot invocation below passes
 # the shims itself, which is where they belong.
 SM_PRELOAD="/system/lib64/libc_malloc_hooks.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
+# U452: the two domains need different libbinder builds. A parcel carries a
+# compile-time header, SYST for the system build and VNDR for the vendor one,
+# and a manager refuses the other ("Expecting header ... Mixing copies of
+# libbinder?"). The vendor servicemanager therefore forces the vendor copy
+# in; LD_LIBRARY_PATH alone is not enough, because /system_ext/lib64 and the
+# tethering APEX come first in the launcher's list. U421 proved this exact
+# preload registers the tachyon; without it every vendor addService returns
+# -129 (EX_TRANSACTION_FAILED). The system manager keeps the system copy, and
+# SYS_LP holds /system/lib64 first for it and the app service.
+VSM_PRELOAD="/vendor/lib64/libbinder.so $SM_PRELOAD"
+SYS_LP="/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/apex/com.android.runtime/lib64/bionic"
 
-log "servicemanager (vendor binder domain)"
 pkill -x servicemanager 2>/dev/null
 sleep 0.5
-tpud 0 "$SM_PRELOAD" /system/bin/servicemanager /dev/vndbinder
+
+# U452: stock runs both service managers. U451's chain started only the vendor
+# one, so the app service's /dev/binder addService had no context manager and
+# the HAL's app connector answered status 2. Start the system one for the
+# system-domain consumers (the app service and, later, the NNAPI client),
+# then the vendor one for the Edge TPU services.
+log "servicemanager (system binder domain)"
+TPU_LP="$SYS_LP" tpud 0 "$SM_PRELOAD" /system/bin/servicemanager /dev/binder
+sleep 1
+
+log "servicemanager (vendor binder domain)"
+tpud 0 "$VSM_PRELOAD" /system/bin/servicemanager /dev/vndbinder
 sleep 2
-echo "servicemanager pid: $(pgrep -x servicemanager)" >>"$LOG"
+echo "servicemanager pids: $(pgrep -x servicemanager | tr '\n' ' ')" >>"$LOG"
 
 # libnosid first: without it every transaction to a node published by
 # libbinder fails in the kernel (no LSM provides secid_to_secctx here, so
@@ -296,7 +334,10 @@ if [ -n "$POWER_HAL" ]; then
 	# RUN_UID for the same reason as the Darwinn HAL below: it must reach
 	# every service the runner starts, or a run "as the app uid" still
 	# starts this one as root.
-	tpud "${RUN_UID:-0}" "$SVC_PRELOAD" "${POWER_HAL#"$R"}"
+	# U452: the HAL and app service are on /dev/binder (system domain); the
+	# power HAL must be there too, or the system-domain HAL logs "Unable to
+	# connect to Power HAL". uid 1000 keeps the driver selection on /dev/binder.
+	TPU_LP="$SYS_LP" tpud "${POWER_UID:-1000}" "$SVC_PRELOAD" "${POWER_HAL#"$R"}"
 	sleep 3
 	echo "power hal: ${POWER_HAL##*/} pid $(pgrep -f 'android.hardware.power-service' | head -1)" >>"$LOG"
 else
@@ -308,7 +349,12 @@ fi
 log "vendor edgetpu service"
 pkill -x vendor.google.e 2>/dev/null
 sleep 0.5
-tpud 0 "$SVC_PRELOAD" /vendor/bin/hw/vendor.google.edgetpu_vendor_service@1.0-service
+# U452: the app service runs on /dev/binder (system domain); run the vendor
+# service there too, or the app service's Create cannot reach it (it
+# registered on /dev/vndbinder while the app service looked on /dev/binder).
+# uid 1000 keeps W_OK on vndservicemanager false; /dev/edgetpu is 0660
+# root:1000, so it can still open the device.
+TPU_LP="$SYS_LP" tpud 1000 "$SVC_PRELOAD" /vendor/bin/hw/vendor.google.edgetpu_vendor_service@1.0-service
 sleep 3
 echo "vendor pid: $(pgrep -f vendor.google.edgetpu_vendor | head -1)" >>"$LOG"
 
@@ -335,7 +381,7 @@ sleep 0.5
 # SYS_NICE/IPC_LOCK. As root the core's GXP main actor fails to set up (its
 # scoped eventfd comes back empty) and the service dies at startup (U65), so
 # run it as system, like stock.
-tpud 1000 "$SVC_PRELOAD" /vendor/bin/hw/com.google.edgetpu.tachyon-service
+TPU_LP="$SYS_LP" tpud 1000 "$SVC_PRELOAD" /vendor/bin/hw/com.google.edgetpu.tachyon-service
 sleep 3
 echo "tachyon pid: $(pgrep -x com.google.edge)" >>"$LOG"
 
@@ -356,7 +402,14 @@ sleep 0.5
 # (getfilecon); the service shims replace it with a stub, so run this one
 # without libselinuxshim.so and let the real /system/lib64/libselinux.so load.
 APP_PRELOAD=$(echo "$SVC_PRELOAD" | sed 's#/system/lib64/libselinuxshim.so##')
-TPU_LP=/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/apex/com.android.runtime/lib64/bionic \
+# U452: keep it on the system binder domain. As root it selects /dev/vndbinder
+# (W_OK on the chroot's vndservicemanager) while loading the system libbinder
+# its libsensor imports need (U445); the vendor manager then refuses its SYST
+# parcel and the service dies in `Check failed: status == STATUS_OK`. At uid
+# 1000 (stock's system) it lands on /dev/binder, where the system
+# servicemanager now runs, and both speak SYST. U422 had the five processes up
+# this way; U451's failure was the missing system manager, not the domain.
+TPU_LP="$SYS_LP" \
 	tpud 1000 "$APP_PRELOAD" /system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
 sleep 3
 echo "app service pid: $(pgrep -f vendor.google.edgetpu_app_service | head -1)" >>"$LOG"
@@ -386,7 +439,7 @@ if [ "${DBA:-1}" = "1" ]; then
 	# so a client's createSession is queued with no consumer (U284); this
 	# shim adds one serving thread.
 	DBA_PRELOAD="/vendor/lib64/libnometrics.so /system/lib64/libdbaserve.so $DBA_PRELOAD"
-	tpud 1000 "$DBA_PRELOAD" /vendor/bin/hw/com.google.edgetpu.dba-service
+	TPU_LP="$SYS_LP" tpud 1000 "$DBA_PRELOAD" /vendor/bin/hw/com.google.edgetpu.dba-service
 	sleep 4
 	echo "dba service pid: $(pgrep -f com.google.edgetpu.dba-service | head -1)" >>"$LOG"
 fi
@@ -408,11 +461,19 @@ sleep 0.5
 # /dev/edgetpu itself and builds its own group, where the setup payload has no
 # mapping. A non-root uid gets EACCES and takes the Tachyon client path through
 # the service that already owns the device.
+#
+# U452: the app service is published on /dev/binder (uid 1000, system
+# libbinder). Run the HAL the same way, uid 10000 and the system libraries
+# first: as root with the vendor-first path it loaded
+# /vendor/lib64/libbinder.so and looked for the app service on /dev/vndbinder,
+# where it is not, so Create failed with status 2 (hal_ null) before the sync.
+# The addService shim in HAL_PRELOAD still answers the HAL's own registration,
+# which the system servicemanager refuses a uid-10000 caller.
 rm -f "$R/data/vendor/hal_neuralnetworks_darwinn/NnapiHalSocketHalProcess"
 # HAL_PRELOAD is for the HAL alone: android-addservice-shim.c answers its
 # NNAPI registration with OK, which servicemanager refuses a uid-10000 caller.
 # The services that must really be visible never get it.
-tpud "${RUN_UID:-0}" "${HAL_PRELOAD:-} $SVC_PRELOAD" /vendor/bin/hw/android.hardware.neuralnetworks@service-darwinn-aidl
+TPU_LP="${HAL_LP:-$SYS_LP}" tpud "${HAL_UID:-10000}" "${HAL_PRELOAD:-} $SVC_PRELOAD" /vendor/bin/hw/android.hardware.neuralnetworks@service-darwinn-aidl
 sleep 4
 echo "hal pid: $(pgrep -x android.hardwar)" >>"$LOG"
 # HAL_ONLY=1 stops here: the point is the HAL's own firmware setup, and the

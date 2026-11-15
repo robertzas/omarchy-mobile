@@ -1,23 +1,82 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 36), kernel
+As of 2026-11-15 (rev 37), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** U451: the chain is fully up, but the
-DBA is not the setup producer: it loads its HAL and waits, and the
-`Sync VII command failed: error_code=9` lines are the HAL's
-`VirtualDevice::Setup` sync (KCI 9 = `FAILED_PRECONDITION`). The GXP core 0
-and map come up and are not the precondition: with the map held the HAL's
-create returns 2 (the GXP's VD 1 conflict) before its sync, and releasing the
-map reset the phone. The app service's system libbinder stays on `/dev/binder`,
-so its addService finds no servicemanager and the HAL's app connector fails
-with status 2; the NNAPI client still waits for
-`android.hardware.neuralnetworks.IDevice/default` (the HAL's instance is
-`google-edgetpu`). The firmware's one-time setup still has no producer;
-G0a's offline handler is the next route. `omamobile-tpu --json`:
+on the TPU and no inference is claimed.** U452: the chain runs on **one binder
+domain**, the system one. The system servicemanager loads the system libbinder
+and the vendor servicemanager the vendor copy (the SYST/VNDR parcel ABIs must
+match their manager); the app service (uid 1000), DBA, vendor service, Tachyon
+and power HAL all register on `/dev/binder`, and the HAL runs there as uid
+10000. Every registration and the HAL's Power HAL lookup now succeed; the app
+service's `Check failed: status == STATUS_OK` and the `-129` registrations are
+gone. `Hal::Create` still returns 2 with `hal_ == nullptr`, the CompilerSpawner
+dies with an EOF on `NnapiHalSocketHalProcess`, and the app service never
+opens `/dev/edgetpu`; its strings name the next checks: "Failed to connect to
+EdgeTPU vendor service.", "Failed to open EdgeTPU device fd: " and "Edgetpu
+app service does not have permission to access gxp device". Checked on this
+boot: `/dev/gxp` does not exist, `gxp.ko` is not loaded, and the vendor
+service holds no device fd. The firmware's one-time setup still has no
+producer. `omamobile-tpu --json`:
 `transport: ok`, `fw_info=b7dc1f6a0000000003000000dd6f2d37`,
 `setup_proven:false`.
+
+## 2026-11-15 (U452: one binder domain; every service registers; Hal::Create still 2 on the gxp/vendor-service path)
+
+The U451 note "the app service stays on `/dev/binder` and its addService finds
+no servicemanager" is superseded. The cause of its CHECK was the **parcel
+ABI**, not the domain: the launcher's default library path put `/vendor/lib64`
+first, so the *system* servicemanager loaded the vendor libbinder and refused
+the app service's SYST parcels (`Expecting header 0x564e4452 (VNDR) but found
+0x53595354 (SYST) ... Mixing copies of libbinder?`), which returned -129 and
+`Check failed: status == STATUS_OK`. The split now is:
+
+- system servicemanager: `/system/lib64` first (`SYS_LP`), so libbinder is
+  SYST; the app service (uid 1000), DBA, vendor service, Tachyon and power HAL
+  all run there with `SYS_LP`;
+- vendor servicemanager: `/vendor/lib64/libbinder.so` preloaded
+  (`VSM_PRELOAD`), so libbinder is VNDR (U421's proven command); no client
+  uses it now;
+- the Darwinn HAL: uid 10000 with `SYS_LP`, so it lands on `/dev/binder`
+  beside the app service instead of looking for it on `/dev/vndbinder`.
+
+Results on the current boot (`HAL_ONLY=1 DBA=1`, 2026-11-15 09:52):
+`Found com.google.edgetpu.IEdgeTpuVendorService/default`,
+`IEdgeTpuAppService/default` and `dba.IDevice/default` in the device VINTF
+manifest; `LAZYSVC-SHIM exception null` for the lazy ones; no parcel warning;
+the HAL logs `Connected to Power HAL`. The app service's fds show only
+`/dev/binder`; it never opens `/dev/edgetpu`. The HAL still logs `Non-ok
+status from HAL: 2`, `Check failed: hal_ != nullptr`, and its CompilerSpawner
+exits with `INVALID_ARGUMENT: ... read ... zero bytes ...
+NnapiHalSocketHalProcess`; the app service's strings name "Failed to connect
+to EdgeTPU vendor service.", "Failed to open EdgeTPU device fd: " and
+"Edgetpu app service does not have permission to access gxp device". The
+status 2 is therefore in the app-service/vendor-service/gxp path, not the
+binder domains and not (yet) the firmware sync.
+
+The real `/vendor/bin/vndservicemanager` is restored in the chroot (78,600 B,
+sha256 `70169539209b5a03b4e54333c9ffe6c1d5a500feff6f658fd30a2dc565a95599`);
+the phone's copy had been a 0-byte placeholder.
+
+Ghidra on the CP3A `libdarwinn_hal.so` (found from the log strings, not the
+old guessed offsets): `FUN_01432154` is `SetupFirmware` (checks the `+0x180`
+done flag, builds one command per cluster and calls `FUN_014325b4`),
+`FUN_014325b4` is the per-command sync sender (`Sync VII command failed:
+error_code=%u`, `... enqueue failed temporarily. Re-trying.`),
+`FUN_014778c0` logs the firmware response's error code, and `FUN_01480cec` is
+the `ViiCommandQueue` state check. The earlier 0x14d9a24/0x14e0380 addresses
+are not function entries (they decompile as allocator/accounting code), and
+the firmware's setup strings have no xrefs: they are in an indexed log table.
+
+Checked on the same boot: `/dev/gxp` does not exist, `gxp.ko` is not loaded,
+and the vendor service holds no `/dev/gxp`/`/dev/janeiro` fd. The app service's
+"does not have permission to access gxp device" check cannot pass until the
+module is loaded and the node is group 1000; the next run loads `gxp.ko`,
+chowns `/dev/gxp` to `root:1000` 0660 and binds it into the chroot, then
+repeats the chain. The wrapper's `Hal::Create` is in `FUN_001385f0` /
+`FUN_00138840` (the "Non-ok status from HAL" print), with the registration in
+`FUN_001213e0`. The firmware's one-time setup still has no AP-side producer.
 
 ## 2026-11-15 (U451: the DBA is not the setup producer; the HAL's sync is error 9; the GXP map conflicts and its release reset)
 

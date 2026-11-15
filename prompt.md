@@ -1,20 +1,24 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 73.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 73) and
-`device/cheetah/TPU-STATUS.md` (U451 at the top). The full log is
+**2026-11-15, rev 74.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 74) and
+`device/cheetah/TPU-STATUS.md` (U452 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
-claimed.** The chain is fully up; the HAL's own `VirtualDevice::Setup` sync is
-the `error_code=9` (KCI 9 = `FAILED_PRECONDITION`), not the DBA's, and the
-firmware's one-time setup still has no producer. The GXP core and map are not
-the precondition (their VD conflicts with the HAL's and releasing the map
-reset the phone). The app service stays on `/dev/binder` and the HAL's app
-connector fails with status 2; the NNAPI client waits for `IDevice/default`
-(the HAL's instance is `google-edgetpu`). G0a's offline handler, the A17 HAL's
-serializer payload and the stock slot-A oracle are the next real routes.
+claimed.** The chain now runs on one binder domain: the system servicemanager,
+app service (uid 1000), DBA, vendor service, Tachyon, power HAL and Darwinn
+HAL (uid 10000) all use the system libbinder on `/dev/binder`, and the vendor
+servicemanager keeps the vendor copy. Every registration passes and the HAL
+connects to the Power HAL, but `Hal::Create` still returns 2, `hal_` is null,
+the CompilerSpawner gets an EOF, and the app service never opens
+`/dev/edgetpu`. Its strings name the next checks: "Failed to connect to
+EdgeTPU vendor service.", "Failed to open EdgeTPU device fd: " and "Edgetpu
+app service does not have permission to access gxp device". On this boot
+`/dev/gxp` is absent and `gxp.ko` is not loaded; load the module and set the
+node to root:1000 0660 (the chain binds it into the chroot) before the next
+run. The firmware's one-time setup still has no producer.
 
 ## 0. The correction that matters (U440)
 
@@ -82,11 +86,13 @@ the payload schema is what is missing.
   `libdarwinn_hal.so` 33,448,672 B, `libedgetpu_util.so` 3,587,336 B,
   `libtachyon_core.so` 1,015,720 B, `libdarwinn_dba_hal_runtime.so`
   3,785,000 B, `libgxp.so` 2,012,912 B. The CP2A originals are `*.cp2a`.
-- **The chain is fully up on the current boot**: servicemanager, power HAL,
-  vendor, tachyon, app service, DBA, HAL. The DBA connects to the power HAL
-  and sends the firmware setup; the firmware answers `error_code=9`
-  (`Firmware setup failed for commands[0]`); the HAL's init aborts
-  (`Non-ok status from HAL: 2`) and no `IDevice/default` is registered.
+- **The chain is fully up on the current boot**: system servicemanager, power
+  HAL, vendor, tachyon, app service, DBA, HAL, all on `/dev/binder` with the
+  system libbinder (U452). Every registration passes; the HAL connects to the
+  power HAL; `Hal::Create` still returns 2 and the app service never opens
+  `/dev/edgetpu` (the gxp/vendor-service path). `/dev/gxp` is absent and
+  `gxp.ko` is not loaded on this boot; load it before the next chain. No
+  `IDevice/default` is registered.
 - **The NNAPI client loads** with the stub `libstatssocket.so` and reaches
   `DeviceManager::findAvailableDevices`; it waits for the missing HAL service.
   The runtime is not the blocker; the setup is.
@@ -278,6 +284,16 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
   (U451).
 - **The app service needs the system libraries first and the real
   `libselinux`** (`TPU_LP`/`APP_PRELOAD` in the chain, U445).
+- **Do not run the app service as root on `/dev/vndbinder`.** Its system
+  libbinder speaks SYST; the vendor manager (vendor libbinder) speaks VNDR and
+  returns -129. Keep it at uid 1000 on `/dev/binder` (U452).
+- **Do not start the vendor servicemanager without
+  `/vendor/lib64/libbinder.so` preloaded.** The launcher's default path reaches
+  `/system_ext` and the tethering APEX first; the preload is what made U421's
+  tachyon registration work (U452).
+- **Do not use the old 0x14d9a24/0x14e0380 Ghidra addresses.** The CP3A
+  `SetupFirmware` is `FUN_01432154` and its per-command sync is
+  `FUN_014325b4`, found from the log strings (U452).
 
 ## 7. Safety and privacy
 

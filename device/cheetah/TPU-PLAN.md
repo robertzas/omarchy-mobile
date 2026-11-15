@@ -1,19 +1,22 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 73): **the chain is fully up; the HAL's own
-`VirtualDevice::Setup` sync is the `error_code=9`, not the DBA's, and the
-firmware's one-time setup still has no producer.** U451 corrects U447: the DBA
-service loads its HAL and waits, and KCI 9 is
-`KCI_ERROR_FAILED_PRECONDITION`. The GXP core 0 and map come up but are not
-the precondition: with the map held the HAL's create returns 2 (the GXP's VD 1
-conflict) before its sync, and releasing the map reset the phone. The app
-service's system libbinder stays on `/dev/binder` (its addService finds no
-servicemanager, so the HAL's app connector fails with status 2), and the
-NNAPI client still waits for `IDevice/default` (the HAL's instance is
-`google-edgetpu`). The NNAPI runtime itself loads and enumerates. No model has
-run and no inference is claimed. Next: G0a's offline type-1 handler and the
-A17 HAL's `CreateCommand` serializer payload.
+Status (2026-11-15, rev 74): **the chain runs on one binder domain and every
+service registers; `Hal::Create` still returns 2, and the firmware's one-time
+setup still has no producer.** U452 supersedes U451's app-service paragraph:
+its `Check failed: status == STATUS_OK` was the SYST/VNDR parcel mismatch (the
+system servicemanager had loaded the vendor libbinder), not a missing
+servicemanager. With the system manager, app service, DBA, vendor service,
+Tachyon, power HAL and HAL on `/dev/binder` (system libbinder) and the vendor
+manager on the vendor copy, the vendor/app/DBA registrations and the HAL's
+Power HAL lookup pass. The HAL still logs `Non-ok status from HAL: 2`,
+`hal_ == nullptr` and a CompilerSpawner EOF, and the app service never opens
+`/dev/edgetpu`; its strings point at the vendor-service connection and
+`/dev/gxp` permission. The NNAPI client still waits for `IDevice/default`
+(the HAL's instance is `google-edgetpu`). No model has run and no inference is
+claimed. Next: load `gxp.ko`, give `/dev/gxp` group 1000 mode 0660 and bind it
+into the chroot (`/dev/gxp` is absent on the current boot), then the
+gxp/vendor-service create path and the wrapper's `Hal::Create`.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -493,10 +496,18 @@ writes `/var/lib/omamobile/tpu-setup-proven`.
 - **U451: do not hold the GXP map while a HAL creates its VD.** The GXP's
   `allocate_vd` owns VD 1; with the map held the HAL's create returns 2 before
   its sync, and its SIGTERM release reset the phone (U444 class).
-- **U451: the app service stays on `/dev/binder`.** The readable
-  `/vendor/bin/vndservicemanager` and a patched system libbinder's driver
-  literal did not move it; its addService finds no servicemanager and the
-  HAL's connector status 2 is expected. It is not the setup producer.
+- **U452: the app service's addService failure was the parcel ABI, not the
+  domain.** The system servicemanager must load the system libbinder (`SYS_LP`)
+  and the vendor one the vendor copy (`VSM_PRELOAD`); the app service, DBA,
+  vendor service, Tachyon, power HAL and HAL now share `/dev/binder`. Do not
+  run the app service as root on `/dev/vndbinder`, and do not start the vendor
+  servicemanager without the vendor libbinder preload.
+- **U452: do not read the HAL's status 2 as a missing binder service.** After
+  U452 every service registers; the status 2 is the app-service/vendor-service/
+  gxp create path.
+- **U452: do not trust the old 0x14d9a24/0x14e0380 Ghidra addresses.** They are
+  not function entries; `SetupFirmware` is `FUN_01432154` and its per-command
+  sync is `FUN_014325b4` in the CP3A HAL, found from their log strings.
 - **U451: do not read the NNAPI wait as a HAL service failure.** The client
   waits for `IDevice/default`; the HAL's instance is `google-edgetpu`, and the
   chroot runs no system servicemanager.
