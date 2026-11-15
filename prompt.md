@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 75.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 75) and
-`device/cheetah/TPU-STATUS.md` (U453 at the top). The full log is
+**2026-11-15, rev 76.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 76) and
+`device/cheetah/TPU-STATUS.md` (U454 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -89,10 +89,11 @@ the payload schema is what is missing.
   HAL, vendor, tachyon, app service, DBA, HAL, all on `/dev/binder` with the
   system libbinder (U452). Every registration passes; the HAL connects to the
   power HAL. The app service's `getEdgeTpuFd` is patched for bring-up (U453)
-  and opens `/dev/edgetpu`; the HAL and the delegate reach the firmware's
-  KCI 9 setup gate. The HAL still returns 2 with `hal_ == nullptr` and a
-  CompilerSpawner EOF (the gxp/vendor-service path), and `/dev/gxp` is absent
-  and `gxp.ko` is not loaded on this boot. No `IDevice/default` is registered.
+  and opens `/dev/edgetpu`; the HAL  and the delegate reach the firmware's KCI 9 setup gate. The HAL still returns 2 with `hal_ == nullptr` and a
+  CompilerSpawner EOF (the gxp/vendor-service path). U454 ran the same chain
+  with `/dev/gxp` present and `gxp`/`janeiro`/`gsa` loaded: the real A17 NN
+  service also sends the type-5 command and gates, and `GetDspFd` is not on
+  its connector path. No `IDevice/default` is registered.
 - **The NNAPI client loads** with the stub `libstatssocket.so` and reaches
   `DeviceManager::findAvailableDevices`; it waits for the missing HAL service.
   The runtime is not the blocker; the setup is.
@@ -130,6 +131,22 @@ service stays on `/dev/binder`. The chain also copies `libnometrics.so` into
 `/system/lib64` for the delegate's `DELEGATE_PRELOAD`. The next step is the
 firmware setup producer (G0a's handler, G0c/G0e), not another app-service
 permission or sync path.
+
+**Result (U454): the element header and the KCI gap are closed.** The u32 at
+element `+12` is a reserved field: 1..200 answer `0x9 / 0x14140000` while 0
+answers the gate; the pushed `edgetpu-run-new` predates E12, so the earlier
+`E12=0x35614856` run never applied it and the HAL's queue word was garbage.
+KCI 17/18/23/28-31 answer 12 (UNIMPLEMENTED), 25/26/27 answer 9
+(FAILED_PRECONDITION, the only codes that do), 20 answers 0 twice and with a
+64 KiB scratch but writes a zero `kci_result`, logs no setup line and leaves
+the gate closed, and 15/16/22/24 answer 3. The real A17 NN service
+(`android.hardware.neuralnetworks@service-darwinn-aidl`, uid 10000) starts
+with `libdarwinn_hal.so`, sends the 128-byte type-5 command
+(`vii-payload` at `0xffefb000`) and gets the same `type 0` refusal; it then
+aborts at `hal_ != nullptr` / `IDevice` registration after status 2 and the
+CompilerSpawner EOF. The app service's `getDspFd` is a 3-instruction stub at
+`0x8580`, but the NN connector has no `GetDspFd`, so it is not that abort.
+`gate2` timed out in phase B before the dma-buf phase D/E.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -253,6 +270,24 @@ tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 \
   PRELOAD='/system/lib64/liblogstderr.so /vendor/lib64/libnometrics.so' \
   /root/tpu-exec.py run /root/tpu-nnapi"
 
+# U454: element +12 and the KCI map (held boot; read-only)
+D=/sys/kernel/debug/edgetpu/janeiro
+tools/phone-ssh 'head -c 16 /dev/zero > /tmp/z16; cat /tmp/z16 > \
+  /sys/kernel/debug/edgetpu/janeiro/kci_payload'
+# 0,15,16,17,18,20,22..31: 20 -> 0, 17/18/23/28..31 -> 12, 25/26/27 -> 9
+for c in 0 15 16 17 18 20 22 23 24 25 26 27 28 29 30 31; do
+  tools/phone-ssh "printf '$c\n' > $D/kci_send; cat $D/kci_last"
+done
+tools/phone-ssh "printf '65536\n' > $D/kci_scratch; printf '20\n' > \
+  $D/kci_send; cat $D/kci_last; hexdump -C $D/kci_result | head -3"
+# +12 is reserved: e12sweep 1..200 answers 0x9/0x14140000, not the gate
+R=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 TPU_TIMEOUT=90 \
+  PRELOAD='/system/lib64/libnosid.so /system/lib64/liblogstderr.so \
+  /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so' \
+  /root/tpu-exec.py run /root/edgetpu-run-new e12sweep /root/setup-hal-128.bin"
+# phase D/E of gate2 were not reached in 120 s; run them alone before judging
+
 # harness rebuild (laptop, pinned clang)
 CL=$HOME/.cache/omamobile/toolchain/clang-r596125/bin/clang
 "$CL" --target=aarch64-linux-android30 -DPROBE_AS_SO -shared -fPIC \
@@ -317,6 +352,21 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
   `0x841c: b4000394 -> 14000004`.** `f90007ff` is the wrong encoding (stores
   at `[sp,#8]`, garbage status, abort in `AStatus_delete`). The patched
   binary is bring-up only; the original is `642bce25...`.
+- **U454: do not sweep element `+12` again.** It is a reserved field; 1..200
+  answer `0x9 / 0x14140000`, not a type. The `E12=0x35614856` result never
+  happened (the pushed `edgetpu-run-new` predates E12); rebuild the tool
+  before trusting an env knob.
+- **U454: KCI 20 is not the setup.** It returns 0 and writes a zero
+  `kci_result`, logs nothing, and a VII element after it still gates. 17/18
+  and 23/28-31 are UNIMPLEMENTED; 25/26/27 (FAILED_PRECONDITION) are the next
+  probe.
+- **U454: do not blame `getDspFd` for `hal_ == nullptr`.** The app service's
+  `getDspFd` is a stub at `0x8580`, but the NN service's connector has no
+  `GetDspFd`; `/dev/gxp` is present on the held boot. The abort is the NN
+  service's own `hal_`/`IDevice` path.
+- **U454: the real A17 NN service is a sync sender.** It sends the same
+  128-byte type-5 command and gates; do not expect `prepareModel` to open the
+  gate by itself.
 
 ## 7. Safety and privacy
 
@@ -336,9 +386,9 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 
 ## 8. Files
 
-- `device/cheetah/TPU-PLAN.md`: rev 73, the plan of record (G0a-G3).
-- `device/cheetah/TPU-STATUS.md`: U451 at the top, the live status.
-- `device/cheetah/TPU-HISTORY.md`: the full log; U451 at the top.
+- `device/cheetah/TPU-PLAN.md`: rev 76, the plan of record (G0a-G3, G0f).
+- `device/cheetah/TPU-STATUS.md`: U454 at the top, the live status.
+- `device/cheetah/TPU-HISTORY.md`: the full log; U454 at the top.
 - `tools/tpu-nnapi.c`: the bionic NNAPI client.
 - `out/tpu-client/libdbaserve.so`, `out/neuralnetworks/libneuralnetworks.so`:
   the DBA serving shim and the NNAPI runtime (private).

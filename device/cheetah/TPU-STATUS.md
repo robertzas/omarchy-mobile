@@ -14,9 +14,43 @@ sync. The firmware refuses both with KCI 9 `FAILED_PRECONDITION` /
 `Setup is not done yet ... type 0` (`gate_lines` 1 -> 4): the one-time
 firmware setup is the only remaining blocker on this path. The HAL still logs
 `Non-ok status from HAL: 2`, `hal_ == nullptr` and the CompilerSpawner EOF,
-and the app service's `getDspFd` is still the gxp stub; `/dev/gxp` is absent
-on this boot. `omamobile-tpu --json`: `device:true`, `gate_lines:4`,
-`transport:"ok"`, `setup_proven:false`.
+and the app service's `getDspFd` is still the gxp stub. U454 showed `/dev/gxp`
+is present on this boot, but `GetDspFd` is not on the NN service's connector
+path, and closed the element's `+12` (reserved) and KCI 17-31 (20 is a
+no-op; 25-27 are the only FAILED_PRECONDITION codes). No code opens the gate.
+`omamobile-tpu --json` after U454: `device:true`, `transport:"ok"`,
+`setup_proven:false` (the dmesg ring had wrapped, so `gate_lines` read 0).
+
+## 2026-11-15 (U454: +12 is reserved, KCI 17-31 mapped, the NN service gates too)
+
+The held boot (uptime about 11 h) ran three cheap probes on the boot's one
+power-up. **`e12sweep` closed the element's `+12`:** values 1..200 answer the
+firmware's reserved-field check (`0x9 / 0x14140000`), not the gate, while
+`+12 = 0` answers `0xf000009`; the earlier `E12=0x35614856` run never applied
+the field because the pushed `edgetpu-run-new` predates E12. **The KCI map is
+complete to 31:** 17/18/23/28-31 are UNIMPLEMENTED (12), 25/26/27 are the
+only FAILED_PRECONDITION (9) codes, 20 returns 0 (a no-op: zero
+`kci_result`, no setup line, and a following VII element still gates),
+15/16/22/24 are INVALID_ARGUMENT (3). **The real A17 NN service**
+(`android.hardware.neuralnetworks@service-darwinn-aidl`, uid 10000) starts
+with the real `libdarwinn_hal.so` and sends the same 128-byte type-5 command
+(`vii-payload` at `0xffefb000`); the firmware answers the same `type 0` gate,
+and the service aborts at `hal_ != nullptr` / `IDevice` registration, after
+its status 2 and CompilerSpawner EOF. That makes the HAL another sync sender,
+not the producer.
+
+`getDspFd` is a three-instruction stub at app-service `0x8580` returning
+error 16 ("does not have permission to access gxp device"), but the NN
+service's `EdgeTpuServiceAppConnector` has no `GetDspFd`; `/dev/gxp` is
+present this boot (500:0 root:robertzas) with `gxp`, `janeiro` and `gsa`
+loaded, so the stub is a Tachyon-service concern, not the NN HAL's
+`hal_ == nullptr`. `gate2`'s 120 s run hit its timeout in phase B (the `+12`
+flood) before the dma-buf phase D/E, so the dma-buf payload path is still
+unmeasured.
+
+No inference ran, no reboot was taken and no write touched the phone. The
+next probes are phase D alone, the KCI 25/26/27 handlers (G0a) and the
+firmware log-table scan; the owner-gated stock oracle stays the last resort.
 
 ## 2026-11-15 (U453: the app service's permission wall falls; the delegate reaches the firmware; KCI 9 is the remaining wall)
 

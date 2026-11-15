@@ -42,6 +42,72 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U454 (2026-11-15): +12 is reserved, KCI 17-31 are mapped, and the A17 NN service sends the same type-5 command
+
+Held boot (uptime about 11 h, `tpu-hold` pid 890), kernel
+`7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, on the charger. No
+reboot and no write to the phone.
+
+**The element's `+12` is a reserved field, not a type.** `e12sweep` set the
+u32 at `+12` to 1..200 on the captured 128-byte payload. The baseline
+(`+12 = 0`) answered the gate (`0xf000009`); every nonzero value answered
+`0x9 / 0x14140000`, the firmware's reserved-field check, and the firmware log
+kept the gate line at `type 0`. The earlier `E12=0x35614856` run never applied
+the field: the pushed `edgetpu-run-new` predates E12 and its element printed
+`+12 = 0` (the run's own element dump is the proof). The HAL's queue word
+`0x35614856` was therefore stack garbage, not a type. Any nonzero `+12` is
+refused before dispatch; do not retry this field.
+
+**KCI 17, 18 and 20-31, measured.** With a 16-byte zero payload through
+`kci_send`:
+
+| code | 0 | 15 | 16 | 17 | 18 | 20 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 |
+| --- | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| rc | 0 | 3 | 3 | 12 | 12 | 0 | 3 | 12 | 3 | 9 | 9 | 9 | 12 | 12 | 12 | 12 |
+
+KCI 20 is implemented and returns 0 twice in a row, and again with a 64 KiB
+`kci_scratch`; it writes a zero `kci_result`, logs no setup or scratch line,
+and a VII element after it still gates. It is an implemented no-op/ack, not
+the setup. 17/18/23/28-31 answer UNIMPLEMENTED (12). 25/26/27 answer
+FAILED_PRECONDITION (9) - the only KCI codes that do - and are a new lead,
+but they log no setup line. 15/16/22/24 answer INVALID_ARGUMENT (3).
+
+**The real A17 NN service sends the same command.** With the chain up
+(`HAL_ONLY=1 DBA=0`) the service
+`/vendor/bin/hw/android.hardware.neuralnetworks@service-darwinn-aidl` starts
+as uid 10000 with the real `libdarwinn_hal.so`; with the app-service patch it
+opens the device and sends the 128-byte type-5 command through VII
+(`vii-payload` at `0xffefb000`, the same flatbuffer as
+`out/tpu/setup-hal-128.bin`). The firmware answers `Setup is not done yet ...
+type 0` again. The service then aborts at `Check failed: hal_ != nullptr` /
+`Could not register NNAPI IDevice service`, after `Non-ok status from HAL: 2`
+and the CompilerSpawner EOF; those are not the gate. The real HAL is therefore
+another sync sender, not the missing producer.
+
+**`getDspFd` is not on the NN path.** The app service's `getDspFd` is a
+three-instruction stub at `0x8580` that returns service-specific error 16,
+"Edgetpu app service does not have permission to access gxp device". The NN
+service's `EdgeTpuServiceAppConnector` exports `GetEdgeTpuFd`,
+`CompileTfLiteSubgraph`, `GetConverterOpFilterVersion` and
+`TryReadCompileCache`, but no `GetDspFd`, so this stub does not explain
+`hal_ == nullptr`. `/dev/gxp` is present this boot (500:0 root:robertzas) and
+`gxp`, `janeiro` and `gsa` are loaded; the stub matters to the Tachyon
+service, not the NN HAL.
+
+**`gate2` did not reach phase D.** Phase B's 200 `+12` submissions are all
+the reserved-field check, and the 120 s tool timeout ended the run before the
+dma-buf phase D/E. The dma-buf payload path (the runtime's address class) is
+still unmeasured.
+
+No inference ran; the TPU stayed up, the phone did not reset, and the boot's
+power-up stayed with `tpu-hold`.
+
+**Next:** (1) run phase D alone (dma-buf payload) to settle reachability;
+(2) read the KCI 25/26/27 handlers in the A17 firmware (G0a) - the only
+FAILED_PRECONDITION codes; (3) find the gate handler through the log table,
+since the setup strings have no direct xrefs; (4) the owner-gated stock oracle
+remains the last resort.
+
 ## U453 (2026-11-15): the app service's permission wall falls; the delegate reaches the firmware; KCI 9 is the remaining wall
 
 The app service's `getEdgeTpuFd` needed two 4-byte changes in the private

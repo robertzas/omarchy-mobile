@@ -228,6 +228,21 @@ it with KCI 9 exactly as it refuses the HAL's. `gate_lines` 1 -> 4 on the
 run. The next producer to find is the firmware's own type-5 setup command
 with its global scratches (U262, G0a), not another app-service or sync path.
 
+**U454: the element header and the KCI gap are closed, and the real NN
+service is another sync sender.** The u32 at element `+12` is reserved: every
+value 1..200 answers `0x9 / 0x14140000`, while 0 answers the gate; the earlier
+`E12=0x35614856` run never applied the field (the pushed tool predates E12),
+so the HAL's queue word was garbage, not a type. KCI 17-31 are now measured:
+17/18/23/28-31 are UNIMPLEMENTED, 25/26/27 are the only
+FAILED_PRECONDITION codes, 20 is a successful no-op (zero `kci_result`, no
+setup line, and a following VII element still gates), and 15/16/22/24 are
+INVALID_ARGUMENT. The real A17 NN HAL service starts with
+`libdarwinn_hal.so` and sends the 128-byte type-5 command through VII; the
+firmware refuses it with the same `type 0` gate, and the service aborts at
+`hal_ != nullptr` / `IDevice` registration after its status 2 and
+CompilerSpawner EOF. `getDspFd` is a stub but the NN service's connector has
+no `GetDspFd`, so it is not the cause; `/dev/gxp` is present on this boot.
+
 ### 2.6 The stock chain
 
 The vendor Tachyon chain runs (U422): servicemanager on `/dev/binder`, the
@@ -248,6 +263,7 @@ stop condition and a rollback.
 | --- | --- | --- |
 | G0a | Offline: locate the gate/setup handler in the A17 firmware | the state the gate checks and what sets it, or the setup command's fields |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
+| G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | a setup line, or a handler identified |
 | G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
 | G0e | One boot: the A17 NN HAL's `prepareModel` through the NNAPI runtime | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
@@ -355,9 +371,28 @@ tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 \
   /root/tpu-exec.py run /root/tpu-nnapi"
 ```
 
-**Next:** G0a's offline type-1 handler; the A17 HAL's `CreateCommand`
-serializer payload; the stock slot-A oracle. **Pass:** a setup line and the
-HAL's init 0; **stop:** a reset. One change, one boot.
+**Result (U454):** the real A17 NN HAL service runs and sends the same
+128-byte type-5 command through VII (`vii-payload` at `0xffefb000`); the
+firmware answers `Setup is not done yet ... type 0`. It then aborts at
+`Check failed: hal_ != nullptr` / `Could not register NNAPI IDevice service`
+after `Non-ok status from HAL: 2` and the CompilerSpawner EOF, neither of
+which is the gate. The service is another sync sender.
+
+**Next:** G0a's offline gate handler and the KCI 25/26/27 handlers; then the
+dma-buf phase D test; the stock slot-A oracle last. **Pass:** a setup line and
+the HAL's init 0; **stop:** a reset. One change, one boot.
+
+### G0f: KCI 25/26/27 (next, one boot)
+
+U454 found the only KCI codes that answer `FAILED_PRECONDITION` (9) on the
+A17 image. They are the only untested codes whose refusal is a precondition
+rather than a missing handler. With the TPU held, send each with a 16-byte
+zero payload, a 128-byte type-5 payload, and a mapped 64 KiB `kci_scratch`
+descriptor, reading `kci_last`, `kci_result` and the firmware log after each.
+**Pass:** a setup/scratch line, or a success plus a VII element that no longer
+gates. **Stop:** a reset, or a send that stops answering; do not sweep past a
+failed send. **Rollback:** reboot; the slot is marked and the hold dies with
+the boot.
 
 ### G0d: stock oracle (owner-gated)
 
