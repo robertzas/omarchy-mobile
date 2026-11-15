@@ -24,6 +24,9 @@ extern void *dlsym(void *, const char *);
 extern char *getenv(const char *);
 extern int open(const char *, int, ...);
 extern long read(int, void *, size_t);
+extern long pread(int, void *, size_t, long);
+extern int close(int);
+extern int snprintf(char *, size_t, const char *, ...);
 extern int fork(void);
 extern int waitpid(int, int *, int);
 extern unsigned int alarm(unsigned int);
@@ -115,7 +118,10 @@ typedef int (*fn4)(void *, void **, void *, void *);
    4; a zeroed pair faults at 0. A no-op callback and a context with the same
    fields (byte +0x10 = 1, word +0x7c = 2000) keep those two arguments valid
    while the options layout is still unknown. */
+static volatile int g_cb_seen;
+
 static int harness_cb(void *a, int b) {
+  g_cb_seen = 1;
   put("CB event=");
   puthex((unsigned long)a);
   put(" arg=");
@@ -132,6 +138,8 @@ extern int sem_init(void *, int, unsigned int);
 extern int sem_wait(void *);
 static unsigned long selftest_sem[8];
 static unsigned long hal_base;
+static int g_dev; /* MODE=dev/dev5: after the factory, call a device-create shim */
+static int g_dev_entry = 4; /* t[4] for dev, t[5] for dev5 (the other create variant) */
 
 extern int backtrace(void **, int);
 extern void (*signal(int, void (*)(int)))(int);
@@ -317,6 +325,172 @@ int socket(int d, int t, int p) {
   return f(d, t, p);
 }
 
+/* U435: capture the runtime's own /dev/edgetpu fd. GXP_MAP_TPU_MBX_QUEUE
+   resolves its tpu_fd with fget() in the calling process, so the map must
+   happen here, on the fd the runtime opened: stock's tachyon service maps the
+   DBA service's fd, which it receives over binder. */
+static int g_tpu_fd = -1;
+static int g_gxp_fd = -1;
+static int g_mapper;
+static void *gxp_mapper(void *a);
+
+static int samepath(const char *a, const char *b) {
+  int i = 0;
+
+  if (!a || !b) return 0;
+  while (a[i] && a[i] == b[i]) i++;
+  return a[i] == b[i];
+}
+
+typedef int (*opn_t)(const char *, int, ...);
+typedef int (*cls_t)(int);
+
+int open(const char *path, int flags, ...) {
+  opn_t f = (opn_t)dlsym((void *)-1, "open");
+  int fd;
+
+  if (flags & 0100) {
+    __builtin_va_list ap;
+    int mode;
+
+    __builtin_va_start(ap, flags);
+    mode = __builtin_va_arg(ap, int);
+    __builtin_va_end(ap);
+    fd = f(path, flags, mode);
+  } else {
+    fd = f(path, flags);
+  }
+  if (fd >= 0 && samepath(path, devpath)) {
+    g_tpu_fd = fd;
+    put("TPUFD open fd=");
+    putdec(fd);
+    put("\n");
+    if (!g_mapper && fileget("/tmp/tpu-gxp-map")) {
+      unsigned long th = 0;
+
+      g_mapper = 1;
+      if (pthread_create(&th, 0, gxp_mapper, 0) == 0)
+        (void)pthread_detach(th);
+      else
+        put("gxp: mapper thread failed\n");
+    }
+  }
+  return fd;
+}
+
+int close(int fd) {
+  cls_t f = (cls_t)dlsym((void *)-1, "close");
+
+  if (fd == g_tpu_fd) {
+    put("TPUFD close fd=");
+    putdec(fd);
+    put("\n");
+    g_tpu_fd = -1;
+  }
+  if (fd == g_gxp_fd) g_gxp_fd = -1;
+  return f(fd);
+}
+
+/* U437: the runtime's command follows its TPU mmaps within ~10 ms, so the
+   GXP core (started by the mapper) has had only that long with the mapped
+   queues when the type-0 element goes out. Stalling each TPU-fd mmap gives
+   the core seconds with the map before the runtime's first command. */
+typedef void *(*mm_t)(void *, unsigned long, int, int, int, long);
+
+static void *tpu_mmap_wait(const char *name, void *a, unsigned long len,
+                           int prot, int flags, int fd, long off) {
+  mm_t f = (mm_t)dlsym((void *)-1, name);
+  void *r;
+
+  if (!f) return (void *)-1;
+  r = f(a, len, prot, flags, fd, off);
+  if (r != (void *)-1 && fd >= 0 && fd == g_tpu_fd &&
+      fileget("/tmp/tpu-mmap-wait")) {
+    put("gxp: mmap wait fd=");
+    putdec(fd);
+    put("\n");
+    usleep(1000000);
+  }
+  return r;
+}
+
+void *mmap(void *a, unsigned long len, int prot, int flags, int fd, long off) {
+  return tpu_mmap_wait("mmap", a, len, prot, flags, fd, off);
+}
+
+void *mmap64(void *a, unsigned long len, int prot, int flags, int fd, long off) {
+  return tpu_mmap_wait("mmap64", a, len, prot, flags, fd, off);
+}
+
+/* The ioctl numbers are the ones tools/gxp-tpu-connect.c uses: _IOWR(0xEE,6,
+   12), _IOW(0xEE,13,16) and _IOW(0xEE,25,20).
+
+   U436: the runtime closes the fd before t[4] returns, so the map has to run
+   from the open hook. ALLOCATE_EXTERNAL_MAILBOX only answers once the group
+   is finalized, so the mapper retries every 3 ms until the fd closes. */
+static void *gxp_mapper(void *a) {
+  unsigned char vd[12];
+  unsigned char mbx[16];
+  unsigned int wake[5];
+  int i, tries = 0, ret;
+
+  (void)a;
+  if (g_gxp_fd < 0) {
+    g_gxp_fd = open("/dev/gxp", 2);
+    if (g_gxp_fd < 0) {
+      put("gxp: open /dev/gxp failed\n");
+      return 0;
+    }
+    for (i = 0; i < 12; i++) vd[i] = 0;
+    vd[0] = 1;
+    ret = (int)ioctl(g_gxp_fd, 0xC00CEE06, vd);
+    put("gxp: allocate_vd rc=");
+    putdec(ret);
+    put(" vdid=");
+    putdec(*(unsigned int *)(vd + 8));
+    put("\n");
+    if (ret < 0) { close(g_gxp_fd); g_gxp_fd = -1; return 0; }
+  }
+  ret = -1;
+  for (i = 0; i < 2000 && g_tpu_fd >= 0; i++) {
+    for (tries = 0; tries < 16; tries++) mbx[tries] = 0;
+    *(unsigned int *)mbx = (unsigned int)g_tpu_fd;
+    *(unsigned int *)(mbx + 4) = 1;
+    *(unsigned long *)(mbx + 8) = 0;
+    ret = (int)ioctl(g_gxp_fd, 0x4010EE0D, mbx);
+    if (ret == 0) break;
+    if (i == 0 || i % 100 == 0) {
+      put("gxp: map retry ");
+      putdec(i);
+      put(" rc=");
+      putdec(ret);
+      put("\n");
+    }
+    usleep(3000);
+  }
+  if (ret) {
+    put("gxp: map failed after ");
+    putdec(i);
+    put(" tries\n");
+    return 0;
+  }
+  put("gxp: map fd=");
+  putdec(g_tpu_fd);
+  put(" rc=0 tries=");
+  putdec(i);
+  put("\n");
+  wake[0] = 3; /* BLOCK | VD */
+  wake[1] = 1; /* UUD */
+  wake[2] = 0;
+  wake[3] = 1000000;
+  wake[4] = 0;
+  ret = (int)ioctl(g_gxp_fd, 0x4014EE19, wake);
+  put("gxp: acquire_wake rc=");
+  putdec(ret);
+  put("\n");
+  return 0;
+}
+
 /* S8: the retry loop. A HAL waiting for a device node retries openat/access
    and sleeps; none of those was interposed before, and `open` alone misses
    openat, which is what bionic's open() and the HAL both use. */
@@ -367,54 +541,11 @@ int connect(int fd, const void *sa, unsigned int len) {
   return f(fd, sa, len);
 }
 
-int pthread_cond_wait(void *c, void *m) {
-  cw_t f = (cw_t)dlsym((void *)-1, "pthread_cond_wait");
-
-  if (getpid() == watch_pid) report("cond_wait", (unsigned long)__builtin_return_address(0));
-  if (!f) _exit(9);
-  return f(c, m);
-}
-
-int pthread_cond_timedwait(void *c, void *m, const void *a) {
-  cwt_t f = (cwt_t)dlsym((void *)-1, "pthread_cond_timedwait");
-
-  if (getpid() == watch_pid) report("cond_timedwait", (unsigned long)__builtin_return_address(0));
-  if (!f) _exit(9);
-  return f(c, m, a);
-}
-
-int sem_wait(void *s) {
-  sw_t f = (sw_t)dlsym((void *)-1, "sem_wait");
-
-  if (getpid() == watch_pid) report("sem_wait", (unsigned long)__builtin_return_address(0));
-  if (!f) _exit(9);
-  return f(s);
-}
-
-int pthread_mutex_lock(void *m) {
-  static int (*tl)(void *);
-  static int (*rl)(void *);
-  int rc;
-
-  if (!tl) {
-    tl = (int (*)(void *))dlsym((void *)-1, "pthread_mutex_trylock");
-    rl = (int (*)(void *))dlsym((void *)-1, "pthread_mutex_lock");
-  }
-  if (!tl || !rl) _exit(9);
-  rc = tl(m);
-  if (rc == 0) return 0;                 /* we hold it: the lock is done */
-  if (getpid() == watch_pid)
-    report("mutex_lock", (unsigned long)__builtin_return_address(0));
-  return rl(m);
-}
-
-int pthread_join(unsigned long t, void **r) {
-  jw_t f = (jw_t)dlsym((void *)-1, "pthread_join");
-
-  if (getpid() == watch_pid) report("pthread_join", (unsigned long)__builtin_return_address(0));
-  if (!f) _exit(9);
-  return f(t, r);
-}
+/* The diagnostic interposers of pthread/semaphore calls are gone. The HAL's
+   atrace lazy loader holds its absl mutex across dlopen("libcutils.so"), and
+   the interposer's lazy dlsym on the first pthread call from the loaded
+   library's constructor deadlocked the loader: the instrument was the wall
+   (U426). Keeping the preload free of those symbols lets the loader finish. */
 
 #define PT_ATTACH 16
 #define PT_DETACH 17
@@ -422,6 +553,7 @@ int pthread_join(unsigned long t, void **r) {
 #define PT_GETREGSET 0x4204
 
 static unsigned long map_base(const char *needle);
+static unsigned long map_base_pid(int pid, const char *needle);
 
 /* The child blocks in a futex, so its kernel stack names only the futex.
    The library keeps x29 frame pointers, so a ptrace walk of the blocked
@@ -450,8 +582,12 @@ static void dump_child(int pid) {
     ptrace(PT_DETACH, pid, 0, 0);
     return;
   }
+  /* regs[31] is SP; without this the stack scan read address 0 (U292). */
+  sp = regs[31];
   put("pc=");
   puthex(regs[32]);
+  put(" hal+");
+  puthex(regs[32] >= hal_base ? regs[32] - hal_base : 0);
   put(" x29=");
   puthex(regs[29]);
   put(" sp=");
@@ -462,16 +598,19 @@ static void dump_child(int pid) {
      into libc, which names the callers without a frame pointer. */
   {
     unsigned long words[512];
-    unsigned long libc = map_base("/apex/com.android.runtime/lib64/bionic/libc.so");
+    unsigned long libc = map_base_pid(pid, "/apex/com.android.runtime/lib64/bionic/libc.so");
     unsigned long i2;
     long got;
-    struct iov l2, r2;
+    char mempath[64];
+    int memfd;
 
-    l2.b = words;
-    l2.l = sizeof(words);
-    r2.b = (void *)sp;
-    r2.l = sizeof(words);
-    got = process_vm_readv(pid, &l2, 1, &r2, 1, 0);
+    /* process_vm_readv returned EPERM on a ptrace-stopped child here; the
+       same read through /proc/<pid>/mem works as root (U424). */
+    snprintf(mempath, sizeof(mempath), "/proc/%d/mem", pid);
+    memfd = open(mempath, 0);
+    got = memfd >= 0 ? pread(memfd, words, sizeof(words), (long)sp) : -1;
+    if (memfd >= 0) close(memfd);
+
     put("stack got=");
     putdec(got);
     put(" libc_base=");
@@ -558,6 +697,39 @@ static unsigned long map_base(const char *needle) {
   return best;
 }
 
+/* The parent's own maps say nothing about the stopped child; read the
+   child's maps for its library bases (U292). */
+static char pidmaps[65536];
+
+static unsigned long map_base_pid(int pid, const char *needle) {
+  long n;
+  char path[64];
+  int fd;
+  char *p;
+  unsigned long best = 0;
+
+  snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+  fd = open(path, 0);
+  if (fd < 0) return 0;
+  n = read(fd, pidmaps, sizeof(pidmaps) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  pidmaps[n] = 0;
+  p = pidmaps;
+  while (*p) {
+    char *line = p;
+
+    while (*p && *p != '\n') p++;
+    if (*p) *p++ = 0;
+    if (hasword(line, needle)) {
+      unsigned long a = hexnum(line);
+
+      if (a && (!best || a < best)) best = a;
+    }
+  }
+  return best;
+}
+
 static unsigned long exe_base(void) { return map_base("/vendor/bin/edgetpu-run"); }
 
 static unsigned long *table(void) {
@@ -605,8 +777,14 @@ static int call_create(unsigned long *t, unsigned long *out, int with_cb) {
 
 int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }
 
-__attribute__((constructor)) static void start(void) {
-  const char *mode = envget("MODE");
+/* The constructor runs inside the linker's soinfo::call_constructors, which
+   holds g_dl_mutex for its whole duration. The DBA factory starts worker
+   threads that need the linker lock for lazy binding, so calling it from the
+   constructor deadlocks: the factory waits for the workers and the workers
+   wait for g_dl_mutex (U427). MODE=cthread starts a thread and returns from
+   the constructor, which releases the lock; edgetpu-run's main holds the
+   process with TPU_WAIT=1. */
+static void run_flow(const char *mode) {
   unsigned long *t = table();
   int pid, st, rc;
   unsigned long out = 0;
@@ -659,13 +837,27 @@ __attribute__((constructor)) static void start(void) {
     while (*es && (*es >= '0' && *es <= '9')) n = n * 10 + (*es++ - '0');
   }
 
-  pid = (mode && mode[0] == 'n') ? 0 : (getenv("NOFORK") ? 0 : fork());
+  /* The create runs in the same process, as the service does. Forking after
+     the HAL's init copies its locks and logging state into a child that has
+     no init thread, and the factory then waits forever (U423). Only the
+     backtrace mode forks, so its parent can attach and dump the child. */
+  pid = (mode[0] == 'b') ? fork() : 0;
   if (pid == 0) {
     signal(14, on_alarm);
     if (mode[0] != 'b') {
       watch_pid = getpid();
       if (!fileget("/tmp/tpu-noalarm")) alarm(3);
     }
+    /* The service calls entry +8 (InitGoogle) once before it ever calls the
+       factory; the factory's internals wait for that initialization, and a
+       create without it blocks in a futex with no device open (U423).
+       Census already ran it above and exited, so this is the create, loop
+       and entry paths. */
+    rc = ((fn0)t[1])();
+    put("init(entry 1) rc=");
+    putdec(rc);
+    put("\n");
+    if (rc != 0) _exit(2);
     if (mode[0] == 'l') {
       /* H1: does a prepared ALooper (and an initialised binder ProcessState)
          change where the factory waits? Both are what Android would have. */
@@ -707,8 +899,11 @@ __attribute__((constructor)) static void start(void) {
       unsigned int *o = (unsigned int *)opts;
       int i;
 
-      o[0] = 1;
-      o[1] = 1;
+      /* The service's builder gives gs201 platform word 1 (gs101 0, zuma 2),
+         so o[1] is 1 on this phone; /tmp/tpu-opt1 still zeroes it for the
+         U425 probe. */
+      o[0] = fileget("/tmp/tpu-opt0") ? 0 : 1;
+      o[1] = fileget("/tmp/tpu-opt1") ? 0 : 1;
       *(unsigned long *)(opts + 8) = (unsigned long)devpath;
       put("opts2=");
       for (i = 0; i < 16; i++) putb(opts[i]);
@@ -761,6 +956,92 @@ __attribute__((constructor)) static void start(void) {
     put(" out=");
     puthex(out);
     put("\n");
+    if (out) {
+      unsigned long *v = *(unsigned long **)out;
+      unsigned long rb = map_base("/vendor/lib64/libdarwinn_dba_hal_runtime.so");
+      unsigned long hb = map_base("/vendor/lib64/libdarwinn_hal.so");
+      unsigned long ub = map_base("/vendor/lib64/libedgetpu_util.so");
+      int i;
+
+      put("table:");
+      for (i = 0; i < 8; i++) { put(" "); puthex(t[i]); }
+      put("\nruntime base=");
+      puthex(rb);
+      put(" hal lib=");
+      puthex(hb);
+      put(" util=");
+      puthex(ub);
+      put("\n");
+      if (v) {
+        put("vtable=");
+        puthex((unsigned long)v);
+        put(" off_runtime=");
+        puthex((unsigned long)v - rb);
+        put(" off_hal=");
+        puthex((unsigned long)v - hb);
+        put("\n");
+        for (i = -2; i < 16; i++) {
+          put("  vt[");
+          putdec(i);
+          put("]=");
+          puthex(v[i]);
+          put("\n");
+        }
+      }
+      if (g_dev && (n == 2 || n == -1)) {
+        unsigned char d1[0x40], d2[0x40];
+        void *dev = 0;
+        long drc;
+        int w;
+
+        /* U433: the stock dba-service lets the factory's callback signal its
+           context before a client create. Wait up to 3 s for ours; proceed
+           either way, and log which happened. */
+        for (w = 0; w < 30 && !g_cb_seen; w++) usleep(100000);
+        put("cbwait seen=");
+        putdec(g_cb_seen);
+        put("\n");
+        for (i = 0; i < 0x40; i++) { d1[i] = 0; d2[i] = 0; }
+        /* The factory options say platform 1 (gs201); the create shim's
+           second word is the chip, and chip 1 is the JaneiroDriverProvider
+           the runtime carries (the zuma word 2 has no provider, U430c). */
+        d1[0] = 1;
+        d1[1] = 1;
+        *(unsigned long *)(d1 + 8) = (unsigned long)devpath;
+        put("devopts=");
+        for (i = 0; i < 16; i++) putb(d1[i]);
+        put("\n");
+        drc = ((long (*)(void *, void *, void *, void **))t[g_dev_entry])(
+            (void *)out, d1, d2, &dev);
+        put("dev: t[");
+        putdec(g_dev_entry);
+        put("] rc=");
+        putdec(drc);
+        put(" dev=");
+        puthex((unsigned long)dev);
+        put("\n");
+        /* U436: the map raced the open (gxp_mapper); with it held, retry the
+           create in the same process, which gets a fresh fd and group. */
+        if (fileget("/tmp/tpu-retry")) {
+          void *dev2 = 0;
+          long r2;
+
+          r2 = ((long (*)(void *, void *, void *, void **))t[g_dev_entry])(
+              (void *)out, d1, d2, &dev2);
+          put("dev2: t[");
+          putdec(g_dev_entry);
+          put("] rc=");
+          putdec(r2);
+          put(" dev=");
+          puthex((unsigned long)dev2);
+          put("\n");
+        }
+      }
+      if (fileget("/tmp/tpu-hold")) {
+        put("holding for gdb\n");
+        for (;;) usleep(60000000);
+      }
+    }
     _exit(0);
   }
   if (mode[0] == 'b') {
@@ -778,4 +1059,33 @@ __attribute__((constructor)) static void start(void) {
   putdec((st >> 8) & 0xff);
   put("\n");
   _exit(0);
+}
+
+static void *flow_thread(void *arg) {
+  watch_pid = getpid();
+  put("thread: flow begin\n");
+  run_flow((const char *)arg);
+  return 0; /* run_flow always exits */
+}
+
+__attribute__((constructor)) static void start(void) {
+  const char *mode = envget("MODE");
+
+  if (mode && ((mode[0] == 'c' && mode[1] == 't') ||
+               (mode[0] == 'd' && mode[1] == 'e'))) {
+    unsigned long th = 0;
+    int trc;
+
+    g_dev = (mode[0] == 'd');
+    g_dev_entry = (mode[0] == 'd' && mode[3] == '5') ? 5 : 4;
+    trc = pthread_create(&th, 0, flow_thread, (void *)"create");
+
+    put("thread: create rc=");
+    putdec(trc);
+    put("\n");
+    if (trc == 0) (void)pthread_detach(th);
+    put("thread: constructor returns\n");
+    return;
+  }
+  run_flow(mode);
 }

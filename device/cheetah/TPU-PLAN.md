@@ -1,155 +1,204 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-14, rev 61): **transport alive; the one-time firmware setup is
-still the wall, and rev 61 moved the wall's location.** No model has run and no
-inference is claimed. Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`
-(`kernel-2026.11.13` + the TPU series + read-only `viiq`), slot B. The phone now
-runs the **CP3A pair**: firmware `b7dc1f6a0000000003000000dd6f2d37`
-(1,039,168 B, sha256 `7ea9100f…`) and the CP3A vendor HAL (33,448,672 B). It
-powers up cleanly (`power-up ok`, `spent:false`, KCI 11 -> 0). The matched CP3A
-HAL creates a VII group and then **blocks without submitting a single VII
-element** (U408), so no AP-side HAL sends the setup on A17. Rev 61's lead is
-that the **shipped kernel driver sends it at firmware load** (P2), and the
-fallback is the GXP/Tachyon path (P4).
+Status (2026-11-14, rev 68): **the in-process DBA HAL opens the device, and the
+runtime's own TPU fd is now mapped into the GXP firmware from inside the
+harness (U435-U437), but the firmware's one-time setup still has no producer
+we can reach.** With U434's metrics shim preloaded, `t[4]` returns `rc=13`,
+the driver logs `finalize` / `OPEN_DEVICE ret 0` / `mailbox_attached 1`, and
+the mapper spawned from the harness's `open` hook does `ALLOCATE_VD` /
+`GXP_MAP_TPU_MBX_QUEUE` / wake on the runtime's fd (`fget()` works) while the
+create is still inside `t[4]` (U437). Core 0 comes up, and with each TPU mmap
+stalled 1 s the core had about six seconds with the mapped queues before the
+runtime's 48-byte type-0 element; the firmware still refused it with "Setup
+is not done yet" (U439). A core pre-start before the create is impossible: a
+GXP VD allocation fails while the TPU is off, and the runtime's open is the
+boot's one power-up (U438). The GXP core start alone (U223/U225), the map
+alone (U437) and the map with time (U439) are closed as setup producers. The
+remaining routes are the runtime's own setup sender at `0x1610cc` (gated on
+`this+0x198`, callers `0x160dd8`/`0x162a20`) and the stock boot oracle
+(`TPU-STOCK-ORACLE.md`), which needs the owner's slot-A boot.** No model has
+run and no inference is claimed.
+Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
+successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and the CP3A HAL
+(33,448,672 B). U427 found and removed the wall that had held the DBA route
+since U423: the harness ran the factory from an `LD_PRELOAD` constructor, and
+bionic's linker holds `g_dl_mutex` throughout `soinfo::call_constructors`, so
+the factory's workers waited for the lock the constructor thread held. Running
+the flow on a spawned thread returns the factory (`entry -1 rc=0`, a HAL
+object). U428 then called the table's device-create shim `t[4]`, which reaches
+`finalize`, `OPEN_DEVICE ret 0` and `mailbox_attached 1`; it blocks while the
+runtime holds the firmware wakelock, and no VII setup follows. The runtime
+contains the setup code (`Hal::CreatePredictor`, `firmware_setup_done_`,
+`Firmware setup failed…`), so the next step is the stock service's table
+call order and the runtime's setup sender at `0x1610cc`, not another
+transport.
 
-Rev 60's evidence ledger (U400-U404) stands in [TPU-STATUS.md](TPU-STATUS.md);
-the full experiment log and the archived rev 50 are in
-[TPU-HISTORY.md](TPU-HISTORY.md). Rev 61 is the compact forward plan.
+The TPU's transport is alive (U407), the GXP core runs on the stable kernel
+(U414), and the Tachyon/GXP chain is up (U422); the map/wake are no longer
+reset-class on a marked slot (U417-U420). The Tachyon/GXP route remains the
+fallback if the DBA runtime cannot send the setup.
 
 ## 0. How this plan runs
 
-- **One change per boot.** A payload, element, firmware or HAL is tested alone.
-  The CP3A pair (U407/U408) was the one deliberate exception: a firmware and its
-  HAL are one object, and each was still measured separately (firmware: gate
-  only; HAL: device test).
+- **One change per boot.** A new code, options or method is tested alone, with
+  the result named before the next boot.
 - **One TPU power-up per boot.** The first `/dev/edgetpu` opener powers the
-  island; a second open wedges the PSM (U381). A device test ends in a reboot.
-- **The firmware's own log is the oracle.** A VII attempt is answered by the
-  setup gate (`Setup is not done yet … type 0`, `0xf000009`) or by a different
-  line. A different line is the signal; a KCI answer alone is not.
+  island; a second open wedges the PSM (U381). The DBA factory + device create
+  spend the boot's power-up; reboot before the next device client.
+- **The firmware's own log is the oracle.** A VII attempt is answered by
+  `Setup is not done yet … type 0` (`0xf000009`) or by a different line. A KCI
+  answer or `mailbox_attached` alone is not the signal.
 - **Evidence, not narrative.** Every claim names a U-record, a file line or a
-  command output.
-- **No blind sweeps.** A new code, offset or payload needs a measured fact, a
-  bounded set and a stated hypothesis. The KCI 15/16 and element-code axes are
-  exhausted; do not reopen them.
-- **Owner gates.** Slot A, `--set-active`, every flash, and any
+  command output; the logs live in `logs/tpu/` (private).
+- **No blind sweeps.** The element-code, KCI 15/16 and scalar sweeps are
+  exhausted (U273-U277, U375-U380); a new call needs a measured string, a
+  caller and a bounded hypothesis.
+- **Owner gates.** Slot A, `--set-active`, every flash and every
   bootloader/radio/`devinfo`/`persist`/`efs*`/`modem*`/`vbmeta` write are
-  per-step human gates (AGENTS.md §1). This session's owner authorization
-  covers reboots, slot-B `push`, the firmware path under
+  per-step human gates (AGENTS.md §1). This session's authorization covers
+  reboots, slot-B `push`, the firmware path under
   `/usr/lib/firmware/updates/`, and the private vendor chroot. It does not
   cover a fastboot write or slot A.
 - **Containment.** Userspace experiments run in the vendor chroot as their own
   process; a `timeout` bounds every call that can hang. The chroot's `/dev` is
-  bind-mounted and `/dev/edgetpu -> janeiro`.
+  bind-mounted and `/dev/edgetpu -> janeiro`; `/proc` is mounted when a test
+  needs `map_base`.
 
-## 1. Target and the two stacks
+## 1. Target and the stacks
 
 The goal is a real model on the Pixel 7 Pro's Edge TPU under Omarchy Mobile,
 then a product path (`omamobile-tpu`) that can prove it and a package that
 ships it.
 
 ```
-userspace model (TFLite/Edge TPU delegate, or stock HAL)
-        |  VII: create group, map buffers, register graph, invoke
+model (TFLite / Edge TPU delegate / stock HAL)
+        |  create device, map buffers, register graph, invoke
         v
-mainline drivers/edgetpu (janeiro.ko)      <-- P2: does the shipped driver
-        |  /dev/janeiro (505:0)                send the setup here?
+mainline drivers/edgetpu (janeiro.ko)  <-- the shipped driver loads the firmware
+        |  /dev/janeiro (505:0)              but does not send the VII setup
         v
 GSA / Trusty loads the A32; firmware edgetpu-janeiro.fw
         v
 Janeiro TPU (gs201), one power-up per boot
 ```
 
-There are **two shipped stacks**, and rev 61 finally separates them:
+There are three userspace stacks to test against the same firmware:
 
-| Stack | Firmware | HAL | What it does |
-| --- | --- | --- | --- |
-| CP2A (older, "pre-Tachyon") | 985,344 B, sha256 `145993a4…` (the file rev 60 ran) | 37,089,408 B `libdarwinn_hal.so` | HAL submits one legacy element (code 0, 128-byte flatbuffer with a 512 KiB scratch); firmware gates it |
-| CP3A (current, "Tachyon") | 1,039,168 B, sha256 `7ea9100f…` | 33,448,672 B `libdarwinn_hal.so` | HAL creates a group, finalizes, then **waits**; sends no VII element |
-
-The vendor chroot's `SOURCE` file names the CP2A build; its HAL is that pair.
-The CP3A files come from the owner's own CP3A factory image
-(`~/omamobile-kernel/downloads/cheetah-cp3a.261005.002.a1-factory-5b5b06ad.zip`)
-and are installed on the phone with `.cp2a` backups beside them.
+| Stack | Library / firmware | What it does now |
+| --- | --- | --- |
+| CP2A, older | `libdarwinn_hal.so` 37,089,408 B, firmware 985,344 B | sends one legacy code-0 element; the firmware gates it (U404) |
+| CP3A, current | `libdarwinn_hal.so` 33,448,672 B, firmware 1,039,168 B | creates a VII group, finalizes, sends no element, blocks (U408) |
+| DBA runtime, in-process | `libdarwinn_dba_hal_runtime.so` 3,785,000 B + the CP3A firmware | factory returns a HAL; `t[4]` device create reaches `mailbox_attached`; setup wakelock-gated (U427/U428) |
 
 The stock Android stack on slot A is the behavioural oracle:
-`libdarwinn_hal.so`, `libedgetpu_util.so`, the AIDL NNAPI service
-(`android.hardware.neuralnetworks@service-darwinn-aidl`), the app service
-(`vendor.google.edgetpu_app_service`) and the logging service. The G0 capture
-(U400) is partial: a `user` build denies root, dmesg and vendor files.
+`libdarwinn_hal.so`, `libedgetpu_util.so`, the AIDL NNAPI service, the app
+service and the logging service. The G0 capture is partial (U400).
 
 ## 2. Established facts
 
 ### 2.1 Transport (proven)
 
 - The CP3A firmware loads through GSA/Trusty and powers up on our kernel:
-  `power-up ok: PSM0_STATUS=0x4b27091 … GSA state=2`, `loaded prod firmware
-  (1.0 925724637)`, KCI 11 -> 0 with `fw_info=b7dc1f6a0000000003000000dd6f2d37`
-  (U407).
+  `power-up ok`, `loaded prod firmware (1.0 925724637)`, KCI 11 -> 0,
+  `fw_info=b7dc1f6a0000000003000000dd6f2d37` (U407).
 - `EDGETPU_CREATE_GROUP` (`0x4014ed06`), event registration (`0x4008ed05`) and
   finalize (`0xed08`) return 0; `OPEN_DEVICE ret 0`, `mailbox_attached 1`
-  (U404, U408).
-- The stock HAL is reachable in the chroot; the CP3A table is version 4 with
-  `GetDarwinnHalFunctions` at `0x152f9ec` (U408).
-- `/dev` must be bind-mounted in the chroot and `/dev/edgetpu`/`-soc` must point
-  at `janeiro`; without it entry[3] returns 2 (U404). `entry[1]` hangs even
-  with `/dev` present and issues no KCI (U405): it is not the setup producer.
-- `viiq` (read-only debugfs) shows a group's command queue while the client is
-  alive; empty afterwards is by design.
+  (U404, U408, U428).
+- The stock HAL is reachable in the chroot; `/dev` must be bind-mounted and
+  `/dev/edgetpu`/`-soc` must point at `janeiro`.
+- The GXP side runs (U414): the vendor `gxp.ko` built for this release loads,
+  `/dev/gxp` exists, and `gxp_fw_core0` starts core 0 (`Core 0 is alive!`,
+  `TOP access from core 0 successful!`). The module is per-boot.
+- Slot B is marked successful (U416: `01 06 00 00`), so a reset returns to B.
 
 ### 2.2 The gate (proven)
 
-- Every VII element from userspace is refused before parsing with
-  `Setup is not done yet received a command of type 0` (`0xf000009`).
-- The check is before the parser: varying the element `code` (1, 11, 15, 16,
-  18, 21), the payload's class byte (`+0x0a`, 0-255), scalar fields 3..31 and
-  the flatbuffer shape all give the same line (U117, U273, U277, U375-380).
-- Therefore setup does **not** arrive as an ordinary VII element, and no
-  AP-side element can pass the gate. It arrives from outside
-  `vii_handler_layer`: the driver, KCI, GSA/Trusty, or the GXP.
+- Every VII element from userspace before setup is refused with
+  `Setup is not done yet received a command of type 0` (`0xf000009`), before
+  the parser; element code, class byte, scalar fields, flatbuffer shape and
+  payload are refuted as selectors (U117, U273, U277, U375-U380).
+- Therefore setup does not arrive as an ordinary VII element and no AP-side
+  element can pass the gate.
 
-### 2.3 What is not the setup (refuted; do not repeat)
+### 2.3 What is not the setup (refuted)
 
-- **KCI.** Codes 0-14, 19, 21 are named and none is setup (U336). Codes 15/16
-  are A17-only, accept a 64-byte descriptor and reject host-built elements
-  (U370-U380); KCI 6 is a power-mitigation request (U349-U352); code 8 is
-  UNIMPLEMENTED (U373); usage queries need a 4092-byte descriptor (U389).
-- **The element code or a scalar field** as the selector (U117, U273, U277).
-- **Public source.** Google's gs101 vendor module and Coral's libedgetpu have no
-  producer (U367). The A14 build's `SetupFirmware` sends the obsolete message
-  (U55, U80).
-- **The HAL's entry[1]** (U405), the **Tachyon core session client**
-  (`sendCommand` fills an FMQ but the actor never syncs it, U76; the core needs
-  the GXP), and **K2** (a bad descriptor address cannot fault, U392).
-- **Entry[3] on the CP2A HAL** sends exactly one legacy element and gates
-  (U404); **on the CP3A HAL** it sends nothing and blocks (U408).
+- KCI codes 0-14, 19, 21 (U336); KCI 15/16 are A17-only and reject host-built
+  elements (U370-U380); KCI 6 is power mitigation (U349-U352); KCI 8 is
+  UNIMPLEMENTED (U373).
+- The CP2A HAL's entry[3] sends the legacy code-0 element and gates (U404).
+- The CP3A HAL's entry[3] sends nothing and blocks (U408); `entry[1]` hangs
+  without `/dev` and is not the producer (U405).
+- The shipped `janeiro.ko` has no setup sender: `mobile_firmware_setup_buffer`
+  is the image load (U410).
+- The stock CP3A driver's fops match ours (U431): open/mmap/release/ioctl
+  only, no read/write; the runtime's failed `read` is not a missing stock
+  interface.
+- Preloading `libcutils.so` and removing the pthread interposers did not
+  change the DBA block; Perfetto was not the holder (U426).
+- The DBA factory alone does not send the setup (U427); `mailbox_attached` is
+  the VII mailbox, not the firmware setup (U428).
 
-### 2.4 Open
+### 2.4 The in-process DBA route (new, U427/U428)
 
-- **D1 (the wall): where the one-time setup comes from on the shipped A17
-  stack.** Three candidates, in cost order:
-  - **H-driver:** the shipped `janeiro.ko` sends a setup VII command at
-    firmware load, after `mobile_firmware_setup_buffer` (which only maps the
-    image). Test: extract the CP3A `janeiro.ko` from `vendor_dlkm.img`,
-    disassemble its load path, and port what it sends. **P2.**
-  - **H-hal:** the CP3A HAL sends it later, from a path the harness has not
-    reached (its `SetupFirmware` string is still in the 33 MB library). Test:
-    find that function's caller and give it what it waits for. **P3.**
-  - **H-gxp:** the Tachyon core running on the GXP sets the TPU up over the
-    mapped mailbox (`GXP_MAP_TPU_MBX_QUEUE`). Test: the stock 6.1 `gxp` module
-    reaches `Core 0 is alive` (U225); the missing piece is the Tachyon service
-    (binder) or its firmware. **P4.**
-- **D2: the full 48-byte command and the rspq.** `viiq` reads 32-byte slots;
-  the element is 48 bytes. The CP3A queue's slot 0 is the fw_info reply.
-- **D3: inference.** Nothing has been registered or invoked.
+- `start()` in `tools/tpu-hal-harness.c` is an `LD_PRELOAD` constructor; the
+  linker holds `g_dl_mutex` during `soinfo::call_constructors`. The factory's
+  worker threads waited on `__dl_g_dl_mutex` (runtime `0xffff9b271b90`, owner
+  word `0xb80f` = the main tid 47119) while the constructor thread waited on
+  the factory's condition variable. `MODE=cthread` spawns the flow on a thread
+  and returns from the constructor; `edgetpu-run`'s `main` holds the process
+  with `TPU_WAIT=1`.
+- `GetDarwinnHalFunctions` (0xf772c) returns a table at `0x393cb8`:
+  `t[0]=2`, `t[1]=0xf7738` (init), `t[2]=0xf7764` (factory), `t[3]=0xf78dc`
+  (one-arg destroy), `t[4]=0xf7900` and `t[5]=0xf7a4c` (device create; HAL,
+  two 0x18-byte option structs, out pointer), then `t[6]=0xf7b98`,
+  `t[7]=0xf7c70`, `t[8]=0xf7f5c` … `t[15]=0xf8868`.
+- The factory's options are `{1, 1, "/dev/edgetpu"}`; the service path is
+  `n == -1` (16-byte options plus callback/context), not `n == 2`.
+- `t[4]` with `{1,1,"/dev/edgetpu"}` and a zeroed second struct reaches
+  `finalize: detachable 1 wakelock 1`, `OPEN_DEVICE: mailbox_map 0x2 …`,
+  `OPEN_DEVICE ret 0`, `finalize: kci_finalized ret 0`,
+  `mailbox_attached 1`, then blocks before returning. `viiq` shows
+  `group vcid=1 … entries=768` with the firmware-info reply in slot 0.
+- The harness log carries `runtime wakelock on fd 12: 0`; the runtime's strings
+  contain `Hal::CreatePredictor`, `Hal::ImportMappableFileForPrecompiledModel`,
+  `Firmware setup failed for commands[%d]…` (0x58b1f) and the CHECK
+  `firmware_wakelock_manager_->RegisterCallbackPair( … firmware_setup_done_ =
+  false …) is OK` (0x6f80e). The setup producer is in this runtime and is
+  gated on the firmware wakelock.
+- U429/U431: `t[4]` and `t[5]` both block in `0xf988c`, which takes
+  `absl::Mutex::Lock` on `this+0x58` and then does an `absl::flat_hash_map`
+  lookup; another runtime thread holds the mutex. The runtime's setup sender
+  is `0x1610cc` (callers `0x160dd8`/`0x162a20`; gate byte `this+0x198`; the
+  failure log `0x58b1f` is at `0x161528`). The stock dba-service calls
+  `table[2]` with a real callback (`0x8d10` → `0x9360`), registers a lazy
+  binder service and joins the pool; the device create is a later client
+  call (U432). The harness passes `harness_cb` (which only logs) and calls `t[4]`
+  immediately, so the next test waits for the factory callback (or a bounded
+  delay) first.
+
+### 2.5 Open
+
+- **D1: which call sends the setup?** The device create holds the wakelock; the
+  `firmware_setup_done_` callback clears the flag on release. Candidates: the
+  `t[5]` device-create variant, a wakelock-release shim, or
+  `Hal::CreatePredictor` / `Hal::ImportMappableFileForPrecompiledModel`.
+  Offline xrefs of 0x58b1f and 0x6f80e, and of the `CreatePredictor` strings
+  (0x70920/0x70aba), give the caller and the argument it waits for.
+- **D2: what does the factory's virtual slot 4/5 call do?** The factory calls
+  `vtable[4]` or `vtable[5]` on the object at `[sp+0x50]` before returning; the
+  object is a temporary, and the call's result is ignored. Name it before
+  treating it as setup.
+- **D3: the full 48-byte command and the rspq.** `viiq` reads 32-byte slots;
+  the element is 48 bytes; slot 0 is the firmware-info reply.
+- **D4: inference.** Nothing has been registered or invoked; no model output.
 
 ## 3. Program
 
 Each step has a command, an expectation, a stop condition and a rollback.
-Read-only steps come first. Risk is per step.
+Read-only steps come first.
 
-### P0: baseline (done, U405-U408)
+### P0: baseline (done)
 
 `omamobile-tpu --gate` -> `ok`, `spent:false`, battery at the 50 % limit,
 charger online, modem stopped before every reboot. The CP3A firmware is
@@ -157,170 +206,170 @@ installed with `…fw.cp2a` beside it; the chroot's CP2A libs are `.cp2a`.
 
 ### P1: provenance and the pair (done, U406-U408)
 
-- Extract the CP3A factory's vendor files and firmware from the owner's image.
-- Record the two stacks in §1; install the CP3A pair; verify `fw_info` changed
-  and the gate is still `ok`.
-- Result: the matched HAL still sends nothing. The wall is not a pair mismatch.
+The CP3A factory's files and firmware were extracted and installed; the matched
+HAL still sends nothing. The wall is not a pair mismatch.
 
-### P2: the shipped driver's load path (closed, U409-U410)
+### P2: the shipped driver (closed, U409-U410)
 
-**Why it was tried:** on the shipped stack the firmware is set up before any
-client, so the driver was the natural producer; our
-`mobile_firmware_setup_buffer` only loads.
+`janeiro.ko` has no setup sender. Do not rebuild this hypothesis.
 
-**Result (U410):** the CP3A `janeiro.ko` has no setup sender.
-`mobile_firmware_setup_buffer` is the image load itself (GSA auth, the `TPUF`
-magic, IOMMU mappings), and no VII scratch/queue write follows it. Do not
-rebuild this hypothesis; the only remaining AP-side producer is the
-Tachyon/GXP path (P4).
+### P3: the CP3A HAL's setup path (open, the 37 MB HAL)
 
-### P3: the CP3A HAL's setup path (if P2 has nothing)
+The 33 MB HAL contains `Firmware setup failed for commands…` (file offset
+`0x1a098e` in the CP2A HAL; the CP3A string is at `0x4b8c71`). Its caller is a
+path the harness has not reached; the DBA runtime contains the same code. If
+the in-process route D3 fails, return here with the same xref method.
 
-**Why:** the 33 MB HAL still contains `Firmware setup failed for commands…`;
-its caller is a path the harness has not reached.
+### P3b: the in-process DBA route (the lead)
 
-1. Offline: xref the string in the CP3A HAL (file offset `0x1a098e`, `.text` at
-   `0x9246a0`) and read the caller; compare with the CP2A builder (U328-U343).
-2. On the phone: one boot, one client, call the entry that reaches it with the
-   config the AIDL service uses; capture `viiq`, the rspq and the driver's
-   payload dump.
+**Why:** the factory and device create now run with no binder and reach the
+driver; the runtime contains the setup code and the wakelock gate.
 
-**Pass:** a new firmware line (not the gate). **Stop:** a reset or a hang.
-**Rollback:** reboot. **Risk:** medium.
+- **D1 (done, U427):** the factory returns `entry -1 rc=0` and a HAL object.
+- **D2 (done, U428):** `t[4]` reaches `finalize`, `OPEN_DEVICE ret 0`,
+  `mailbox_attached 1`; the process blocks.
+- **D3 (done, U431):** the setup sender is `0x1610cc` (callers
+  `0x160dd8`/`0x162a20`); `t[4]` and `t[5]` both block in `0xf988c`, which
+  takes `absl::Mutex::Lock` on `this+0x58` before the registry lookup;
+  `Hal::CreatePredictor` is typeinfo, not the sender.
+- **D3b (done, U432):** the stock dba-service calls `table[2]` with a real
+  callback (`0x8d10` → `0x9360`), registers a lazy binder service and
+  joins the pool; the device create is a later client call. The NNAPI
+  service calls `table[1]`, `table[3]` and `table[2]`; `t[2]` is the factory.
+- **D3c (done, U433):** the 3 s wait logged `cbwait seen=0`; the factory
+  returned on a fresh boot and `t[4]` still blocked after
+  `mailbox_attached`, so the wait does not release the `0xf988c` mutex.
+- **D3d (next):** read the stock app service's `t[4]`/`t[5]` call site for
+  the second option struct's contents, and name the runtime thread that
+  holds `this+0x58`.
+- **D4 (one fresh boot):** run the factory, then `t[4]` with the stock
+  app service's second option struct; hold the process; read `viiq`, dmesg
+  and the gate.
+  **Pass:** a new firmware line (not the gate), a VII element, or a
+  `firmware_setup_done_` transition. **Stop:** a reset, a second power-up, an
+  oops, or the same block after 15 s. **Rollback:** reboot.
+- **D5:** graph/predictor registration, then a model.
 
-### P4: the Tachyon/GXP route (the lead, U411)
+### P4: the Tachyon/GXP fallback
 
-Only if P2 and P3 both fail, which they have. The stock 6.1 `gxp` module
-reaches `Core 0 is alive` (U216/U217/U225); what is missing is the Tachyon
-service (binder) or its firmware. Milestones, each with its own oracle:
-
-- **M1 binderfs and `/proc` in the chroot** (done, U411):
-  `mkdir -p /dev/binderfs`, `mount -t binder binder /dev/binderfs`; bind it in;
-  `mount -t proc proc $R/proc`. Without `/proc` the tachyon service aborts.
-- **M2 servicemanager** (done, U413): the stock `liblog.so` aborts it on the
-  stack protector (U32/U37). Two changes made it stay up: NOP the
-  `bl __stack_chk_fail` at file offset `0x60d0` in the chroot's `liblog.so`
-  (keep `liblog.so.orig`), and preload `libselinuxallow.so` (built with
-  `tools/android-selinux-allow.map`) plus `libabortmsg.so` on the host side of
-  `chroot`. A replacement `liblog.so` built from `tools/android-log-stderr.c`
-  needs the stock versions (`LIBLOG`, `LIBLOG_L/M/O/Q/R`, `LIBLOG_37`,
-  `LIBLOG_PRIVATE`, `LIBC`, `LIBC_N`; `libbase` needs `LIBLOG_M`/`LIBLOG_R`,
-  `servicemanager` needs `LIBLOG`), and `.symver` cannot give one symbol two
-  versions — hence the patch.
-- **M3 tachyon registration** (blocked, U413): tachyon runs with no preload
-  (U411), but once servicemanager is up it aborts with `Check failed: status ==
-  STATUS_OK` — its `addService` returned non-OK. Installing
-  `device/cheetah/tpu-vintf-manifest.xml` at `$R/vendor/etc/vintf/manifest.xml`
-  (package-scoped `com.google.edgetpu.tachyon`, U40) did not clear it, and
-  servicemanager logs no `Found`/`register` line. Next: print the real `AStatus`
-  from `AServiceManager_addService` in the lazysvc shim (U71's ambiguity) and
-  run servicemanager with `-v`. Oracle: a `Found … in device VINTF manifest`
-  line and tachyon staying up.
-- **M4 the HAL's service call:** with tachyon registered, the CP3A HAL should
-  reach its `SetupFirmware` path. U411's HAL already attaches
-  (`mailbox_attached 1`) with tachyon running but servicemanager dead, so
-  attachment alone is not proof; the oracle is a VII element or a new firmware
-  line, not the attach.
-- **M5 the app service:** `vendor.google.edgetpu_app_service@1.0-service`
-  needs `com.google.edgetpu_app_service-V6-ndk.so`; the CP3A images ship V3
-  only. Find V6 in the owner's newer factory image or relink the V3 service.
-- **M6 the GXP kernel path** if the binder chain still does not produce the
-  setup: `gxp.ko` from the CP3A `vendor_dlkm`, built with
-  `KCFLAGS=-DGXP_USE_DEFAULT_DOMAIN`, janeiro loaded first; watch for a VD
-  reset (U219).
-
-**Risk:** high (VD clients have reset the phone, U219); attended only, on the
-charger.
+The chain is up (U422): one system servicemanager on `/dev/binder`, the vendor
+servicemanager with `LD_PRELOAD=/vendor/lib64/libbinder.so` on `/dev/vndbinder`,
+the CP3A app service V3, tachyon, the vendor service. The GXP core 0 runs
+(U414). The remaining reset-class step is the TPU+GXP map with the wake; do it
+only attended, on the charger, with slot B marked. The oracle is a VII
+element or a new firmware line, not `mailbox_attached`.
 
 ### P5: first inference
 
-With setup done (by any route), run a small compiled model through the stock
-delegate in the chroot (`/vendor/model.tflite`), then `tools/tpu-acceptance` /
-`tools/tpu-exec.py`. Record the model hash, tensor counts, the CPU reference
-and `uname -r`. Only a real inference writes
-`/var/lib/omamobile/tpu-setup-proven`. **Pass:** the output matches the
-reference within tolerance and `omamobile-tpu --selftest` exits 0.
+With setup done, run a small TPU-compiled model through the stock delegate or
+the DBA client, then `tools/tpu-acceptance` / `tools/tpu-exec.py`. Record the
+model hash, tensor counts, the CPU reference and `uname -r`. Only a real
+inference writes `/var/lib/omamobile/tpu-setup-proven`.
 
 ### P6: product and docs
 
 `omamobile-tpu` keeps claiming no setup until the marker exists; add the
 inference check to the package test against a fake door. Update
 `TPU-STATUS.md`, `TPU-HISTORY.md`, this plan, `prompt.md`, the package version
-and `docs/DEVICES.md`. `tools/pr-check`; no identifiers or vendor blobs.
+and `docs/DEVICES.md`; run `tools/pr-check`; no identifiers or vendor blobs.
 
 ## 4. Gated runbook
 
-**R0 (read-only).** `omamobile-tpu --gate --json`; battery capacity; charger;
-`systemctl is-active omamobile-modem`; `/dev/janeiro`; the chroot's `libdarwinn_hal.so`
-sha256 (expect the CP3A `6c0bb7dd…` or the CP2A `7c0d3c8a…`). Stop if the gate
-is not `ok` or `spent:true`.
+**R0 (read-only).** `omamobile-tpu --gate --json`; battery; charger; modem;
+`/dev/janeiro`; the chroot's HAL sha256. Stop if the gate is not `ok` or
+`spent:true`.
 
-**R1 (P2 build).** In `wt-tpu-stable`:
-`KERNEL_DIR=$HOME/omamobile-kernel/wt-tpu-stable KERNEL_OUT=$HOME/omamobile-kernel/out-tpu-stable bin/omamobile kernel`;
-then `bin/omamobile modules`, `DEVICE=cheetah … bin/omamobile images`. Stop on
-any new `W=1` warning in the touched file.
+**R1 (build and push the harness).** Laptop, pinned clang:
 
-**R2 (P2 flash).** `systemctl stop omamobile-modem`; `bin/omamobile push`
-(writes and verifies slot B, then reboots). Verify `uname -r`, the gate and
-`spent:false`; run one read-only client.
+```sh
+CL=$HOME/.cache/omamobile/toolchain/clang-r596125/bin/clang
+"$CL" --target=aarch64-linux-android30 -DPROBE_AS_SO -shared -fPIC \
+  -nostdlib -fuse-ld=lld -o out/tpu-client/libhalharness.so \
+  tools/tpu-hal-harness.c
+C=out/vendor-chroot-edgetpu/root
+"$CL" --target=aarch64-linux-android30 -O2 -fPIE -pie -nostdlib -fuse-ld=lld \
+  -Wl,-e,_start -Wl,-dynamic-linker,/system/bin/linker64 \
+  -o out/tpu-client/edgetpu-run-new tools/edgetpu-run.c \
+  -L"$C/apex/com.android.runtime/lib64/bionic" -L"$C/system/lib64" \
+  -L"$C/vendor/lib64" -llog -lc -lm -ldl -ledgetpu_util -ldarwinn_hal
+R=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
+  < out/tpu-client/libhalharness.so
+tools/phone-ssh "cat > $R/vendor/bin/edgetpu-run-new && chmod 755 $R/vendor/bin/edgetpu-run-new" \
+  < out/tpu-client/edgetpu-run-new
+```
 
-**R3 (P3/P4 device test).** Re-create the chroot's `/dev` and `/proc` views and
-the binderfs mount; run `halcall device` in the background under `timeout`;
-read `viiq` while alive, then dmesg with the firmware lines. One client per
-boot. If the boot-success marker is missing (U412), treat every reboot as
-spending one of slot B's three tries: keep them few and never test an
-unproven image.
+**R2 (fresh boot + factory).** Reboot cleanly (stop the modem first); verify
+`uname -r`, `gate: ok`, `spent:false`. Mount the chroot's `/dev` and point
+`/dev/edgetpu` at `janeiro`. Then:
 
-**R4 (P5 inference).** Delegate on a small model; expect the reference output;
-record `uname -r`, the date, the model hash.
+```sh
+printf 'cthread' > "$R/tmp/tpu-mode"; touch "$R/tmp/tpu-noalarm"
+setsid sh -c "MODE=cthread TPU_WAIT=1 \
+  LD_PRELOAD=/system/lib64/libhalharness.so \
+  exec chroot $R /vendor/bin/edgetpu-run-new >/var/tmp/h1.log 2>&1" &
+sleep 8; grep -aE 'entry|table:|vtable|hal=|thread' /var/tmp/h1.log
+```
 
-## 4a. Slot B's boot marker is refused on this bootloader (U412)
+**Pass:** `entry -1 rc=0` and the HAL object. **Stop:** the old futex block or
+a reset.
 
-`omamobile-boot-success` fails every boot with `omamobile-bootctl: devinfo
-version 3.19 is not the verified 3.15 layout; refusing to write`. The boot is
-fine, but slot B is left unmarked, so each reboot spends one of ABL's three
-tries before it falls back to slot A (stock recovery; on 2026-11-14 that
-happened once, and `fastboot --set-active=b` + `fastboot reboot` recovered
-Arch in about 20 s). `omamobile-bootctl dump /dev/sdd1` (read-only) shows slot
-b `active: yes, successful: no, retry-count: 2` as of 2026-11-14 09:30 MST. Until the device package verifies the 3.19 layout, keep
-reboots few, prefer `bin/omamobile push` (it does not clear the flag), and
-never test an unproven image. Do **not** write devinfo by hand.
+**R3 (device create, one boot).** With `/proc` mounted if `map_base` is needed:
+
+```sh
+printf 'dev' > "$R/tmp/tpu-mode"; printf '1' > "$R/tmp/tpu-hold"
+setsid sh -c "MODE=dev TPU_WAIT=1 \
+  LD_PRELOAD=/system/lib64/libhalharness.so \
+  exec chroot $R /vendor/bin/edgetpu-run-new >/var/tmp/h2.log 2>&1" &
+sleep 8
+grep -aE 'dev:|entry|vtable|runtime wakelock' /var/tmp/h2.log
+cat /sys/kernel/debug/edgetpu/janeiro/viiq
+dmesg | grep -iE 'janeiro|finalize|OPEN_DEVICE|setup' | tail -20
+omamobile-tpu --json
+```
+
+**Pass (U428):** `finalize`, `OPEN_DEVICE ret 0`, `mailbox_attached 1`, a
+`viiq` group. **Stop:** the same block after 15 s (expected until D3), a
+reset or a second power-up. **Rollback:** reboot; the slot is marked.
+
+**R4 (the setup attempt, one boot).** D3 decides the one call: `t[5]`, a
+wakelock-release shim, or `Hal::CreatePredictor`. Change only that call; run
+one device client; read `viiq`, dmesg, the harness log and the gate. **Pass:**
+a new firmware line or VII element. **Stop/rollback:** reboot.
+
+**R5 (inference).** Delegate on a small model; compare with the CPU reference;
+record `uname -r`, the date, the model hash and the tensors.
 
 ## 5. Decisions and do-not-repeat
 
-- **The stable base is the base.** `wt-tpu-stable` is `kernel-2026.11.13` plus
-  the TPU series; `out-tpu` is a development build and not a flash base.
-- **One power-up, never `rmmod`/`insmod` `janeiro`** (U381, U382). Replace the
-  module file and reboot.
-- **The stock HAL's device view:** `/dev` bind-mounted, `/dev/edgetpu -> janeiro`.
-- **`viiq` timing:** read it while the client is alive.
-- **The build id in the queue is the firmware's reply, not the HAL's constant**
-  (U408): slot 0's words are the KCI 11 reply bytes (`b7dc1f6a` -> `6a1fdcb7`).
-  Do not "fix" a firmware version from it.
-- **The CP2A HAL is not the A17 pair.** Its `SetupFirmware` sends the legacy
-  code-0 message; the A17 pair's HAL blocks instead (U408). Use the matching
-  pair for every test.
-- **The "A14 firmware path is closed" claim (U55) is superseded:** the phone
-  ran that exact image (sha `145993a4…`) for rev 60 and it loaded and powered
-  up; the earlier reset is the reload/second-power-up class (U382). Keep the
-  `.cp2a` backup; do not swap firmware without one.
+- **U427: never run the DBA factory from the preload constructor.** It holds
+  `g_dl_mutex` and the workers deadlock. `MODE=cthread` is the fix; keep the
+  thread and `TPU_WAIT=1`.
+- **U423: call init (t[1]) before the factory (t[2]).**
+- **U426: preloading `libcutils.so` was not the fix;** the linker lock was.
+- **U428: `mailbox_attached` is not setup,** and `t[4]` holds the firmware
+  wakelock; the setup is deferred. `MODE=create` is the service's `n == -1`
+  path; do not guard on `n == 2`.
+- **One power-up, never `rmmod`/`insmod` `janeiro`** (U381/U382). Replace the
+  module and reboot.
+- **Slot B is marked (U416),** so a reset returns to B; still keep resets few
+  and run one change per boot.
+- **The 50 % charge limit stays.** The modem is stopped before every reboot.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
-- **Keep the 50 % charge limit.** It is the owner's setting.
-- **Document every negative.** A refuted hypothesis is progress; write it as a
-  U-record with the command and the output.
+- **Document every negative.** A refuted hypothesis is progress.
 
 ## 6. References
 
-- [TPU-STATUS.md](TPU-STATUS.md): U400-U413, the live status.
-- [TPU-HISTORY.md](TPU-HISTORY.md): the full U-log and the archived rev 50.
+- [TPU-STATUS.md](TPU-STATUS.md): U427-U428 at the top, the live status.
+- [TPU-HISTORY.md](TPU-HISTORY.md): the full U-log.
 - [TPU-STOCK-ORACLE.md](TPU-STOCK-ORACLE.md): the stock capture runbook.
-- `prompt.md`: the handoff with commands, paths and current state.
-- `tools/edgetpu-run.c`: the harness (`hal`, `halcall`, `setup`, `mapped`,
-  `typesweep`, `elsweep`, `gate2`, …).
-- `tools/tpu-setup.py`: build/decode the 128-byte setup command.
-- `tools/tpu-fwxref.py`: adrp/add string xrefs in the firmware image.
-- `~/omamobile-kernel/wt-tpu-stable`: the kernel worktree (uncommitted TPU
-  bring-up + `viiq`); `out-tpu-stable`: its builds.
-- `out/vendor-chroot-edgetpu`: the private CP2A chroot (`.cp2a` backups in the
-  phone's `/var/lib/omamobile-tpu/chroot/vendor/lib64`).
-- `~/omamobile-kernel/cp3a-image`: the CP3A factory extraction (private).
+- `prompt.md`: the handoff with commands, paths and the current state.
+- `tools/tpu-hal-harness.c`: the in-process DBA harness (`cthread`, `dev`,
+  `create`, `census`, `entry`).
+- `tools/edgetpu-run.c`: the chroot runner (`TPU_WAIT=1` holds the process).
+- `tools/tpu-check`, `tools/tpu-status`: read-only checks.
+- `out/tpu-client/libdarwinn_dba_hal_runtime.so`: the DBA runtime (private).
+- `logs/tpu/20261114-cthread-success.log`, `…-dev-t4.log`: the U427/U428
+  evidence (private).
+- `~/omamobile-kernel/wt-tpu-stable`, `out-tpu-stable`: the kernel and builds.
+- `/var/lib/omamobile-tpu/chroot`: the CP3A vendor chroot (private).

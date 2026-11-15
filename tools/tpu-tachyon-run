@@ -15,7 +15,10 @@
 # binder domain with /vendor/lib64 first.
 set -u
 
-R=/usr/lib/omamobile-vendor/edgetpu/root
+R=${TPU_ROOT:-/usr/lib/omamobile-vendor/edgetpu/root}
+# The in-process chroot below runs in python, so the path must travel in the
+# environment, not only in this shell's R.
+export TPU_CHROOT="$R"
 LOG=/tmp/tpu-tachyon.log
 : >"$LOG"
 # A libbinder wait loop can print gigabytes in seconds; cap the file so a
@@ -72,7 +75,8 @@ for k, v in os.environ.items():
              "SETUP", "SETUP_N", "SETUP_ADDR", "STYPE", "CVER_MAJOR",
              "CVER_MINOR", "H2", "FDH2", "H3", "FDH3"):
         env[k] = v
-os.chroot("/usr/lib/omamobile-vendor/edgetpu/root")
+os.chroot(os.environ.get("TPU_CHROOT",
+                        "/usr/lib/omamobile-vendor/edgetpu/root"))
 os.chdir("/")
 os.setgroups([])
 os.setgid(uid)
@@ -347,10 +351,14 @@ if [ "${DBA:-1}" = "1" ]; then
 		DBA_PRELOAD=$(echo "$SVC_PRELOAD" | sed \
 			's#/system/lib64/libpropsshim.so#/system/lib64/libpropsshim-gs201.so#')
 	fi
+	# U434: the runtime's metrics logger waits on AServiceManager_isDeclared
+	# for a property the chroot's servicemanager never declares; the
+	# unversioned shim answers it and releases the create. h13 needed it in
+	# the in-process harness; the DBA service links the same runtime.
 	# Its own thread blocks in libperfmgr and never joins the binder pool,
 	# so a client's createSession is queued with no consumer (U284); this
 	# shim adds one serving thread.
-	DBA_PRELOAD="/system/lib64/libdbaserve.so $DBA_PRELOAD"
+	DBA_PRELOAD="/vendor/lib64/libnometrics.so /system/lib64/libdbaserve.so $DBA_PRELOAD"
 	tpud 1000 "$DBA_PRELOAD" /vendor/bin/hw/com.google.edgetpu.dba-service
 	sleep 4
 	echo "dba service pid: $(pgrep -f com.google.edgetpu.dba-service | head -1)" >>"$LOG"
