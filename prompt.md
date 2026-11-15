@@ -1,30 +1,31 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 77.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 76) and
-`device/cheetah/TPU-STATUS.md` (U454 at the top). The full log is
+**2026-11-15, rev 79.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 79) and
+`device/cheetah/TPU-STATUS.md` (U456 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
-claimed.** The chain runs on the system binder domain (`SYS_LP`), with the
-vendor servicemanager on the vendor copy. The app service's `getEdgeTpuFd`
-is patched for bring-up (two 4-byte changes in the private chroot binary) and
-opens `/dev/edgetpu` without the `package_native` wait; the HAL's
-`Hal::Create` and the TFLite delegate both get the device fd and send the
-runtime's type-0 sync, and the firmware refuses both with KCI 9
-`FAILED_PRECONDITION` / `Setup is not done yet ... type 0`. The firmware's
-one-time type-5 setup with global scratches (U262) is the only remaining
-blocker on this path. The HAL still logs `Non-ok status from HAL: 2`,
-`hal_ == nullptr` and a CompilerSpawner EOF; the app service's `getDspFd`
-remains the gxp stub and `/dev/gxp` is absent on this boot. U455 closed the
-phase C/D and code-5/cmdsweep leads: an unmapped payload iova is a firmware
-Data Abort and reload (never again), phase D's dma-buf is mapped but was
-confounded by that reload, element `+8 = 5` does not bypass the gate, and a
-crafted 32-field flatbuffer still parses as type 0. Ghidra found the setup
-consumer `FUN_100bd9b8` (`this+0x159` clear returns 9; set consumes the
-global scratches at `this+0x214+0x148`); the producer of `+0x159`/`+0x158` is
-the open item.
+claimed.** The userspace chain is solved for bring-up: the app service's
+`getEdgeTpuFd` is patched, the HAL and the TFLite delegate both get the
+device fd and send the runtime's type-0 sync, and the firmware refuses them
+with KCI 9 `FAILED_PRECONDITION` / `Setup is not done yet ... type 0`. The
+firmware's one-time setup is the only blocker.
+
+**U456 refuted the rev 78 lead.** The real KCI OPEN_DEVICE is correct: the
+driver logs `OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret 0`
+and the firmware returns 0, but the 16 type8 commands still answer
+`0xf000009`. The open is not the producer; do not test it again.
+
+**Rev 79's next test: KCI 6 with the consumer's size class.** `FUN_100bd9b8`
+accepts a size class of `0xe..0x10` (14-16); every code-6 payload so far used
+class 0 and answered 14 (UNAVAILABLE). G0b2/R8 sends `{u64 addr, u32 size,
+u32 class}` with class 14, 15 and 16 on a fresh boot with `tpu-hold` and a
+64 KiB `kci_scratch`; `kci_last 0` or a new setup line is the pass. The stock
+slot-A oracle stays deferred: the 2026-11-14 attempt was a `user` build with
+no adb root/dmesg/vendor files, and a second attempt would wipe `userdata` for
+no capture.
 
 ## 0. The correction that matters (U440)
 
@@ -46,6 +47,22 @@ So the type-0 command in the U435-U439 runs **is the runtime's sync**, not the
 firmware's setup. The `firmware_setup_done_` flag means "my command list is
 synced". No AP-side producer of the firmware setup exists in the runtime or the
 big HAL, and the shipped `janeiro.ko` has no setup sender either.
+
+## 0.1 The producer after U456
+
+The real KCI OPEN_DEVICE is sent with `first_open=1` and accepted
+(`OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret 0`), and the
+VII gate stays closed. The open is not the producer; rev 78's first_open
+hypothesis is refuted.
+
+The next lead is the consumer's size class. `FUN_100bd9b8` accepts a size
+class of `0xe..0x10` (14-16); every KCI-6 payload so far used class 0 and
+answered 14 (UNAVAILABLE). G0b2 sends `{u64 addr, u32 size, u32 class}` with
+class 14, 15 and 16 on a fresh boot with `tpu-hold` and a 64 KiB
+`kci_scratch`; `kci_last 0` or a new setup line is the pass. The runbook is
+R8 in TPU-PLAN.md. The 51-entry table at `0x10001414` is the IRQ vector
+table, not the KCI code table; entries 38-44 are in the VII/KCI region but
+none has a direct `+0x159` store.
 
 ## 1. What the firmware itself says (the lead)
 
@@ -228,6 +245,10 @@ Then, only if the door still answers and nothing reset, repeat with:
 - a two-entry 32-byte vector,
 - `{u64 addr, u64 size}` and `{u64 size, u64 addr}` as controls.
 
+**Rev 79:** the consumer accepts a size class of 14-16; the shapes above all
+used class 0. Test `{u64 addr, u32 size, u32 class}` with class 14, 15 and 16
+before closing code 6 (G0b2/R8).
+
 **Pass:** a new firmware line naming setup or scratch, or `kci_last 0`.
 **Stop:** a reset, an oops, or a send that no longer reaches the firmware
 (`-EIO`/`-110`). **Rollback:** reboot; the slot is marked.
@@ -406,6 +427,13 @@ payload; the captured payload is type 0. Do not repeat either sweep.
 9; set consumes the global scratches at `this+0x214+0x148` (size class
 `0xe..0x10`). Find the writer of `+0x159`/`+0x158`; do not guess another
 payload first.
+
+- **Rev 79: the real OPEN_DEVICE is not the producer.** It is sent with
+  `first_open=1` and returns 0; the gate remains. Do not test the open path.
+- **Rev 79: tracefs is `/sys/kernel/tracing`**, not
+  `/sys/kernel/debug/tracing`; the driver prints the OPEN_DEVICE args.
+- **Rev 79: KCI 6 class 0 is not the setup.** The consumer accepts class
+  14-16; test those before closing code 6.
 
 ## 7. Safety and privacy
 

@@ -42,6 +42,42 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U456 (2026-11-15): the real OPEN_DEVICE is correct and is not the producer
+
+Fresh boot (uptime 51 s), kernel
+`7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, on the charger. The
+raw mode was the boot's one TPU power-up; no reboot after it.
+
+**The driver sends the stock OPEN_DEVICE, and it does not open the gate.**
+The group create's open logged:
+
+```
+[55.151754] edgetpu janeiro: OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret 0
+[55.152067] edgetpu janeiro: OPEN_DEVICE ret 0
+[55.152073] edgetpu janeiro: finalize: kci_finalized ret 0
+```
+
+`mailbox_map 0x2` is `BIT(1)`, `first 1` is `first_open`, and `vcid 1` is
+valid, so the driver sent the same `{mailbox_id, vcid, flags=1}` detail the
+stock driver sends. The firmware returned 0. The raw mode's 16 type8 commands
+then all answered `0xf000009` (the gate). **The rev 78 first_open hypothesis
+is refuted:** the open is correct and the setup flag stays clear. Do not test
+the open path again.
+
+The kprobe could not be armed: this kernel has tracefs at
+`/sys/kernel/tracing`, not `/sys/kernel/debug/tracing`; the driver's own
+`OPEN_DEVICE` debug print gave the args, so the measurement is complete
+without it. Note the path for future kprobes.
+
+**Next: the consumer's size class.** `FUN_100bd9b8` accepts a size class of
+`0xe..0x10` (14-16); every KCI-6 payload so far used class 0 (`{addr,size,0}`)
+and answered 14 (UNAVAILABLE). G0b2/R8 sends `{u64 addr, u32 size, u32
+class}` with class 14, 15 and 16 on a fresh boot with `tpu-hold` and a 64 KiB
+`kci_scratch`; `kci_last 0` or a new setup line is the pass. This is a new
+payload field, not a repeat of the U441 shapes.
+
+No inference ran and no write touched the phone beyond the reboot.
+
 ## U455 (2026-11-15): phase C crashes the firmware, code 5 and cmdsweep do not bypass the gate, and the setup consumer is FUN_100bd9b8
 
 Held boot (uptime about 12 h, `tpu-hold` pid 890), kernel

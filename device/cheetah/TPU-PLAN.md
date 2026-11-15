@@ -1,27 +1,21 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 77): **the app-service permission wall is solved for
-bring-up and both the HAL and the TFLite delegate reach the firmware; the
-firmware's one-time setup is the only remaining blocker.** U453 supersedes
-U452's "the app service never opens `/dev/edgetpu`": the private app-service
-binary's `getEdgeTpuFd` is patched at two points (the `IsCurrentAppAllowed`
-status branch and its 5 s `package_native` wait), so it opens `/dev/edgetpu`
-and returns the fd. The HAL's `Hal::Create` now goes on to
-`Sync VII command failed: error_code=9; Firmware setup failed for
-commands[0]`, and the delegate, run on the system binder domain with
-`TPU_LP="$SYS_LP"`, gets the fd and sends the same sync; the firmware's
-`Setup is not done yet ... type 0` gate (KCI 9 `FAILED_PRECONDITION`) is the
-wall. The HAL still logs `Non-ok status from HAL: 2`, `hal_ == nullptr` and a
-CompilerSpawner EOF; the app service's `getDspFd` remains the gxp stub and
-`/dev/gxp` is absent. No model has run and no inference is claimed. Next: the
-firmware setup producer (G0a's handler, G0c/G0e's chain, the stock oracle),
-not the app-service permission. U455 adds the consumer: an unmapped payload
-iova is a firmware Data Abort and reload, the dma-buf phase D is confounded
-by that reload, element `+8 = 5` and the 32-field `cmdsweep` flatbuffer do not
-bypass the gate, and Ghidra found `FUN_100bd9b8` (`this+0x159` clear returns
-9; set consumes the global scratches at `this+0x214+0x148`). The producer of
-`+0x159`/`+0x158` is the next offline item.
+Status (2026-11-15, rev 79): **the real OPEN_DEVICE is not the producer; the
+next test is KCI 6 with the consumer's size class.** U456 measured the fresh
+boot's group create: the driver logged `OPEN_DEVICE: mailbox_map 0x2 priv 1
+vcid 1 first 1 state_ret 0`, `OPEN_DEVICE ret 0` and `finalize:
+kci_finalized ret 0`, and the raw mode's 16 type8 commands still answered
+`0xf000009`. The rev 78 first_open/struct-copy hypothesis is refuted: the
+stock open is sent and accepted, and the gate stays closed. The consumer
+`FUN_100bd9b8` accepts a size class of `0xe..0x10`; every KCI-6 payload so far
+used class 0, and U441's 14 is not the schema. G0b2 sends
+`{u64 addr, u32 size, u32 class}` with class 14, 15 and 16 on a fresh boot
+(`tpu-hold` + a 64 KiB `kci_scratch`); `kci_last 0` or a new setup line is the
+pass. The kprobe path is `/sys/kernel/tracing`, not
+`/sys/kernel/debug/tracing`; the driver's `OPEN_DEVICE` print is enough. The
+stock slot-A oracle stays deferred (no debuggable stock image; the 2026-11-14
+attempt was a `user` build). No model has run and no inference is claimed.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -215,8 +209,10 @@ A17 image is the one to test, and its firmware log is the oracle.
 32-byte payloads; the 24-byte `{addr, size, 0}` descriptor) answers `14`,
 `KCI_ERROR_UNAVAILABLE`, with no setup or scratch line. `14` is not the
 `INVALID_ARGUMENT` (3) a missing schema would give, but it is also not a
-success; code 6 is not the setup channel as probed. Do not spend another boot
-on KCI 6.
+success; code 6 is not the setup channel as probed. **U456 reopens the
+payload, not the channel:** the consumer accepts a size class of `0xe..0x10`;
+every U441 payload used class 0. Do not repeat those shapes; test class 14-16
+in G0b2.
 
 **U442: the payload is not the type.** The U435 runtime payload (80 bytes) was
 replayed with each byte set to `5`, one at a time; every gated run still logged
@@ -259,6 +255,43 @@ the vendor service. `libgxp.so` exports the full AP handshake
 ioctl replay (U228) completed `ConnectTpu`'s kernel side and did not unblock
 the gate. This route stays as G0c, below KCI 6.
 
+### 2.7 The KCI OPEN_DEVICE detail (rev 78 hypothesis)
+
+The stock open is a KCI command, not a VII element:
+
+```c
+struct edgetpu_kci_open_device_detail { u16 mailbox_id; u16 vcid; u32 flags; };
+/* flags bit 0 = first_open */
+cmd.code = KCI_CODE_OPEN_DEVICE;          /* 9 */
+cmd.dma = { detail_dma, sizeof(detail), BIT(mailbox_id) };
+```
+
+The driver sends the detail only when `vcid >= 0`
+(`edgetpu_kci_open_device`, vendor `edgetpu-kci.c`); with `vcid < 0` it sends
+the command with no payload. `edgetpu_mailbox_activate()` sends it only when
+the mailbox bit is not already in `eh->fw_state`, and the group create passes
+`first_open = !group->activated` (vendor `edgetpu-device-group.c`). The
+firmware's `+0x159`/`+0x158` are the two bytes a copy of that 8-byte detail
+would land on at `this+0x155..0x15c` (`+0x159` = `flags` low byte, the
+`first_open` bit; `+0x158` = `vcid` high byte). This is a hypothesis, not a
+measurement.
+
+**The debugfs sender cannot test it.** `edgetpu_kci_debugfs_send()` builds a
+zeroed `struct edgetpu_command_element` and sets only `code`, `dma.address`
+and `dma.size`; `dma.flags` stays 0. A code-9 send through `kci_send` is
+therefore an OPEN_DEVICE with no mailbox mask, not the stock open. The
+`kci_send_v` ioctl has the same zero flags. Do not read a code-9 debugfs
+answer as the stock open's answer.
+
+**G0g measures the real one** with a kprobe on `edgetpu_kci_open_device`
+(`mailbox_id=$arg2`, `vcid=$arg3`, `first_open=$arg4`) on the first group
+create of a fresh boot. The group create is the boot's one power-up; no
+payload is sent. **Pass:** `first_open=1` and `vcid>=0` means the driver
+sends the stock open, so the producer is the dispatcher's struct copy or a
+different command and G0a continues. **If `first_open=0` or `vcid<0`:** the
+open path is the bug; fix the group create/VCID (or add a first_open sender)
+and repeat once. This is a measurement, not a sweep.
+
 ## 3. Program
 
 Milestones, in order. Each step has one command set, one expected signal, a
@@ -269,6 +302,8 @@ stop condition and a rollback.
 | G0a | Offline: locate the gate/setup handler in the A17 firmware | **partial (U455: consumer `FUN_100bd9b8`; `+0x159` gate, `+0x158` scratch; producer open)** |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
 | G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | **negative (U454: 9 with the type-5 payload and scratch; no setup line)** |
+| G0g | One boot: kprobe the real OPEN_DEVICE args on the first group create | **negative (U456: first 1, vcid 1, ret 0; the gate remains)** |
+| G0b2 | One boot: KCI 6 `{addr,size,class}` with class 14/15/16 | **next: the consumer's size class** |
 | G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
 | G0e | One boot: the A17 NN HAL's `prepareModel` through the NNAPI runtime | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
@@ -340,6 +375,15 @@ the KCI door stops answering (`-EIO`/`-110`); do not sweep past a failed
 send. **Rollback:** reboot; the slot is marked and the hold dies with the
 boot.
 
+### G0b2: KCI 6 with the consumer's size class (next, one fresh boot)
+
+The consumer `FUN_100bd9b8` accepts a size class of `0xe..0x10` (14-16).
+Every previous code-6 payload used class 0 and answered 14 (UNAVAILABLE).
+One fresh boot, `tpu-hold`, a 64 KiB `kci_scratch`, and three sends with
+`{u64 addr, u32 size, u32 class}` for class 14, 15 and 16. **Pass:**
+`kci_last 0` or a new setup/scratch line. **Stop:** a reset or a send that
+stops answering. **Rollback:** reboot; the slot is marked.
+
 ### G0c: the real GXP/tachyon interop (one boot, attended)
 
 Only if G0b is negative. Stock's AP handshake is not the raw ioctl replay:
@@ -407,6 +451,33 @@ zero payload and again with the 128-byte type-5 command as a 64 KiB
 the untouched payload and no setup/scratch line appears. They are gated
 consumers, not the setup. Do not spend another boot on this payload shape;
 read their handlers in the firmware (G0a) before another send.
+
+### G0g: the real OPEN_DEVICE (next, one fresh boot)
+
+**Why:** rev 78's producer hypothesis is the KCI code 9 detail's
+`first_open` bit (§2.7). The stock driver sends it with
+`dma.flags = BIT(mailbox_id)` and the 8-byte detail; the debugfs sender
+cannot (zero `dma.flags`). No run has measured the driver's actual
+`mailbox_id`, `vcid` or `first_open`.
+
+**Runbook (R7 below):** fresh boot, arm the kprobe, run one group create as
+the boot's only TPU client (`edgetpu-run-new raw`), read the trace, disarm
+the probe. **Pass:** the trace shows the open call with `first_open=1` and
+`vcid>=0`; then the producer is not this call and G0a continues with the
+struct-copy path. **If the trace is empty**, the mailbox bit was already in
+`eh->fw_state` (the open was skipped) or the function was inlined: record
+which and do not send a payload. **If `first_open=0`/`vcid<0`:** the group
+create's open is not the stock open; fix the VCID/first_open path before any
+new KCI probe. **Stop:** a reset or an oops. **Rollback:** reboot; the slot
+is marked and the hold dies with the boot.
+
+**Result (U456): negative.** The fresh boot's raw mode logged
+`OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret 0`,
+`OPEN_DEVICE ret 0` and `finalize: kci_finalized ret 0`; the 16 type8
+commands still answered `0xf000009`. The stock open is sent and accepted and
+does not set the setup flag. The kprobe could not be armed because tracefs is
+`/sys/kernel/tracing` on this kernel, not `/sys/kernel/debug/tracing`; the
+driver's own debug print gave the args, so the measurement is complete.
 
 ### G0d: stock oracle (owner-gated)
 
@@ -524,6 +595,56 @@ tools/phone-ssh "cat > /var/lib/omamobile-tpu/chroot/system/lib64/libhalharness.
   < out/tpu-client/libhalharness.so
 ```
 
+### R7: kprobe the real OPEN_DEVICE (one fresh boot)
+
+```sh
+# fresh boot, then:
+D=/sys/kernel/debug/tracing
+grep -q edgetpu_kci_open_device "$D/available_filter_functions"
+echo 'p:etopen edgetpu_kci_open_device mailbox=$arg2 vcid=$arg3 first=$arg4' \
+  > "$D/kprobe_events"
+echo 1 > "$D/events/kprobes/etopen/enable"
+echo > "$D/trace"
+R=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 TPU_TIMEOUT=60 \
+  PRELOAD='/system/lib64/libnosid.so /system/lib64/liblogstderr.so \
+  /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so' \
+  /root/tpu-exec.py run /root/edgetpu-run-new raw"
+tools/phone-ssh "grep etopen $D/trace"
+tools/phone-ssh "echo 0 > $D/events/kprobes/etopen/enable; \
+  echo '-:etopen' >> $D/kprobe_events"
+```
+
+**Pass:** one or more `etopen` lines; record `mailbox`, `vcid`, `first`.
+**Empty trace:** the open was skipped or inlined; record it, do not send a
+payload. **Stop:** a reset. **Rollback:** reboot.
+
+### R8: KCI 6 size-class probe (one fresh boot)
+
+```sh
+D=/sys/kernel/debug/edgetpu/janeiro
+setsid /root/tpu-hold >/tmp/hold.log 2>&1 &
+sleep 3
+printf '65536\n' > "$D/kci_scratch"; sleep 1
+dmesg | grep kci_scratch | tail -1     # tpu_addr
+A=0x...                                # from that line
+printf '1\n' > "$D/kci_dma"
+for c in 14 15 16; do
+  python3 - "$A" "$c" <<'PY'
+import struct, sys
+a = int(sys.argv[1], 16); c = int(sys.argv[2])
+open('/tmp/kci6.bin', 'wb').write(struct.pack('<QII', a, 65536, c))
+PY
+  tools/phone-ssh "cat > /tmp/kci6.bin" < /tmp/kci6.bin
+  tools/phone-ssh "cat /tmp/kci6.bin > $D/kci_payload; \
+    printf '6\n' > $D/kci_send; sleep 1; cat $D/kci_last; \
+    dmesg | grep -iE 'setup|scratch|kci_send' | tail -5"
+done
+```
+
+**Pass:** `kci_last 0` or a new setup line. **Stop:** a reset. **Rollback:**
+reboot.
+
 ### R6: first inference
 
 Delegate on a small TPU model in the chroot, compare with the CPU reference,
@@ -594,6 +715,28 @@ writes `/var/lib/omamobile/tpu-setup-proven`.
 - **U451: do not read the NNAPI wait as a HAL service failure.** The client
   waits for `IDevice/default`; the HAL's instance is `google-edgetpu`, and the
   chroot runs no system servicemanager.
+
+- **Rev 78: `kci_send` cannot send a stock OPEN_DEVICE.** It leaves
+  `dma.flags` 0; the stock command sets `BIT(mailbox_id)` and sends the
+  8-byte `{mailbox_id, vcid, flags}` detail only when `vcid >= 0`. A code-9
+  debugfs answer is not the open's answer.
+- **Rev 78: the 51-entry table at `0x10001414` is the IRQ vector table, not
+  the KCI code table.** Entry 0 is `0x100c6a88` (the IRQ dispatcher); entries
+  38-44 are in the VII/KCI region but none contains a direct `+0x159` store.
+  Do not call them the setup producers.
+- **Rev 78: no direct `+0x159` writer exists in the analyzed image.** The
+  remaining writer candidate is a struct copy of the KCI open detail at
+  `this+0x155..0x15c` (`+0x159` = `first_open`). Measure the real open before
+  another payload.
+
+- **Rev 79: the real OPEN_DEVICE is not the producer.** The driver sends
+  `mailbox_map 0x2 vcid 1 first 1` and the firmware returns 0; the gate
+  remains. Do not test the open path again.
+- **Rev 79: tracefs is `/sys/kernel/tracing` on this kernel**, not
+  `/sys/kernel/debug/tracing`; the driver prints the OPEN_DEVICE args, so a
+  kprobe is not needed for it.
+- **Rev 79: KCI 6 class 0 is not the setup.** The consumer accepts class
+  14-16; test those before closing code 6.
 
 ## 6. References
 

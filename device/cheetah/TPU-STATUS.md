@@ -1,10 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 39), kernel
+As of 2026-11-15 (rev 40), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** U453: the app service's
+on the TPU and no inference is claimed.** U456 measured the real KCI
+OPEN_DEVICE (`mailbox_map 0x2 priv 1 vcid 1 first 1`, ret 0) and it does not
+open the gate: rev 78's first_open hypothesis is refuted. The next test is
+KCI 6 with the consumer's size class 14-16. U453: the app service's
 `getEdgeTpuFd` permission path is patched for bring-up and the delegate now
 reaches the firmware. The patched app service opens `/dev/edgetpu` and
 returns the fd without the `package_native` wait; the HAL's `Hal::Create`
@@ -27,6 +30,18 @@ bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
 Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U456: the real OPEN_DEVICE is correct and is not the producer)
+
+Fresh boot (uptime 51 s), the raw mode was the boot's one TPU power-up. The
+driver logged `OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret
+0`, `OPEN_DEVICE ret 0` and `finalize: kci_finalized ret 0`; the raw mode's
+16 type8 commands all answered `0xf000009`. The stock open is sent with
+`first_open=1` and accepted, and the gate is unchanged: rev 78's first_open
+hypothesis is refuted. The kprobe could not be armed because tracefs is
+`/sys/kernel/tracing`, not `/sys/kernel/debug/tracing`; the driver's own
+debug print gave the args. The next test is KCI 6 `{u64 addr, u32 size, u32
+class}` with class 14/15/16, the consumer's size class. No inference ran.
 
 ## 2026-11-15 (U455: phase C crashes, code 5 and cmdsweep are negative, the consumer is FUN_100bd9b8)
 
