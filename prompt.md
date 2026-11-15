@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 81.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 81) and
-`device/cheetah/TPU-STATUS.md` (U458 at the top). The full log is
+**2026-11-15, rev 82.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 82) and
+`device/cheetah/TPU-STATUS.md` (U459 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -36,6 +36,15 @@ returned service 12. The app service must stay on the system binder (its
 `libsensor.so` needs the system `IPermissionController`), so the next test is
 the system-domain client/app-service pair, not another firmware probe. No
 setup line, no session and no inference.
+
+**U459 located the wall in the app service.** The vendor service on vndbinder
+still leaves `createSession` at service 13, so the app service is the peer the
+vendor Tachyon service cannot reach. A vendor-domain app service with a new
+`libbinderperm.so` shim passes `IPermissionController` and fails at
+`SurfaceControl` from `libandroid_runtime`; its system runtime cannot mix with
+the vendor `libbinder`. Restarting the system vendor service and Tachyon
+service after the app service still leaves the system client timing out at
+`create`. No setup, no session, no inference.
 
 ## 0. The correction that matters (U440)
 
@@ -72,9 +81,10 @@ is the Thumb `FUN_100c16c0`, and neither it nor the consumer `FUN_100bd9b8`
 has a direct branch, absolute pointer or `movw/movt` pair in the raw image.
 The dispatch is relocated or built at load; find that registration path
 (G0a), not another KCI probe. The 51-entry table at `0x10001414` is the IRQ
-vector table, not the KCI code table. U458's userspace result leaves this
-offline lead unchanged: the next device test is the system-domain
-client/app-service pair, and the next offline work is still G0a.
+vector table, not the KCI code table. U459's userspace result leaves this
+offline lead unchanged: the next device test is a vendor-compatible app
+service or a system Tachyon service that answers `create`, and the next
+offline work is still G0a.
 
 ## 1. What the firmware itself says (the lead)
 

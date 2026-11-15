@@ -1,15 +1,24 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 81): **UID 10000 clears the Tachyon app check; the
-firmware setup gate is still closed.** U458 ran the 29 KB client on the
-vendor-domain chain with `TPU_UID=10000`: `create: OK`, `uid=10000
-privileged=1`, then `createSession: NOT-OK ... service 13 "Failed to connect
-to the EdgeTPU service"` (UID 1000 had returned service 12). The app service
-stays on the system binder; a vendor-domain copy cannot link. The U443-built
-system-domain client timed out at `create` on a fresh system chain. KCI 6 is
-closed: the firmware's setup handler is FUN_100c16c0 and its dispatch is not
-static. U457 sent the KCI 6
+Status (2026-11-15, rev 82): **the app service is the cross-domain wall; the
+Tachyon session reaches it only on the system binder, where the Tachyon
+service does not answer `create`.** U459 moved the vendor service to vndbinder
+(pid 30684, registered `com.google.edgetpu.IEdgeTpuVendorService/default`) and
+still got service 13: the vendor service is not the missing peer; the app
+service is. A vendor-domain app service with a `libbinderperm.so` shim gets
+past `IPermissionController` and fails at `SurfaceControl` from
+`libandroid_runtime`; its system runtime cannot mix with the vendor
+`libbinder`. The system vendor service (31771) and tachyon (31782), restarted
+after the app service (22742), still leave the 29 KB client timing out at
+`create`. U458 ran the 29 KB client on the vendor-domain chain with
+`TPU_UID=10000`: `create: OK`, `uid=10000 privileged=1`, then
+`createSession: NOT-OK ... service 13 "Failed to connect to the EdgeTPU
+service"` (UID 1000 had returned service 12). The app service stays on the
+system binder; a vendor-domain copy cannot link. The U443-built system-domain
+client timed out at `create` on a fresh system chain. KCI 6 is closed: the
+firmware's setup handler is FUN_100c16c0 and its dispatch is not static. U457
+sent the KCI 6
 `{u64 addr, u32 size, u32 class}` payload with class 14, 15 and 16 on a fresh
 boot; every send answered 14 (UNAVAILABLE), so the code has no handler on this
 image. U456 measured the real OPEN_DEVICE (`first 1`, `vcid 1`, ret 0) and it

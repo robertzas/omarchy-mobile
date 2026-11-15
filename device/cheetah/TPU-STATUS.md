@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 42), kernel
+As of 2026-11-15 (rev 43), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** U456 measured the real KCI
@@ -35,6 +35,26 @@ bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
 Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U459: the app service is the cross-domain wall)
+
+The vendor service was moved to `/dev/vndbinder` (pid 30684, registered
+`com.google.edgetpu.IEdgeTpuVendorService/default`) with the vendor tachyon
+service 28733. The UID-10000 client still got `service 13 "Failed to connect
+to the EdgeTPU service"`: the vendor service alone is not the missing piece;
+the app service it calls is on `/dev/binder` (system). A vendor-domain app
+service was tried with a new `libbinderperm.so` shim; it got past
+`android::IPermissionController::asInterface` (the `libsensor.so` symbol) and
+then failed at `_ZTVN7android4view14SurfaceControlE` from
+`libandroid_runtime.so`. The app service's system runtime cannot link against
+the vendor `libbinder`; a vendor-domain copy needs those system libraries
+removed or a vendor-compatible build. On the system side, the vendor service
+(31771) and tachyon (31782) were restarted after the app service (22742) with
+`SYS_LP`; the 29 KB client's `create` still timed out after 60 s, while the
+same client's `create` on the vendor tachyon works. So the system tachyon
+service does not answer `create` on the system binder; the vendor tachyon
+does. The app service, not the vendor service, is the wall. No setup line, no
+session, no inference; no reset.
 
 ## 2026-11-15 (U458: UID 10000 clears the app check; the EdgeTPU service is next)
 
