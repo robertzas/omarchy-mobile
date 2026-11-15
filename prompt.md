@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 79.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 79) and
-`device/cheetah/TPU-STATUS.md` (U456 at the top). The full log is
+**2026-11-15, rev 80.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 80) and
+`device/cheetah/TPU-STATUS.md` (U457 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -18,14 +18,15 @@ driver logs `OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1 state_ret 0`
 and the firmware returns 0, but the 16 type8 commands still answer
 `0xf000009`. The open is not the producer; do not test it again.
 
-**Rev 79's next test: KCI 6 with the consumer's size class.** `FUN_100bd9b8`
-accepts a size class of `0xe..0x10` (14-16); every code-6 payload so far used
-class 0 and answered 14 (UNAVAILABLE). G0b2/R8 sends `{u64 addr, u32 size,
-u32 class}` with class 14, 15 and 16 on a fresh boot with `tpu-hold` and a
-64 KiB `kci_scratch`; `kci_last 0` or a new setup line is the pass. The stock
-slot-A oracle stays deferred: the 2026-11-14 attempt was a `user` build with
-no adb root/dmesg/vendor files, and a second attempt would wipe `userdata` for
-no capture.
+**U457 closed KCI 6.** The R8 probe sent class 14, 15 and 16 and every send
+answered 14 (UNAVAILABLE), like class 0; `kci_result` is the payload echo, not
+the response. Do not spend another boot on KCI 6. Offline, the `+0x158` writer
+is the Thumb `FUN_100c16c0`; it and the consumer `FUN_100bd9b8` have no
+direct, pointer or `movw/movt` reference in the raw image, so the dispatch is
+relocated or built at load. The next work is that registration path (G0a), not
+another KCI probe. The stock slot-A oracle stays deferred: the 2026-11-14
+attempt was a `user` build with no adb root/dmesg/vendor files, and a second
+attempt would wipe `userdata` for no capture.
 
 ## 0. The correction that matters (U440)
 
@@ -55,14 +56,14 @@ The real KCI OPEN_DEVICE is sent with `first_open=1` and accepted
 VII gate stays closed. The open is not the producer; rev 78's first_open
 hypothesis is refuted.
 
-The next lead is the consumer's size class. `FUN_100bd9b8` accepts a size
-class of `0xe..0x10` (14-16); every KCI-6 payload so far used class 0 and
-answered 14 (UNAVAILABLE). G0b2 sends `{u64 addr, u32 size, u32 class}` with
-class 14, 15 and 16 on a fresh boot with `tpu-hold` and a 64 KiB
-`kci_scratch`; `kci_last 0` or a new setup line is the pass. The runbook is
-R8 in TPU-PLAN.md. The 51-entry table at `0x10001414` is the IRQ vector
-table, not the KCI code table; entries 38-44 are in the VII/KCI region but
-none has a direct `+0x159` store.
+KCI 6 is closed: U457 sent class 14, 15 and 16 and every send answered 14
+(UNAVAILABLE), like class 0. `kci_result` is the payload echo; only `kci_last`
+is the return code. The offline lead is the setup handler: the `+0x158` writer
+is the Thumb `FUN_100c16c0`, and neither it nor the consumer `FUN_100bd9b8`
+has a direct branch, absolute pointer or `movw/movt` pair in the raw image.
+The dispatch is relocated or built at load; find that registration path
+(G0a), not another KCI probe. The 51-entry table at `0x10001414` is the IRQ
+vector table, not the KCI code table.
 
 ## 1. What the firmware itself says (the lead)
 
@@ -432,8 +433,8 @@ payload first.
   `first_open=1` and returns 0; the gate remains. Do not test the open path.
 - **Rev 79: tracefs is `/sys/kernel/tracing`**, not
   `/sys/kernel/debug/tracing`; the driver prints the OPEN_DEVICE args.
-- **Rev 79: KCI 6 class 0 is not the setup.** The consumer accepts class
-  14-16; test those before closing code 6.
+- **Rev 80: KCI 6 is closed.** Class 0 and 14-16 all answer 14
+  (UNAVAILABLE); `kci_result` is the payload echo. Do not send it again.
 
 ## 7. Safety and privacy
 

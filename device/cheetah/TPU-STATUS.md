@@ -1,13 +1,14 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 40), kernel
+As of 2026-11-15 (rev 41), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** U456 measured the real KCI
 OPEN_DEVICE (`mailbox_map 0x2 priv 1 vcid 1 first 1`, ret 0) and it does not
-open the gate: rev 78's first_open hypothesis is refuted. The next test is
-KCI 6 with the consumer's size class 14-16. U453: the app service's
+open the gate: rev 78's first_open hypothesis is refuted. U457 closed KCI 6:
+class 14, 15 and 16 all answer 14 (UNAVAILABLE), so that door has no setup
+handler on this image. U453: the app service's
 `getEdgeTpuFd` permission path is patched for bring-up and the delegate now
 reaches the firmware. The patched app service opens `/dev/edgetpu` and
 returns the fd without the `package_native` wait; the HAL's `Hal::Create`
@@ -30,6 +31,19 @@ bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
 Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U457: KCI 6 is closed; the setup handler is FUN_100c16c0)
+
+R8, fresh boot, 64 KiB `kci_scratch` at `0x1015c000`: `{u64 addr, u32 size, u32
+class}` with class 14, 15 and 16 all answered `14`
+(`KCI_ERROR_UNAVAILABLE`), with the firmware line `ERR
+power_manager_interface.h:128 - Mitigation is not configurable by the
+firmware.` and no setup/scratch line. KCI 6 is closed; `kci_result` is the
+payload echo, not the response. KCI 21 is `GET_USAGE_V2` (the ~61.5 s
+heartbeat). Offline, the `+0x158` writer is the Thumb `FUN_100c16c0`; it and
+the consumer `FUN_100bd9b8` have no static reference in the raw image, so the
+dispatch is relocated or built at load. Next: that registration path (G0a),
+not another KCI probe. No inference.
 
 ## 2026-11-15 (U456: the real OPEN_DEVICE is correct and is not the producer)
 

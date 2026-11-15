@@ -42,6 +42,34 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U457 (2026-11-15): KCI 6 is closed; the setup handler is FUN_100c16c0
+
+Fresh boot (uptime 59 s), kernel
+`7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, on the charger. The
+service's `/usr/bin/tpu-hold` already held the TPU from boot; `/root/tpu-hold`
+was redundant. R8 allocated a 64 KiB `kci_scratch` at `0x1015c000` and sent
+`{u64 addr, u32 size, u32 class}` with class 14, 15 and 16 and `kci_dma=1`.
+Every send answered `14` (`KCI_ERROR_UNAVAILABLE`), the same as class 0, and
+the firmware logged `ERR power_manager_interface.h:128 - Mitigation is not
+configurable by the firmware.` after each. No setup or scratch line appeared;
+no reset.
+
+**KCI 6 is closed.** With U441's class-0 shapes and U457's 14-16, every
+payload returns 14. The code is private to the firmware and has no handler on
+this image; do not spend another boot on it. `kci_result` is the command
+payload echoed back, not the firmware response (for KCI 6 it still held
+`{addr, 65536, class}`); only `kci_last` is the return code. KCI 21 is
+`KCI_CODE_GET_USAGE_V2`, the driver's ~61.5 s usage heartbeat.
+
+**Offline: the `+0x158` writer is FUN_100c16c0.** The setup handler is a Thumb
+function at `0x100c16c0` (`push.w {r4-r11, lr}; sub sp, #0x8c`). It checks
+`+0x159`, calls the VII handler layer (`0x100c15d0`) and sets `+0x158 = 1` at
+`0x100c196e` before returning through `0x100d38d4`. No direct branch, absolute
+pointer, Thumb-bit pointer or `movw/movt` pair in the raw image reaches it;
+the same is true of the consumer `FUN_100bd9b8`. The dispatch is therefore
+relocated or built at load time. Next is the registration/relocation path, not
+another KCI probe. No inference ran.
+
 ## U456 (2026-11-15): the real OPEN_DEVICE is correct and is not the producer
 
 Fresh boot (uptime 51 s), kernel

@@ -1,21 +1,19 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 79): **the real OPEN_DEVICE is not the producer; the
-next test is KCI 6 with the consumer's size class.** U456 measured the fresh
-boot's group create: the driver logged `OPEN_DEVICE: mailbox_map 0x2 priv 1
-vcid 1 first 1 state_ret 0`, `OPEN_DEVICE ret 0` and `finalize:
-kci_finalized ret 0`, and the raw mode's 16 type8 commands still answered
-`0xf000009`. The rev 78 first_open/struct-copy hypothesis is refuted: the
-stock open is sent and accepted, and the gate stays closed. The consumer
-`FUN_100bd9b8` accepts a size class of `0xe..0x10`; every KCI-6 payload so far
-used class 0, and U441's 14 is not the schema. G0b2 sends
-`{u64 addr, u32 size, u32 class}` with class 14, 15 and 16 on a fresh boot
-(`tpu-hold` + a 64 KiB `kci_scratch`); `kci_last 0` or a new setup line is the
-pass. The kprobe path is `/sys/kernel/tracing`, not
-`/sys/kernel/debug/tracing`; the driver's `OPEN_DEVICE` print is enough. The
-stock slot-A oracle stays deferred (no debuggable stock image; the 2026-11-14
-attempt was a `user` build). No model has run and no inference is claimed.
+Status (2026-11-15, rev 80): **KCI 6 is closed; the firmware's setup handler
+is FUN_100c16c0 and its dispatch is not static.** U457 sent the KCI 6
+`{u64 addr, u32 size, u32 class}` payload with class 14, 15 and 16 on a fresh
+boot; every send answered 14 (UNAVAILABLE), so the code has no handler on this
+image. U456 measured the real OPEN_DEVICE (`first 1`, `vcid 1`, ret 0) and it
+does not open the gate. The consumer `FUN_100bd9b8` checks `+0x159`; the
+writer of `+0x158` is the Thumb function `FUN_100c16c0`, which sets it to 1 at
+`0x100c196e` and returns through the VII handler layer. Neither function has a
+direct branch, absolute pointer or `movw/movt` reference in the raw image, so
+their dispatch is relocated or built at load. The next work is that
+registration path (G0a), not another KCI probe. The stock slot-A oracle stays
+deferred (no debuggable stock image; the 2026-11-14 attempt was a `user`
+build). No model has run and no inference is claimed.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -299,11 +297,11 @@ stop condition and a rollback.
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
-| G0a | Offline: locate the gate/setup handler in the A17 firmware | **partial (U455: consumer `FUN_100bd9b8`; `+0x159` gate, `+0x158` scratch; producer open)** |
+| G0a | Offline: locate the gate/setup handler in the A17 firmware | **partial (U455/U457: consumer `FUN_100bd9b8`; `+0x158` writer `FUN_100c16c0`; dispatch open)** |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
 | G0f | One boot: KCI 25/26/27 with a payload and the firmware log watched | **negative (U454: 9 with the type-5 payload and scratch; no setup line)** |
 | G0g | One boot: kprobe the real OPEN_DEVICE args on the first group create | **negative (U456: first 1, vcid 1, ret 0; the gate remains)** |
-| G0b2 | One boot: KCI 6 `{addr,size,class}` with class 14/15/16 | **next: the consumer's size class** |
+| G0b2 | One boot: KCI 6 `{addr,size,class}` with class 14/15/16 | **negative (U457: class 14/15/16 all 14)** |
 | G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
 | G0e | One boot: the A17 NN HAL's `prepareModel` through the NNAPI runtime | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
@@ -375,14 +373,15 @@ the KCI door stops answering (`-EIO`/`-110`); do not sweep past a failed
 send. **Rollback:** reboot; the slot is marked and the hold dies with the
 boot.
 
-### G0b2: KCI 6 with the consumer's size class (next, one fresh boot)
+### G0b2: KCI 6 size-class probe (U457: negative, closed)
 
 The consumer `FUN_100bd9b8` accepts a size class of `0xe..0x10` (14-16).
-Every previous code-6 payload used class 0 and answered 14 (UNAVAILABLE).
-One fresh boot, `tpu-hold`, a 64 KiB `kci_scratch`, and three sends with
-`{u64 addr, u32 size, u32 class}` for class 14, 15 and 16. **Pass:**
-`kci_last 0` or a new setup/scratch line. **Stop:** a reset or a send that
-stops answering. **Rollback:** reboot; the slot is marked.
+One fresh boot, `tpu-hold`, a 64 KiB `kci_scratch`, three sends with
+`{u64 addr, u32 size, u32 class}` for class 14, 15 and 16. **Result (U457):
+negative.** Every send answered `14` (`UNAVAILABLE`), like class 0, with
+`ERR power_manager_interface.h:128` and no setup/scratch line. Code 6 is
+closed; do not send it again. **Stop:** a reset or a send that stops
+answering. **Rollback:** reboot; the slot is marked.
 
 ### G0c: the real GXP/tachyon interop (one boot, attended)
 
@@ -735,8 +734,9 @@ writes `/var/lib/omamobile/tpu-setup-proven`.
 - **Rev 79: tracefs is `/sys/kernel/tracing` on this kernel**, not
   `/sys/kernel/debug/tracing`; the driver prints the OPEN_DEVICE args, so a
   kprobe is not needed for it.
-- **Rev 79: KCI 6 class 0 is not the setup.** The consumer accepts class
-  14-16; test those before closing code 6.
+- **Rev 80: KCI 6 is closed.** Class 0 and 14-16 all answer 14
+  (UNAVAILABLE); `kci_result` is the payload echo, not the response. Do not
+  send it again.
 
 ## 6. References
 
