@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 80.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 80) and
-`device/cheetah/TPU-STATUS.md` (U457 at the top). The full log is
+**2026-11-15, rev 81.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 81) and
+`device/cheetah/TPU-STATUS.md` (U458 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -27,6 +27,15 @@ relocated or built at load. The next work is that registration path (G0a), not
 another KCI probe. The stock slot-A oracle stays deferred: the 2026-11-14
 attempt was a `user` build with no adb root/dmesg/vendor files, and a second
 attempt would wipe `userdata` for no capture.
+
+**U458 cleared the Tachyon app-UID check.** On the vendor-domain chain the
+29 KB client with `TPU_UID=10000` (the runner reads `TPU_UID`, not `UID`)
+printed `create: OK`, `uid=10000 privileged=1`, then `createSession: NOT-OK
+... service 13 "Failed to connect to the EdgeTPU service"`; UID 1000 had
+returned service 12. The app service must stay on the system binder (its
+`libsensor.so` needs the system `IPermissionController`), so the next test is
+the system-domain client/app-service pair, not another firmware probe. No
+setup line, no session and no inference.
 
 ## 0. The correction that matters (U440)
 
@@ -63,7 +72,9 @@ is the Thumb `FUN_100c16c0`, and neither it nor the consumer `FUN_100bd9b8`
 has a direct branch, absolute pointer or `movw/movt` pair in the raw image.
 The dispatch is relocated or built at load; find that registration path
 (G0a), not another KCI probe. The 51-entry table at `0x10001414` is the IRQ
-vector table, not the KCI code table.
+vector table, not the KCI code table. U458's userspace result leaves this
+offline lead unchanged: the next device test is the system-domain
+client/app-service pair, and the next offline work is still G0a.
 
 ## 1. What the firmware itself says (the lead)
 

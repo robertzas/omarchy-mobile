@@ -42,6 +42,27 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U458 (2026-11-15): UID 10000 clears the Tachyon app check; the EdgeTPU service is next
+
+The vendor-domain chain was started (`gxp.ko` loaded, `NO_DELEGATE=1 DBA=0`)
+with the tachyon service restarted on `/dev/vndbinder`; the 29 KB
+`tpu-session-client` reached it (`create: OK`). The first runs were UID 1000
+because `tpu-exec.py` reads `TPU_UID`/`TPU_GID`, not `UID`/`GID`. With
+`TPU_UID=10000 TPU_GID=10000` the client printed `uid=10000 privileged=1`,
+`create: OK` and `createSession: NOT-OK status=0xb400ffff16807030 exception -8
+service 13 "Failed to connect to the EdgeTPU service"`; the UID-1000 run had
+returned service 12 "Non-ok status from HAL." **The app-UID check is passed.**
+The session now stops at the EdgeTPU app service, which the chain keeps on
+`/dev/binder` (system): the app service is a system_ext binary and its
+`libsensor.so` needs `android::IPermissionController::asInterface` from the
+system `libbinder`, which the vendor `libbinder` does not export, so a
+vendor-domain copy dies at link. The U443 system-domain `/root/tpu-session`
+client (7824 B) was run against a fresh system chain (tachyon 22712, app
+22742, vendor 22686) and timed out at `create` after 60 s with no output; the
+29 KB client on the system chain had done the same earlier. That
+client/domain pair is the next check; it is not a firmware result. No setup
+line, no session, no inference; no reset.
+
 ## U457 (2026-11-15): KCI 6 is closed; the setup handler is FUN_100c16c0
 
 Fresh boot (uptime 59 s), kernel

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-15 (rev 41), kernel
+As of 2026-11-15 (rev 42), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** U456 measured the real KCI
@@ -16,7 +16,11 @@ goes on to its per-cluster sync, and the TFLite delegate, run on the system
 binder domain with `TPU_LP="$SYS_LP"`, gets its device fd and sends the same
 sync. The firmware refuses both with KCI 9 `FAILED_PRECONDITION` /
 `Setup is not done yet ... type 0` (`gate_lines` 1 -> 4): the one-time
-firmware setup is the only remaining blocker on this path. The HAL still logs
+firmware setup is the only remaining blocker on this path. U458 cleared the
+Tachyon service's app-UID check (`TPU_UID=10000`, `create: OK`, `uid=10000
+privileged=1`) and moved its failure one layer out, to the EdgeTPU app-service
+connection (`service 13`); the app service stays on the system binder because
+its `libsensor.so` needs the system `libbinder`. The HAL still logs
 `Non-ok status from HAL: 2`, `hal_ == nullptr` and the CompilerSpawner EOF,
 and the app service's `getDspFd` is still the gxp stub. U454 showed `/dev/gxp`
 is present on this boot, but `GetDspFd` is not on the NN service's connector
@@ -31,6 +35,25 @@ bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
 Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U458: UID 10000 clears the app check; the EdgeTPU service is next)
+
+The vendor-domain chain was started (`gxp.ko` loaded, `NO_DELEGATE=1 DBA=0`)
+with the tachyon service restarted on `/dev/vndbinder`; the 29 KB
+`tpu-session-client` reached it (`create: OK`). The first runs were UID 1000
+because `tpu-exec.py` reads `TPU_UID`/`TPU_GID`, not `UID`/`GID`. With
+`TPU_UID=10000 TPU_GID=10000` the client printed `uid=10000 privileged=1` and
+`createSession: NOT-OK ... exception -8 service 13 "Failed to connect to the
+EdgeTPU service"`; the UID-1000 run had returned service 12 "Non-ok status
+from HAL." **The app-UID check is passed.** The session now stops at the
+EdgeTPU app service, which the chain keeps on `/dev/binder` (system): the app
+service is a system_ext binary and its `libsensor.so` needs
+`android::IPermissionController::asInterface` from the system `libbinder`,
+which the vendor `libbinder` does not export, so a vendor-domain copy dies at
+link. The U443 system-domain `/root/tpu-session` client was run against a
+fresh system chain (tachyon 22712, app 22742, vendor 22686) and timed out at
+`create`; that client/domain pair is the next check. No setup line, no
+session, no inference; no reset.
 
 ## 2026-11-15 (U457: KCI 6 is closed; the setup handler is FUN_100c16c0)
 
