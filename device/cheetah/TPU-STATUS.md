@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 32), kernel
+As of 2026-11-14 (rev 33), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** `omamobile-tpu --json` reports
@@ -32,7 +32,25 @@ the next test maps the runtime's own TPU fd into the GXP firmware. The 50%
 charge limit is active and the phone is on the charger. U440 (below) proves the
 runtime's `0x1610cc` is only a per-cluster sync of its own commands; the
 firmware's one-time setup command (with global scratch buffers) is still
-missing, and KCI code 6 is the next probe.
+missing. U441 closes KCI code 6 (every payload answers `14`,
+`KCI_ERROR_UNAVAILABLE`, with no setup line), and U442 closes the payload
+field route (all 80 bytes of the runtime payload set to `5`, one at a time,
+still log `type 0`). The next work is the firmware gate code (G0a) and the
+stock Tachyon session (G0c). No inference has run.
+
+## 2026-11-14 (U441/U442: KCI 6 and the payload field route are closed)
+
+G0b's KCI-6 probe on the held boot answered `14` for every payload shape: zero,
+16 and 4096 zero bytes, a mapped 64 KiB `kci_scratch` with 16/20/32-byte
+payloads, and the 24-byte `{addr, size, 0}` scratch descriptor. `14` is
+`KCI_ERROR_UNAVAILABLE`, not `INVALID_ARGUMENT` (3); no setup or scratch line
+appeared in the firmware log. The U442 sweep then set each of the 80 runtime
+payload bytes to `5` one at a time: every gated run still logged `type 0`, and
+none logged `Could not parse Command flatbuffer`. That repeats U18's all-`0xFF`
+control at every byte: the gate runs before the payload parse, so its `%d` is a
+constant or a per-context state, not a payload field. The next work is the
+firmware gate code (G0a) and the real stock Tachyon session (G0c); the KCI and
+payload routes are spent.
 
 ## 2026-11-14 (U440: the runtime's "setup" is only a per-cluster sync; the firmware's setup command is still missing)
 

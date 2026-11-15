@@ -14,13 +14,15 @@ just before it, is a fatal-error formatter, not a setup sender. The firmware's
 own strings name what is missing: a distinct **setup command carrying global
 scratch buffers** (`No global scratches were provided in setup command.`,
 `Global scratch is too small…`, `Setup is already done…`). The firmware refuses
-every VII command until it has run. The best remaining lead is **KCI code 6**,
-the one code the kernel's KCI enum deliberately skips: it parses its DMA
-payload (`3` = invalid argument with a bad payload; `12` = unimplemented on
-the A14 image with a mapped scratch), which no other absent code does. G0 now
-tests whether code 6 is the setup channel, offline against the A17 firmware and
-then on one fresh boot with the firmware's own log as the oracle. No model has
-run and no inference is claimed.
+every VII command until it has run. G0b (U441) then closed **KCI code 6**: every payload shape answers `14`,
+`KCI_ERROR_UNAVAILABLE`, and the firmware logs no setup or scratch line. U442
+closed the payload field route as well: each of the 80 runtime-payload bytes
+set to `5`, one at a time, still logs `type 0`, and none produces
+`Could not parse Command flatbuffer` - the same result as U18's all-`0xFF`
+control, so the gate runs before the payload parse and its `%d` is a constant
+or a per-context state. The next work is G0a's gate-code read (which state the
+gate checks and what sets it) and G0c's real stock Tachyon session. No model
+has run and no inference is claimed.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -198,6 +200,22 @@ observations make **KCI code 6** the prime suspect:
 The response `12` on A14 means that image's handler is not implemented; the
 A17 image is the one to test, and its firmware log is the oracle.
 
+**G0b result (U441): negative.** On the A17 image, every KCI-6 payload shape
+(zero; 16 and 4096 zero bytes; a mapped 64 KiB `kci_scratch` with 16-, 20- and
+32-byte payloads; the 24-byte `{addr, size, 0}` descriptor) answers `14`,
+`KCI_ERROR_UNAVAILABLE`, with no setup or scratch line. `14` is not the
+`INVALID_ARGUMENT` (3) a missing schema would give, but it is also not a
+success; code 6 is not the setup channel as probed. Do not spend another boot
+on KCI 6.
+
+**U442: the payload is not the type.** The U435 runtime payload (80 bytes) was
+replayed with each byte set to `5`, one at a time; every gated run still logged
+`Setup is not done yet ... type 0`, and none logged `Could not parse Command
+flatbuffer`. A `T10=5` run with the 24-byte scratch descriptor also gated.
+This repeats U18's all-`0xFF` control at every byte: the gate precedes the
+payload parse, so the `%d` is a constant or a per-context state. The payload
+and element-header routes are closed; G0a/G0c are next.
+
 ### 2.6 The stock chain
 
 The vendor Tachyon chain runs (U422): servicemanager on `/dev/binder`, the
@@ -216,9 +234,9 @@ stop condition and a rollback.
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
-| G0a | Offline: locate the setup handler in the A17 firmware | the setup command's type/fields, or the KCI 6 payload schema |
-| G0b | One boot: KCI 6 with a probed payload, firmware log watched | a new setup/scratch line, or `kci_last 0` |
-| G0c | One boot: the real `libgxp` interop path (CAPI or stock chain) | the same |
+| G0a | Offline: locate the gate/setup handler in the A17 firmware | the state the gate checks and what sets it, or the setup command's fields |
+| G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
+| G0c | One boot: the real `libgxp`/stock Tachyon interop | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
 | G1 | After setup: sync/register a graph | no gate line; VII accepted |
 | G2 | First inference | model output matches the CPU reference |

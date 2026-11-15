@@ -42,6 +42,44 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U442 (2026-11-14): no payload byte changes the gate's `type 0`
+
+Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, same held boot as
+U441. The U435 runtime payload (80 bytes) was replayed with each of its 80
+bytes set to `5`, one byte at a time, through `mapped` with the element at
+`+8=0`, `+10=0x0b`, size 80. Every run that produced a gate line produced
+exactly `Setup is not done yet received a command of type 0.`; none produced
+`Could not parse Command flatbuffer.`, and none changed the type. A few runs
+(b10 and some in 21-79) were empty because the chroot's `/dev/edgetpu` node had
+been recreated without `TPU_UID=0 TPU_GID=0`; the replay of b10 with root
+credentials gated normally. A separate `T10=5` run with the 24-byte
+`{0x1015c000, 65536, 0}` scratch descriptor also gated, with the element word
+at `+8..+11` reading `00050000`.
+
+This is U18's all-`0xFF` control repeated at every byte: the gate runs before
+the payload parse, so the `%d` is a constant or a per-context state, not a
+field of the payload. The payload and element-header routes are closed; the
+next work is the gate code (G0a) and the stock Tachyon session (G0c). No
+inference ran.
+
+## U441 (2026-11-14): KCI 6 answers `UNAVAILABLE`, not a schema error
+
+Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, fresh boot at 20:39,
+slot B, TPU powered once and held by `tpu-hold`. G0b, on
+`logs/tpu/20261114-g0b-kci6.log`: KCI 11 answered `0`; KCI 6 answered `14`
+for a zero payload, 16 and 4096 zero bytes, mapped `kci_scratch` (64 KiB at
+`0x1015c000`) with 16-, 20- and 32-byte payloads, and the 24-byte
+`{addr, size, 0}` descriptor. No `Setup`, `scratch` or global-scratch line
+appeared in the firmware log, and `setup_proven` stayed false.
+
+`14` is `KCI_ERROR_UNAVAILABLE` (`edgetpu-kci.h`), not
+`KCI_ERROR_INVALID_ARGUMENT` (3) and not the A14 image's `12`
+(`UNIMPLEMENTED`). Code 6 is therefore recognized but unavailable, which is
+what a code with no handler and a code gated by a state both look like. With
+U269/U272-U276, G0b is negative: code 6 is not the setup channel as probed,
+and the KCI door is not the next place to spend a boot. The next route is
+G0a's gate code or G0c's real stock session.
+
 ## U440 (2026-11-14): the runtime's setup sender is only a sync; the firmware's setup command is still missing
 
 Offline, no phone change. Ghidra re-imported

@@ -31,6 +31,7 @@ extern void *dlopen(const char *, int);
 extern long syscall(long, ...);
 extern int ioctl(int, unsigned long, ...);
 extern char *getenv(const char *);
+extern int usleep(unsigned int);
 extern unsigned long strtoul(const char *, char **, int);
 
 // libdarwinn_hal.so is the stock NNAPI HAL runtime (self-contained: libc, libm,
@@ -2626,6 +2627,14 @@ static void halcall_mode(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+  /* The preload harness runs its DBA flow on a thread and returns from its
+     constructor; this keeps the process (and the thread) alive while it
+     works. The constructor cannot hold the process itself: it runs under
+     g_dl_mutex (U427). */
+  if (getenv("TPU_WAIT")) {
+    put("tpu-wait: holding the process for the harness thread\n");
+    for (;;) usleep(60000000);
+  }
   if (argc > 1 && streq(argv[1], "raw")) {
     raw_mode();
     return 0;

@@ -1,8 +1,8 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-14, rev 69.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 69) and
-`device/cheetah/TPU-STATUS.md` (U440 at the top). The full log is
+**2026-11-14, rev 70.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 70) and
+`device/cheetah/TPU-STATUS.md` (U441/U442 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
@@ -77,23 +77,23 @@ the payload schema is what is missing.
   `libdarwinn_hal.so` 33,448,672 B, `libedgetpu_util.so` 3,587,336 B,
   `libtachyon_core.so` 1,015,720 B, `libdarwinn_dba_hal_runtime.so`
   3,785,000 B, `libgxp.so` 2,012,912 B. The CP2A originals are `*.cp2a`.
-- **Current boot is spent** (`fw_info` all zeros, `spent:true`). The next
-  device experiment needs a clean boot; the gate is `ok` only after one.
+- **The current boot is held** by `tpu-hold`: the TPU is powered, `fw_info`
+  is `b7dc1f6a…`, `spent:false`, and the gate is `ok`, but U441/U442 ran on
+  it. The next device experiment needs a clean boot.
 - Battery at the owner's **50 % charge limit**, on the charger. Keep it.
 - One TPU power-up per boot: **reboot before any second `/dev/edgetpu`
   client.** `omamobile-tpu --gate/--json` uses the KCI 11 door and is safe.
 - The DBA harness, the GXP module and the vendor chain are all stopped; no
   stray `edgetpu-run-new`, `tpu-hold` or `servicemanager` is running.
 
-## 3. The next experiment: G0b, a KCI-6 firmware-log probe
+## 3. G0b is closed; next is G0a/G0c
 
-**Goal:** learn whether KCI code 6 is the firmware's setup channel, by making
-its handler log its reason. A zeroed payload should produce
-`No global scratches were provided in setup command.` if code 6 is setup; a
-different line (or silence) sends us to G0c.
-
-**Cost/risk:** one reboot, one power-up (the hold), no VII client, no reset
-class. The KCI door is the same one `omamobile-tpu` uses read-only.
+**Result (U441, 2026-11-14): negative.** KCI 6 answers `14`
+(`KCI_ERROR_UNAVAILABLE`) for every payload shape and logs no setup or scratch
+line. U442 also closed the payload field route: all 80 bytes of the runtime
+payload set to `5`, one at a time, still log `type 0`. The next device work is
+G0c (the real stock Tachyon session), attended; the offline work is G0a (the
+gate code). The KCI-6 runbook below is kept as history.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
