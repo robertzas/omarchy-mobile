@@ -1,34 +1,27 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-14, rev 71): **the DBA route opens the device and its own command
-sync is now understood, but the firmware's one-time setup is still missing.**
-U435-U439 proved that the runtime's `VirtualDevice` can open `/dev/edgetpu`,
-finalize its group and map its mailbox, and that neither the GXP core start
-(U223/U225), nor the map (U437), nor the map with seconds of core time (U439)
-sets the firmware up. U440 (this revision) decompiled the runtime's so-called
-"setup" and closed the last AP-HAL hypothesis: `0x1610cc` is
-`VirtualDevice::Setup`, which sends **one sync VII command per cluster** from
-its own command list and sets `firmware_setup_done_`; `0x160df4`, the function
-just before it, is a fatal-error formatter, not a setup sender. The firmware's
-own strings name what is missing: a distinct **setup command carrying global
-scratch buffers** (`No global scratches were provided in setup command.`,
-`Global scratch is too small…`, `Setup is already done…`). The firmware refuses
-every VII command until it has run. G0b (U441) then closed **KCI code 6**: every payload shape answers `14`,
-`KCI_ERROR_UNAVAILABLE`, and the firmware logs no setup or scratch line. U442
-closed the payload field route as well: each of the 80 runtime-payload bytes
-set to `5`, one at a time, still logs `type 0`, and none produces
-`Could not parse Command flatbuffer` - the same result as U18's all-`0xFF`
-control, so the gate runs before the payload parse and its `%d` is a constant
-or a per-context state. U443 (this revision) then closed **G0c**: with the
-chain's shims restored and `libc_malloc_hooks.so` preloaded, the stock chain is
-fully up (servicemanager, vendor, tachyon), the GXP core 0 is alive and the TPU
-map held, but the AIDL `createSession` returns `Non-ok status from HAL` at
-`TachyonCore_CreateClientSession` - the cheetah A17 core is the stub whose
-internal create is unimplemented (U162). The A17 NN HAL (`libdarwinn_hal.so`),
-not the Tachyon core, is the producer; G0e is next, through the NNAPI runtime
-now extracted at `out/neuralnetworks/libneuralnetworks.so`. G0a (the gate
-code) remains offline. No model has run and no inference is claimed.
+Status (2026-11-14, rev 72): **the vendor chain is fully up and the DBA sends
+the firmware's one-time setup; the firmware answers error 9, so the setup is
+still not accepted.** U444-U450, on a fresh boot after the GXP SysMMU fault:
+servicemanager, power HAL, vendor service, tachyon service, Edge TPU app
+service, DBA service and the Darwinn NNAPI HAL all start. The app service
+needed the CP3A `libprocessgroup`, the system `libbinder`
+(`IPermissionController`) and the real `libselinux` (`getfilecon`), and gets a
+system-first `LD_LIBRARY_PATH` (`TPU_LP`/`APP_PRELOAD` in the chain). The power
+HAL needed `powerhint.json` as `/vendor/etc/1` (U446). The DBA needed
+`libdbaserve.so`, which was zero-length; with the repo's build the DBA starts
+and sends the setup, and the firmware answers
+`Sync VII command failed: error_code=9; Firmware setup failed for commands[0]`
+(U447). The HAL's own init still aborts (`Non-ok status from HAL: 2`,
+`Check failed: hal_ != nullptr`), so no
+`android.hardware.neuralnetworks.IDevice/default` is registered. The NNAPI
+runtime is unblocked: with a stub `libstatssocket.so` for its ten versioned
+`AStatsEvent_*` symbols, the client loads and reaches
+`DeviceManager::findAvailableDevices`, where it waits for the missing service
+(U448/U449). The held GXP map reset the phone (U444), so none is held across a
+chain now. No model has run and no inference is claimed. Next: the error 9 and
+the setup's global scratch, with G0a's offline gate code.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -320,14 +313,38 @@ stub whose internal create is unimplemented (U162), and the service's own VII
 sync still logs the gate. The A17 NN HAL, not the Tachyon core, is the
 producer; go to G0e.
 
-### G0e: the A17 NN HAL (next)
+### G0e: the A17 NN HAL and the firmware setup (in progress)
 
 The cheetah producer is the A17 NN HAL, `libdarwinn_hal.so`, reached through
-the NNAPI runtime. `out/neuralnetworks/libneuralnetworks.so` is the runtime;
-the chroot has the HAL and the NN service. Build a bionic NNAPI client with
-the NDK at `/opt/android-sdk/ndk/28.2.13676358`, push the runtime, start the
-NN HAL service, and drive one `prepareModel` with a model. Pass: a setup line
-or no gate line; stop: a reset. One change, one boot.
+the NNAPI runtime; the DBA service is the component that sends the firmware's
+one-time setup. `out/neuralnetworks/libneuralnetworks.so` is the runtime;
+`tools/tpu-nnapi.c` is the bionic NNAPI client.
+
+**Result (U444-U450):** the chain starts every service, including the app
+service (U445), the power HAL (U446) and the DBA (U447), and the DBA sends the
+setup; the firmware answers `error_code=9`
+(`Firmware setup failed for commands[0]`), so the HAL's init still aborts
+(`Non-ok status from HAL: 2`). The NNAPI client loads with a stub
+`libstatssocket` and reaches `findAvailableDevices`, where it waits for the
+missing HAL service (U448/U449).
+
+**Runbook (one boot, attended):**
+
+```sh
+R=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh 'TPU_ROOT='"$R"' NO_DELEGATE=0 NO_HAL=0 HAL_ONLY=1 DBA=1 \
+  RUN_UID=0 HAL_PRELOAD=/system/lib64/libpropsshim-gs201.so bash -s' \
+  < tools/tpu-tachyon-run
+# the DBA log: grep -a -E 'dba|setup|error' /tmp/tpu-tachyon.log
+tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 \
+  PRELOAD='/system/lib64/liblogstderr.so /vendor/lib64/libnometrics.so' \
+  /root/tpu-exec.py run /root/tpu-nnapi"
+```
+
+**Next:** decode the DBA's setup payload and the firmware's error 9 (the
+global scratch; the `No global scratches were provided` path), or take G0a's
+offline handler. **Pass:** a setup line and the HAL's init 0; **stop:** a
+reset. One change, one boot.
 
 ### G0d: stock oracle (owner-gated)
 

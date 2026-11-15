@@ -42,6 +42,89 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U450 (2026-11-14): state and the next step
+
+The chain is fully up on the fresh boot (servicemanager, power, vendor,
+tachyon, app service, DBA, HAL); the DBA's setup is refused with error 9, so
+the HAL's init is still negative. The NNAPI runtime is proven to load and
+enumerate; it waits for the HAL service, which is the setup failure. The app
+service's VINTF registration, the missing framework manifest
+(`/system/etc/vintf/manifest.xml`) and the HAL's `status 2` are secondary to
+the setup. Next: read the DBA's setup command and the firmware's error 9 (the
+global scratch), then G0a's offline gate code. No inference.
+
+## U449 (2026-11-14): the NNAPI client reaches findAvailableDevices and waits for the HAL
+
+With the statssocket stub and the original `libneuralnetworks.so`, the
+`tpu-nnapi` client loads, logs `[Manager] DeviceManager::DeviceManager` and
+`[Manager] findAvailableDevices`, then waits one second at a time for
+`android.hardware.neuralnetworks.IDevice/default` and times out at 60 s. The
+HAL process is up, but its init failed (U447), so the service is not
+registered. The wait is the setup error, not the runtime; the next step is the
+DBA's error 9, not a client change. `/system/bin/service` cannot list the
+services under the system `libbinder` (the vendor copy lacks
+`Parcel::toString`), and the vendor image carries no `service` binary.
+
+## U448 (2026-11-14): the NNAPI runtime loads with a stub libstatssocket
+
+The runtime's `libneuralnetworks.so` NEEDs `libstatssocket.so`; the CP3A
+system, system_ext, product, vendor and runtime APEX carry no such file (the
+APEX payload is behind `original_apex`, and the runtime APEX's ext4 payload
+does not have it). Its ten imports are versioned
+`AStatsEvent_*@LIBSTATSSOCKET`; a stub built with the NDK clang
+(`--target=aarch64-linux-android21 -shared -nostdlib -fuse-ld=lld` and a
+`LIBSTATSSOCKET` version script) satisfies the loader and the runtime starts.
+The host `ld` cannot emit aarch64 (`unrecognised emulation mode`), and the
+NDK's `ld.lld` is the linker that works.
+
+## U447 (2026-11-14): the DBA sends the setup; the firmware answers error 9
+
+The DBA service died on `/system/lib64/libdbaserve.so` being zero-length:
+`file offset for the library ... >= file size: 0 >= 0`. The repo has the
+build at `out/tpu-client/libdbaserve.so` (4,360 B, aarch64); copying it to the
+chroot (and adding it to the chain's copy list) starts the DBA (pid 9456).
+It connects to the power HAL and sends the setup: the firmware answers
+`Sync VII command failed: error_code=9; Firmware setup failed for commands[0]`
+(`dba_hal_utils`). The DBA is therefore the setup producer, and error 9 is the
+firmware's refusal of its payload; the HAL's init then aborts with
+`Non-ok status from HAL: 2` and `Check failed: hal_ != nullptr`. The error 9
+and the setup command's global scratch (the firmware's
+`No global scratches were provided in setup command`) are the next
+investigation.
+
+## U446 (2026-11-14): the power HAL starts with powerhint.json as /vendor/etc/1
+
+The power service aborted with `Invalid config: /vendor/etc/1` and
+`HintManager Init failed`. `/vendor/etc/1` is the libperfmgr config *file*,
+not a directory; the CP3A `vendor.img` has `etc/powerhint.json` (57,531 B).
+Copying it to `/vendor/etc/1` starts the service
+(`Pixel Power HAL AIDL Service with Extension is started`) and the HAL logs
+`[Darwinn] Connected to Power HAL`. The `Failed to write to node ... fd: -1`
+lines are the missing vendor nodes on our kernel and are benign.
+
+## U445 (2026-11-14): the app service links and starts
+
+The app service's `libsensor.so` needed `android::IPermissionController`
+(the vendor `libbinder.so` has 0 matching symbols, the system one 14), and then
+`libandroid_runtime.so` needed the real `libselinux` (`getfilecon`); the
+service shims replace it with a stub. The chain now gives the app service a
+system-first `LD_LIBRARY_PATH` (`TPU_LP`) and drops `libselinuxshim.so` from
+its preload (`APP_PRELOAD`), and the app service starts as uid 1000
+(pid 4870). The `/vendor/lib64/libprocessgroup.so` was stale and lacked
+`CgroupGetAttributePathFileDescriptor`; it was replaced with the `/system`
+copy. The app service is up on every later chain.
+
+## U444 (2026-11-14): the GXP map's SysMMU fault reset the phone; a fresh boot runs the first setup command
+
+The previous chain held the `gxp-tpu-connect 1 1200` map. At 23:00:29 the
+journal ends with `gxp_platform 25c00000.gxp: Mailbox 0 released` and
+`sysmmu: SysMMU READ PAGE FAULT from AUR_INST_DATA VID 0 at 0xf6000005
+(pgtable @ 0x8984c0000, AxID: 0x1)`; the phone reset. A fresh boot came up
+(uptime 65 s, `tpu-hold` 889), and the chain's HAL sent the first setup
+command (code 0, the 128-byte payload) at 65.66 s; the firmware logged
+`Setup is not done yet received a command of type 0` and the gate read
+`gate_lines: 1`. No GXP map is held across a chain restart now.
+
 ## U443 (2026-11-14): the stock chain is up; the A17 Tachyon core has no createSession
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, same held boot as

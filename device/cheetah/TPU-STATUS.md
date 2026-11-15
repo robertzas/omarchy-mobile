@@ -1,45 +1,45 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 34), kernel
+As of 2026-11-14 (rev 35), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** `omamobile-tpu --json` reports
-`transport: ok`, `fw_info=b7dc1f6a0000000003000000dd6f2d37` and
-`setup_proven:false`. U414 is the largest step since the transport: the CP3A
-GXP firmware (`gxp_fw_core0`, 591,488 B, sha256 `684e3b0e…`) starts GXP core 0
-on this stable kernel (`Core 0 is alive!`, `TOP access from core 0 successful!`)
-with the vendor `gxp.ko` built for this exact release, and `/dev/gxp` exists.
-U427 made the in-process DBA factory return a HAL object
-(`entry -1 rc=0`, `hal=0xb400fffe50009bf0`, `vtable=0xfffcff9b3f48`) after the
-preload-constructor/linker-lock deadlock was found and removed, and U428's
-C-API shim `t[4]` then reaches the driver (`finalize`, `OPEN_DEVICE ret 0`,
-`mailbox_attached 1`) before blocking while the runtime holds the firmware
-wakelock. The VII setup is still unsent and gated on the runtime's
-`firmware_setup_done_`/wakelock path, so this is a route, not an inference.
-U429 adds that the second create shim `t[5]` blocks in the same shared create
-and that the firmware's mailbox-1 IRQ (153) never fires. U430 (corrected)
-decoded the stock builder: gs201 is platform word 1 (the harness's existing
-value), zuma is 2; the zuma run's provider error is not the gs201 path, so
-the wall is back to the gs201 group's missing VII response. U431 (below) shows the stock CP3A driver's fops match ours and locates the runtime's setup sender at `0x1610cc`; the create blocks on the runtime's registry mutex, not a missing driver interface. The TPU+GXP
-connect test that followed reset the phone (U415, the U219 class)
-and took slot B's retry count from 2 to 1, so **no reset-class step runs until
-the slot is marked successful**. The marker is written and verified (U416: slot b `01 06 00 00`, successful
-yes), so a reset returns to slot B. The TPU+GXP map without the wake survives
-(U417); the wake and the HAL are the next differentials. U435: with U434's metrics shim preloaded, the create returns
-(`t[4] rc=13`) but the firmware still refuses the runtime's setup as type 0;
-the next test maps the runtime's own TPU fd into the GXP firmware. The 50%
-charge limit is active and the phone is on the charger. U440 (below) proves the
-runtime's `0x1610cc` is only a per-cluster sync of its own commands; the
-firmware's one-time setup command (with global scratch buffers) is still
-missing. U441 closes KCI code 6 (every payload answers `14`,
-`KCI_ERROR_UNAVAILABLE`, with no setup line), and U442 closes the payload
-field route (all 80 bytes of the runtime payload set to `5`, one at a time,
-still log `type 0`). U443 (below) then ran the stock Tachyon session with the
-chain fully up: the AIDL reaches the service, but `createSession` returns
-`Non-ok status from HAL` at the A17 stub core, so G0c is negative and the A17
-NN HAL through the NNAPI runtime (G0e) is next. The offline gate code (G0a)
-remains. No inference has run.
+on the TPU and no inference is claimed.** U444-U450: the vendor chain starts
+every service (servicemanager, power HAL, vendor, tachyon, app service, DBA,
+HAL); the DBA sends the firmware's one-time setup, and the firmware answers
+`error_code=9` (`Firmware setup failed for commands[0]`), so the HAL's init
+still aborts (`Non-ok status from HAL: 2`) and no
+`android.hardware.neuralnetworks.IDevice/default` is registered. The NNAPI
+runtime is unblocked: with a stub `libstatssocket.so` for its ten versioned
+`AStatsEvent_*` symbols, the client loads and reaches
+`DeviceManager::findAvailableDevices`, where it waits for the missing HAL
+service. The held GXP map's SysMMU read page fault reset the phone (U444), so
+no map is held across a chain restart. `omamobile-tpu --json`:
+`transport: ok`, `fw_info=b7dc1f6a0000000003000000dd6f2d37`,
+`setup_proven:false`. The offline gate code (G0a) remains; the error 9 and the
+setup command's global scratch are the next wall.
+
+## 2026-11-14 (U444-U450: the chain is fully up; the DBA sends the setup; the firmware answers 9)
+
+On a fresh boot after the GXP SysMMU fault (U444), the chain starts every
+service: servicemanager, power HAL, vendor service, tachyon service, the Edge
+TPU app service (U445), the DBA service (U447) and the Darwinn NNAPI HAL. The
+last linker fixes were: the vendor `libprocessgroup.so` lacked
+`CgroupGetAttributePathFileDescriptor` (the `/system` copy has it); the app
+service's `libsensor.so` needs the system `libbinder` (`IPermissionController`)
+and the real `libselinux` (`getfilecon`), so the chain gives it a system-first
+`LD_LIBRARY_PATH` and skips the selinux shim (U445); the power HAL needs
+`powerhint.json` as the `/vendor/etc/1` file (U446); and the DBA needs
+`libdbaserve.so`, which was zero-length in the chroot and is now the repo's
+build (U447). The DBA then connects to the power HAL and sends the firmware
+setup; the firmware answers `Sync VII command failed: error_code=9; Firmware
+setup failed for commands[0]` (U447), and the HAL's init still aborts with
+`Non-ok status from HAL: 2` / `Check failed: hal_ != nullptr`. The NNAPI
+runtime is unblocked separately: the client loads with a stub `libstatssocket`
+for the runtime's ten versioned `AStatsEvent_*` symbols and reaches
+`DeviceManager::findAvailableDevices`, where it waits for the missing
+`android.hardware.neuralnetworks.IDevice/default` (U448/U449). The held GXP map
+was the reset (U444). No inference has run; the setup error 9 is the next wall.
 
 ## 2026-11-14 (U443: the stock chain is up; G0c is negative at the A17 Tachyon core)
 

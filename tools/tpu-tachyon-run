@@ -64,6 +64,12 @@ env = {"LD_LIBRARY_PATH": "/apex/com.android.tethering/lib64:/system_ext/lib64"
        ":/vendor/lib64:/system/lib64:/apex/com.android.runtime/lib64/bionic",
        "PATH": "/system/bin:/vendor/bin", "ANDROID_ROOT": "/system",
        "ANDROID_DATA": "/data"}
+# A service that links a system library must resolve the system copies of
+# libbinder and friends. The default path is vendor-first so vendor binaries
+# pick the vendor binder; TPU_LP overrides it for one service (app service,
+# U445: /vendor/lib64/libbinder.so lacks IPermissionController).
+if "TPU_LP" in os.environ:
+    env["LD_LIBRARY_PATH"] = os.environ["TPU_LP"]
 if pre:
     env["LD_PRELOAD"] = pre
 # Test knobs reach the chroot target. A fixed whitelist silently ate SSIZE,
@@ -205,6 +211,9 @@ cp /root/libsegvshim.so "$R/system/lib64/libsegvshim.so" 2>/dev/null
 # log says why a register is refused (android-vlog-shim.c).
 cp /root/libvlogshim.so "$R/system/lib64/libvlogshim.so" 2>/dev/null
 cp /root/libpermissionshim.so "$R/system/lib64/libpermissionshim.so" 2>/dev/null
+# The DBA service's serving-thread shim (U284). Without it the DBA aborts in
+# libperfmgr and never sends the firmware's one-time setup command (U447).
+cp /root/libdbaserve.so "$R/system/lib64/libdbaserve.so" 2>/dev/null
 
 # The DBA service registers lazily, and Android 14's servicemanager refuses
 # registerLazyService for an instance the VINTF manifest does not declare
@@ -331,7 +340,17 @@ sleep 0.5
 # ask it for the device fd before they create a group. On stock it lives in
 # system_ext and runs as the system user; its init rc declares the AIDL
 # interface. It is not in the vendor image, so earlier runs had no host.
-tpud 1000 "$SVC_PRELOAD" /system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
+# A system_ext binary links the system libbinder, but the vendor-first path
+# resolves /vendor/lib64/libbinder.so, which lacks IPermissionController and
+# made the linker refuse the app service (U445). Give this service the system
+# libraries first, and only this one: the vendor services need the vendor
+# binder to reach /dev/vndbinder.
+# The app service links libandroid_runtime, which needs the real libselinux
+# (getfilecon); the service shims replace it with a stub, so run this one
+# without libselinuxshim.so and let the real /system/lib64/libselinux.so load.
+APP_PRELOAD=$(echo "$SVC_PRELOAD" | sed 's#/system/lib64/libselinuxshim.so##')
+TPU_LP=/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/apex/com.android.runtime/lib64/bionic \
+	tpud 1000 "$APP_PRELOAD" /system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
 sleep 3
 echo "app service pid: $(pgrep -f vendor.google.edgetpu_app_service | head -1)" >>"$LOG"
 

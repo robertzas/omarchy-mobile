@@ -1,20 +1,18 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-14, rev 71.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 71) and
-`device/cheetah/TPU-STATUS.md` (U443 at the top). The full log is
+**2026-11-14, rev 72.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 72) and
+`device/cheetah/TPU-STATUS.md` (U444-U450 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
-claimed.** The transport is alive, the DBA runtime opens the device and maps
-its own mailbox, and its command sync reaches the firmware. The firmware still
-refuses it because its **one-time setup command has not run**. U443 also ran
-the stock Tachyon chain end to end: the servicemanager, vendor and tachyon
-services are up and the AIDL reaches the service, but `createSession` fails at
-the A17 stub core, so the Tachyon core is not the producer. The A17 NN HAL
-(`libdarwinn_hal.so`) through the NNAPI runtime is the next route (G0e). That
-setup command is the only thing between this port and a first inference.
+claimed.** The vendor chain is fully up (servicemanager, power, vendor,
+tachyon, app service, DBA, HAL) and the DBA sends the firmware's one-time
+setup; the firmware refuses it with **error 9**, so the HAL's init still fails
+and the NNAPI client waits for the HAL service. The NNAPI runtime itself loads
+and enumerates. The setup command's global scratch and the error 9 are the
+last firmware wall; G0a's offline gate code is the parallel.
 
 ## 0. The correction that matters (U440)
 
@@ -64,10 +62,12 @@ provided in setup command": a zeroed descriptor is an empty scratch list.
 U269's "KCI is not a route" was withdrawn by U272/U276; the handler exists,
 the payload schema is what is missing.
 
-## 2. Current state (verified 2026-11-14 ~20:30 MST)
+## 2. Current state (verified 2026-11-14 ~23:10 MST)
 
-- Phone on **slot B**, Arch Linux ARM, root over USB SSH. **Slot B is marked
-  successful (`01 06 00 00`, U416)**, so a reset or reboot returns to B.
+- Phone on **slot B**, Arch Linux ARM, root over USB SSH; the slot is marked
+  (`01 06 00 00`, U416), so a reset returns to B. The phone reset twice this
+  session: the held GXP map's SysMMU fault (U444) and the DBA setup error 9
+  run (U447).
 - Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`
   (`kernel-2026.11.13`, `36d61a337`, + the TPU series at `7e980b090` + a
   read-only `viiq` debugfs), built in `wt-tpu-stable`, output
@@ -80,34 +80,30 @@ the payload schema is what is missing.
   `libdarwinn_hal.so` 33,448,672 B, `libedgetpu_util.so` 3,587,336 B,
   `libtachyon_core.so` 1,015,720 B, `libdarwinn_dba_hal_runtime.so`
   3,785,000 B, `libgxp.so` 2,012,912 B. The CP2A originals are `*.cp2a`.
-- **The current boot is held** by `tpu-hold`: the TPU is powered, `fw_info`
-  is `b7dc1f6a…`, `spent:false`, and the gate is `ok`; U441/U442 and U443 ran
-  on it. The stock chain, `/dev/gxp` and the `gxp-tpu-connect` map are up on
-  this boot; the next G0e run can reuse it while the TPU stays up, but a
-  reboot is needed before a second power-up.
-- Battery at the owner's **50 % charge limit**, on the charger. Keep it.
-- One TPU power-up per boot: **reboot before any second `/dev/edgetpu`
-  client.** `omamobile-tpu --gate/--json` uses the KCI 11 door and is safe.
-- The vendor chain is up (`servicemanager` 16962, vendor 17017, tachyon
-  17045); `gxp-stable.ko` is loaded, `gxp-tpu-connect 1 1200` holds the map,
-  and `tpu-hold` holds the TPU. The app service still fails on `libandroid`
-  and the DBA service on a zeroed `libdbaserve.so`; neither is on the G0e
-  path.
+- **The chain is fully up on the current boot**: servicemanager, power HAL,
+  vendor, tachyon, app service, DBA, HAL. The DBA connects to the power HAL
+  and sends the firmware setup; the firmware answers `error_code=9`
+  (`Firmware setup failed for commands[0]`); the HAL's init aborts
+  (`Non-ok status from HAL: 2`) and no `IDevice/default` is registered.
+- **The NNAPI client loads** with the stub `libstatssocket.so` and reaches
+  `DeviceManager::findAvailableDevices`; it waits for the missing HAL service.
+  The runtime is not the blocker; the setup is.
+- Battery at the owner's **50 % charge limit**, on the charger. One TPU
+  power-up per boot: **reboot before any second `/dev/edgetpu` client.**
+  `omamobile-tpu --gate/--json` uses the KCI 11 door and is safe.
 
-## 3. G0b and G0c are closed; next is G0a/G0e
+## 3. G0b and G0c are closed; G0e's chain is up, and the setup answers error 9
 
-**Result (U441, 2026-11-14): negative.** KCI 6 answers `14`
-(`KCI_ERROR_UNAVAILABLE`) for every payload shape and logs no setup or scratch
-line. U442 also closed the payload field route: all 80 bytes of the runtime
-payload set to `5`, one at a time, still log `type 0`.
+**Result (U441/U442): negative** for KCI 6 and the payload sweep.
 
-**Result (U443, 2026-11-14): G0c is negative.** With the shims restored and
-`libc_malloc_hooks.so` preloaded, the chain is fully up and the GXP map is
-held, but `createSession` answers `Non-ok status from HAL` at
-`TachyonCore_CreateClientSession`: the cheetah A17 core is the stub whose
-internal create is unimplemented (U162). The A17 NN HAL through the NNAPI
-runtime (G0e) is the next device work; G0a (the gate code) remains offline.
-The KCI-6 runbook below is kept as history.
+**Result (U443): G0c is negative**; the A17 Tachyon core is a stub.
+
+**Result (U444-U450): G0e's chain is fully up.** The app service, power HAL,
+DBA and HAL start; the DBA sends the firmware setup and the firmware answers
+`error_code=9` (`Firmware setup failed for commands[0]`). The HAL's init
+aborts (`Non-ok status from HAL: 2`); the NNAPI client loads and waits for the
+missing service. The next step is the DBA's setup payload and the error 9
+(global scratch), with G0a's offline handler.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -222,6 +218,15 @@ R=/var/lib/omamobile-tpu/chroot
 mountpoint -q "$R/dev" || mount --bind /dev "$R/dev"
 ln -sfn janeiro /dev/edgetpu; ln -sfn janeiro /dev/edgetpu-soc
 
+# G0e chain, DBA and NNAPI client (one boot)
+R=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh 'TPU_ROOT='"$R"' NO_DELEGATE=0 NO_HAL=0 HAL_ONLY=1 DBA=1 \
+  RUN_UID=0 HAL_PRELOAD=/system/lib64/libpropsshim-gs201.so bash -s' \
+  < tools/tpu-tachyon-run
+tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 \
+  PRELOAD='/system/lib64/liblogstderr.so /vendor/lib64/libnometrics.so' \
+  /root/tpu-exec.py run /root/tpu-nnapi"
+
 # harness rebuild (laptop, pinned clang)
 CL=$HOME/.cache/omamobile/toolchain/clang-r596125/bin/clang
 "$CL" --target=aarch64-linux-android30 -DPROBE_AS_SO -shared -fPIC \
@@ -250,6 +255,18 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 
+- **Do not hold the GXP map across a chain restart.** The held map's SysMMU
+  read page fault reset the phone (U444).
+- **Do not run the DBA without `libdbaserve.so`.** A zero-length file killed
+  it; the repo's build is `out/tpu-client/libdbaserve.so` and the chain copies
+  it (U447).
+- **Do not read the DBA's error 9 as a transport failure.** The setup is sent;
+  the firmware refuses it (U447); the HAL's status 2 follows.
+- **Do not blame the NNAPI runtime for the HAL service wait.** The client
+  loads and enumerates; the wait is the HAL's failed init (U449).
+- **The app service needs the system libraries first and the real
+  `libselinux`** (`TPU_LP`/`APP_PRELOAD` in the chain, U445).
+
 ## 7. Safety and privacy
 
 - Only `boot_b`, `init_boot_b`, `vendor_boot_b`, `vendor_kernel_boot_b`,
@@ -268,9 +285,12 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 
 ## 8. Files
 
-- `device/cheetah/TPU-PLAN.md`: rev 69, the plan of record (G0a-G3).
-- `device/cheetah/TPU-STATUS.md`: U440 at the top, the live status.
-- `device/cheetah/TPU-HISTORY.md`: the full log; U440 at the top.
+- `device/cheetah/TPU-PLAN.md`: rev 72, the plan of record (G0a-G3).
+- `device/cheetah/TPU-STATUS.md`: U444-U450 at the top, the live status.
+- `device/cheetah/TPU-HISTORY.md`: the full log; U450 at the top.
+- `tools/tpu-nnapi.c`: the bionic NNAPI client.
+- `out/tpu-client/libdbaserve.so`, `out/neuralnetworks/libneuralnetworks.so`:
+  the DBA serving shim and the NNAPI runtime (private).
 - `device/cheetah/TPU-STOCK-ORACLE.md`: the owner-gated capture.
 - `tools/tpu-hal-harness.c`: the in-process DBA harness (`cthread`, `dev`,
   `create`, `census`, `entry`).
