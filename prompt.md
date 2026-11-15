@@ -1,17 +1,20 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-14, rev 70.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 70) and
-`device/cheetah/TPU-STATUS.md` (U441/U442 at the top). The full log is
+**2026-11-14, rev 71.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 71) and
+`device/cheetah/TPU-STATUS.md` (U443 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
 claimed.** The transport is alive, the DBA runtime opens the device and maps
 its own mailbox, and its command sync reaches the firmware. The firmware still
-refuses it because its **one-time setup command has not run**. That setup
-command is not in the runtime, the big HAL or the kernel driver. It is the only
-thing between this port and a first inference.
+refuses it because its **one-time setup command has not run**. U443 also ran
+the stock Tachyon chain end to end: the servicemanager, vendor and tachyon
+services are up and the AIDL reaches the service, but `createSession` fails at
+the A17 stub core, so the Tachyon core is not the producer. The A17 NN HAL
+(`libdarwinn_hal.so`) through the NNAPI runtime is the next route (G0e). That
+setup command is the only thing between this port and a first inference.
 
 ## 0. The correction that matters (U440)
 
@@ -78,22 +81,33 @@ the payload schema is what is missing.
   `libtachyon_core.so` 1,015,720 B, `libdarwinn_dba_hal_runtime.so`
   3,785,000 B, `libgxp.so` 2,012,912 B. The CP2A originals are `*.cp2a`.
 - **The current boot is held** by `tpu-hold`: the TPU is powered, `fw_info`
-  is `b7dc1f6a…`, `spent:false`, and the gate is `ok`, but U441/U442 ran on
-  it. The next device experiment needs a clean boot.
+  is `b7dc1f6a…`, `spent:false`, and the gate is `ok`; U441/U442 and U443 ran
+  on it. The stock chain, `/dev/gxp` and the `gxp-tpu-connect` map are up on
+  this boot; the next G0e run can reuse it while the TPU stays up, but a
+  reboot is needed before a second power-up.
 - Battery at the owner's **50 % charge limit**, on the charger. Keep it.
 - One TPU power-up per boot: **reboot before any second `/dev/edgetpu`
   client.** `omamobile-tpu --gate/--json` uses the KCI 11 door and is safe.
-- The DBA harness, the GXP module and the vendor chain are all stopped; no
-  stray `edgetpu-run-new`, `tpu-hold` or `servicemanager` is running.
+- The vendor chain is up (`servicemanager` 16962, vendor 17017, tachyon
+  17045); `gxp-stable.ko` is loaded, `gxp-tpu-connect 1 1200` holds the map,
+  and `tpu-hold` holds the TPU. The app service still fails on `libandroid`
+  and the DBA service on a zeroed `libdbaserve.so`; neither is on the G0e
+  path.
 
-## 3. G0b is closed; next is G0a/G0c
+## 3. G0b and G0c are closed; next is G0a/G0e
 
 **Result (U441, 2026-11-14): negative.** KCI 6 answers `14`
 (`KCI_ERROR_UNAVAILABLE`) for every payload shape and logs no setup or scratch
 line. U442 also closed the payload field route: all 80 bytes of the runtime
-payload set to `5`, one at a time, still log `type 0`. The next device work is
-G0c (the real stock Tachyon session), attended; the offline work is G0a (the
-gate code). The KCI-6 runbook below is kept as history.
+payload set to `5`, one at a time, still log `type 0`.
+
+**Result (U443, 2026-11-14): G0c is negative.** With the shims restored and
+`libc_malloc_hooks.so` preloaded, the chain is fully up and the GXP map is
+held, but `createSession` answers `Non-ok status from HAL` at
+`TachyonCore_CreateClientSession`: the cheetah A17 core is the stub whose
+internal create is unimplemented (U162). The A17 NN HAL through the NNAPI
+runtime (G0e) is the next device work; G0a (the gate code) remains offline.
+The KCI-6 runbook below is kept as history.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 

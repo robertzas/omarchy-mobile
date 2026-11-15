@@ -190,6 +190,7 @@ mkdir -p "$R/data/vendor/hal_neuralnetworks_darwinn" "$R/data/vendor/edgetpu/cac
 chmod 777 "$R/data/vendor/hal_neuralnetworks_darwinn" "$R/data/vendor/edgetpu" "$R/data/vendor/edgetpu/cache" "$R/data/edgetpu"
 cp /root/model.tflite "$R/vendor/etc/model.tflite" 2>/dev/null
 cp /root/liblogstderr.so "$R/system/lib64/liblogstderr.so" 2>/dev/null
+cp /root/libc_malloc_hooks.so "$R/system/lib64/libc_malloc_hooks.so" 2>/dev/null
 cp /root/libselinux-shim.so "$R/system/lib64/libselinuxshim.so" 2>/dev/null
 cp /root/libpropsshim.so "$R/system/lib64/libpropsshim.so" 2>/dev/null
 cp /root/libstackchkshim.so "$R/system/lib64/libstackchkshim.so" 2>/dev/null
@@ -248,7 +249,7 @@ DUID=${DELEGATE_UID:-10000}
 # chroot, tail - and each one segfaults on the first bionic symbol, so the
 # whole chain silently fails to start. Each chroot invocation below passes
 # the shims itself, which is where they belong.
-SM_PRELOAD="/system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
+SM_PRELOAD="/system/lib64/libc_malloc_hooks.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
 
 log "servicemanager (vendor binder domain)"
 pkill -x servicemanager 2>/dev/null

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 33), kernel
+As of 2026-11-14 (rev 34), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
 on the TPU and no inference is claimed.** `omamobile-tpu --json` reports
@@ -35,8 +35,25 @@ firmware's one-time setup command (with global scratch buffers) is still
 missing. U441 closes KCI code 6 (every payload answers `14`,
 `KCI_ERROR_UNAVAILABLE`, with no setup line), and U442 closes the payload
 field route (all 80 bytes of the runtime payload set to `5`, one at a time,
-still log `type 0`). The next work is the firmware gate code (G0a) and the
-stock Tachyon session (G0c). No inference has run.
+still log `type 0`). U443 (below) then ran the stock Tachyon session with the
+chain fully up: the AIDL reaches the service, but `createSession` returns
+`Non-ok status from HAL` at the A17 stub core, so G0c is negative and the A17
+NN HAL through the NNAPI runtime (G0e) is next. The offline gate code (G0a)
+remains. No inference has run.
+
+## 2026-11-14 (U443: the stock chain is up; G0c is negative at the A17 Tachyon core)
+
+With the chain's shims restored (`libabortshim.so`, `libpermissionshim.so`,
+the full `libselinux.so` shim and `libc_malloc_hooks.so`), the servicemanager,
+vendor and tachyon services start (pids 16962/17017/17045); `gxp-stable.ko`
+creates `/dev/gxp`, `gxp-tpu-connect` completes the TPU-to-GXP map, and the
+GXP logs `Core 0 is alive!`. The AIDL client's `create` returns OK, but
+`createSession` answers `service 12 "Non-ok status from HAL."` at
+`TachyonCore_CreateClientSession`: the cheetah A17 core is the stub whose
+internal create is unimplemented (U162), and it returns before the client's
+type-1 setup. The service's own VII sync still logs the gate. So G0c is
+negative; the A17 NN HAL through the NNAPI runtime (G0e) is next. The gate
+prober still reads `0xf000009`; no inference has run.
 
 ## 2026-11-14 (U441/U442: KCI 6 and the payload field route are closed)
 

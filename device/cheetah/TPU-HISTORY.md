@@ -42,6 +42,57 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U443 (2026-11-14): the stock chain is up; the A17 Tachyon core has no createSession
+
+Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, same held boot as
+U441/U442, slot B; the modem was down and `tpu-hold` held the TPU. This is
+G0c, with the firmware log and the gate prober as the oracle.
+
+**The chain was down, and the shims were why.** The first runs in this boot
+linked nothing: `libabortshim.so`, `libselinuxshim.so` and
+`libc_malloc_hooks.so` were absent from `/root`, so the servicemanager,
+vendor, tachyon and app services all ended before `main`. Restoring
+`out/libabortshim.so`, `out/libpermissionshim.so`,
+`out/tpu-client/libselinux.so` (the full shim, not `libselinuxallow.so`) and
+`out/tpu-chain/shims/libc_malloc_hooks.so`, and preloading the last one in
+`tools/tpu-tachyon-run` (`hooks_initialize` is what the debug libc wants),
+made the chain start: `servicemanager pid: 16962`, `vendor pid: 17017`,
+`tachyon pid: 17045`. The app service still fails on `libandroid.so`'s
+`CgroupGetAttributePathFileDescriptor` and the DBA service on a zeroed
+`libdbaserve.so`; neither is on the tachyon path.
+
+**The GXP side is real.** `insmod /root/gxp-stable.ko` (vermagic exactly this
+release) created `/dev/gxp`. `gxp-tpu-connect 1 1200` then completed every
+step: `tpu wakelock -> 0`, `create_group 24/12/48/24 -> 0`, `finalize -> 0`,
+`allocate_vd cores 1 -> 0 (ok) vdid 1`, `map_tpu_mbx_queue fd 4 -> 0 (ok)`,
+`acquire_wake -> 0`, and the kernel logged `Core 0 is alive!` and `TOP access
+from core 0 successful!`.
+
+**The AIDL reaches the service, and the core refuses.** `tpu-session`, built
+with NDK 28 for bionic, as uid 1000: `create: OK`, then
+`createSession: NOT-OK ... exception -8 service 12 "Non-ok status from HAL."`,
+`session=0x0`. The service log names the path:
+`[EdgetpuTachyonHalService] The client is not an app. UID: 1000` and
+`TachyonCore_CreateClientSession`. The cheetah A17 `libtachyon_core.so` is
+the 1,015,720-byte stub whose internal create is unimplemented (U162); the
+non-ok comes back before the client can send its type-1 setup. The dmesg at
+that second shows the service's own `OPEN_DEVICE ret 0`, `finalize`,
+`mailbox_attached 1`, a 48-byte element (`0x1 0x0 0x50000 ... 0x80`) and the
+gate line, `Setup is not done yet received a command of type 0`. The gate
+prober after it still reads `rsp 0x1 0x0 0xf000009`.
+
+**What this closes.** The stock Tachyon session is not cheetah's setup
+producer; the A17 Tachyon core is a stub, so G0c is negative. The A17 NN HAL
+(`libdarwinn_hal.so`), not the Tachyon core, is the producer, and its
+`prepareModel` is the next route (G0e), through the NNAPI runtime that is now
+extracted at `out/neuralnetworks/libneuralnetworks.so` and the NN HAL
+service. The GXP map, core 0 and the chain are all up; the remaining break is
+the HAL that sends the setup. The `The client is not an app. UID: 1000` line
+is a confound for a later uid-10000 retry, but U162's unimplemented
+`InternalCreateClientSession` is the stronger reason the session cannot work.
+
+No inference ran; the TPU stayed up and the phone did not reset.
+
 ## U442 (2026-11-14): no payload byte changes the gate's `type 0`
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, same held boot as

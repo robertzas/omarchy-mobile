@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-14, rev 69): **the DBA route opens the device and its own command
+Status (2026-11-14, rev 71): **the DBA route opens the device and its own command
 sync is now understood, but the firmware's one-time setup is still missing.**
 U435-U439 proved that the runtime's `VirtualDevice` can open `/dev/edgetpu`,
 finalize its group and map its mailbox, and that neither the GXP core start
@@ -20,9 +20,15 @@ closed the payload field route as well: each of the 80 runtime-payload bytes
 set to `5`, one at a time, still logs `type 0`, and none produces
 `Could not parse Command flatbuffer` - the same result as U18's all-`0xFF`
 control, so the gate runs before the payload parse and its `%d` is a constant
-or a per-context state. The next work is G0a's gate-code read (which state the
-gate checks and what sets it) and G0c's real stock Tachyon session. No model
-has run and no inference is claimed.
+or a per-context state. U443 (this revision) then closed **G0c**: with the
+chain's shims restored and `libc_malloc_hooks.so` preloaded, the stock chain is
+fully up (servicemanager, vendor, tachyon), the GXP core 0 is alive and the TPU
+map held, but the AIDL `createSession` returns `Non-ok status from HAL` at
+`TachyonCore_CreateClientSession` - the cheetah A17 core is the stub whose
+internal create is unimplemented (U162). The A17 NN HAL (`libdarwinn_hal.so`),
+not the Tachyon core, is the producer; G0e is next, through the NNAPI runtime
+now extracted at `out/neuralnetworks/libneuralnetworks.so`. G0a (the gate
+code) remains offline. No model has run and no inference is claimed.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -236,7 +242,8 @@ stop condition and a rollback.
 | --- | --- | --- |
 | G0a | Offline: locate the gate/setup handler in the A17 firmware | the state the gate checks and what sets it, or the setup command's fields |
 | G0b | One boot: KCI 6 with a probed payload, firmware log watched | **negative (U441: `14` = `UNAVAILABLE`, no setup line)** |
-| G0c | One boot: the real `libgxp`/stock Tachyon interop | a new setup line, or no gate line |
+| G0c | One boot: the real `libgxp`/stock Tachyon interop | **negative (U443: chain up; the A17 core's createSession is unimplemented)** |
+| G0e | One boot: the A17 NN HAL's `prepareModel` through the NNAPI runtime | a new setup line, or no gate line |
 | G0d | Owner-gated stock slot-A capture | the setup bytes stock sends |
 | G1 | After setup: sync/register a graph | no gate line; VII accepted |
 | G2 | First inference | model output matches the CPU reference |
@@ -305,6 +312,22 @@ over AIDL. Run the vendor chain with binderfs (U422/U230), then drive one
 client session through `libtachyon_core.so`/the AIDL interface and watch the
 firmware log. A new firmware line is the pass; a reset is the stop. Attended,
 on the charger, with the log streamed.
+
+**Result (U443): negative.** The chain is fully up and the AIDL reaches the
+tachyon service, but `createSession` returns `Non-ok status from HAL` at
+`TachyonCore_CreateClientSession`; the cheetah A17 core is the 1,015,720-byte
+stub whose internal create is unimplemented (U162), and the service's own VII
+sync still logs the gate. The A17 NN HAL, not the Tachyon core, is the
+producer; go to G0e.
+
+### G0e: the A17 NN HAL (next)
+
+The cheetah producer is the A17 NN HAL, `libdarwinn_hal.so`, reached through
+the NNAPI runtime. `out/neuralnetworks/libneuralnetworks.so` is the runtime;
+the chroot has the HAL and the NN service. Build a bionic NNAPI client with
+the NDK at `/opt/android-sdk/ndk/28.2.13676358`, push the runtime, start the
+NN HAL service, and drive one `prepareModel` with a model. Pass: a setup line
+or no gate line; stop: a reset. One change, one boot.
 
 ### G0d: stock oracle (owner-gated)
 
