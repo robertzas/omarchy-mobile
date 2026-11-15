@@ -1,27 +1,19 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-14, rev 72): **the vendor chain is fully up and the DBA sends
-the firmware's one-time setup; the firmware answers error 9, so the setup is
-still not accepted.** U444-U450, on a fresh boot after the GXP SysMMU fault:
-servicemanager, power HAL, vendor service, tachyon service, Edge TPU app
-service, DBA service and the Darwinn NNAPI HAL all start. The app service
-needed the CP3A `libprocessgroup`, the system `libbinder`
-(`IPermissionController`) and the real `libselinux` (`getfilecon`), and gets a
-system-first `LD_LIBRARY_PATH` (`TPU_LP`/`APP_PRELOAD` in the chain). The power
-HAL needed `powerhint.json` as `/vendor/etc/1` (U446). The DBA needed
-`libdbaserve.so`, which was zero-length; with the repo's build the DBA starts
-and sends the setup, and the firmware answers
-`Sync VII command failed: error_code=9; Firmware setup failed for commands[0]`
-(U447). The HAL's own init still aborts (`Non-ok status from HAL: 2`,
-`Check failed: hal_ != nullptr`), so no
-`android.hardware.neuralnetworks.IDevice/default` is registered. The NNAPI
-runtime is unblocked: with a stub `libstatssocket.so` for its ten versioned
-`AStatsEvent_*` symbols, the client loads and reaches
-`DeviceManager::findAvailableDevices`, where it waits for the missing service
-(U448/U449). The held GXP map reset the phone (U444), so none is held across a
-chain now. No model has run and no inference is claimed. Next: the error 9 and
-the setup's global scratch, with G0a's offline gate code.
+Status (2026-11-15, rev 73): **the chain is fully up; the HAL's own
+`VirtualDevice::Setup` sync is the `error_code=9`, not the DBA's, and the
+firmware's one-time setup still has no producer.** U451 corrects U447: the DBA
+service loads its HAL and waits, and KCI 9 is
+`KCI_ERROR_FAILED_PRECONDITION`. The GXP core 0 and map come up but are not
+the precondition: with the map held the HAL's create returns 2 (the GXP's VD 1
+conflict) before its sync, and releasing the map reset the phone. The app
+service's system libbinder stays on `/dev/binder` (its addService finds no
+servicemanager, so the HAL's app connector fails with status 2), and the
+NNAPI client still waits for `IDevice/default` (the HAL's instance is
+`google-edgetpu`). The NNAPI runtime itself loads and enumerates. No model has
+run and no inference is claimed. Next: G0a's offline type-1 handler and the
+A17 HAL's `CreateCommand` serializer payload.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416), CP3A firmware `b7dc1f6a…` (1,039,168 B) and CP3A HAL
@@ -146,6 +138,11 @@ Ghidra on `libdarwinn_dba_hal_runtime.so`, with the ELF image base fixed
 - Therefore the type-0 element observed in U435-U439 is the runtime's **sync**
   command. The firmware's setup must be done before any client; no AP HAL
   performs it on this path (also U274 for the big HAL).
+- **The DBA service does not send it either (U451).** It loads its
+  `libdarwinn_dba_hal_runtime` and waits for a client; its
+  `VirtualDevice::Setup` is the same sync. The `error_code=9` lines in the
+  chain log are the HAL's `file.cc:1506`/`VirtualDevice::Setup`, not the
+  DBA's; U447's "the DBA sends the setup" is withdrawn.
 
 ### 2.4 What is not the setup (refuted; do not repeat)
 
@@ -316,17 +313,18 @@ producer; go to G0e.
 ### G0e: the A17 NN HAL and the firmware setup (in progress)
 
 The cheetah producer is the A17 NN HAL, `libdarwinn_hal.so`, reached through
-the NNAPI runtime; the DBA service is the component that sends the firmware's
-one-time setup. `out/neuralnetworks/libneuralnetworks.so` is the runtime;
+the NNAPI runtime. The DBA service is **not** a producer: it loads its
+`libdarwinn_dba_hal_runtime` and waits for a client, and its
+`VirtualDevice::Setup` is the same per-cluster sync as the HAL's
+(U440/U451). `out/neuralnetworks/libneuralnetworks.so` is the runtime;
 `tools/tpu-nnapi.c` is the bionic NNAPI client.
 
-**Result (U444-U450):** the chain starts every service, including the app
-service (U445), the power HAL (U446) and the DBA (U447), and the DBA sends the
-setup; the firmware answers `error_code=9`
-(`Firmware setup failed for commands[0]`), so the HAL's init still aborts
-(`Non-ok status from HAL: 2`). The NNAPI client loads with a stub
-`libstatssocket` and reaches `findAvailableDevices`, where it waits for the
-missing HAL service (U448/U449).
+**Result (U444-U451):** the chain starts every service. The HAL's init sends
+its sync and the firmware answers `error_code=9`
+(`Firmware setup failed for commands[0]`); the DBA sends nothing (U451). The
+HAL's AIDL service starts (`IDevice/google-edgetpu`) but its internal `hal_`
+stays null. The GXP map conflicts with the HAL's VD and its release reset the
+phone (U451). The NNAPI client waits for `IDevice/default` and times out.
 
 **Runbook (one boot, attended):**
 
@@ -335,16 +333,15 @@ R=/var/lib/omamobile-tpu/chroot
 tools/phone-ssh 'TPU_ROOT='"$R"' NO_DELEGATE=0 NO_HAL=0 HAL_ONLY=1 DBA=1 \
   RUN_UID=0 HAL_PRELOAD=/system/lib64/libpropsshim-gs201.so bash -s' \
   < tools/tpu-tachyon-run
-# the DBA log: grep -a -E 'dba|setup|error' /tmp/tpu-tachyon.log
+# the HAL log: grep -a -E 'Sync VII|Firmware setup|hal_' /tmp/tpu-tachyon.log
 tools/phone-ssh "R=$R TPU_UID=0 TPU_GID=0 \
   PRELOAD='/system/lib64/liblogstderr.so /vendor/lib64/libnometrics.so' \
   /root/tpu-exec.py run /root/tpu-nnapi"
 ```
 
-**Next:** decode the DBA's setup payload and the firmware's error 9 (the
-global scratch; the `No global scratches were provided` path), or take G0a's
-offline handler. **Pass:** a setup line and the HAL's init 0; **stop:** a
-reset. One change, one boot.
+**Next:** G0a's offline type-1 handler; the A17 HAL's `CreateCommand`
+serializer payload; the stock slot-A oracle. **Pass:** a setup line and the
+HAL's init 0; **stop:** a reset. One change, one boot.
 
 ### G0d: stock oracle (owner-gated)
 
@@ -490,6 +487,19 @@ writes `/var/lib/omamobile/tpu-setup-proven`.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **Document every negative.** A refuted hypothesis is progress.
+- **U451: do not call the DBA the setup producer.** Its runtime's `Setup` is
+  the sync (U440); the `error_code=9` lines are the HAL's
+  `file.cc:1506`/`VirtualDevice::Setup`. Do not run the DBA expecting a setup.
+- **U451: do not hold the GXP map while a HAL creates its VD.** The GXP's
+  `allocate_vd` owns VD 1; with the map held the HAL's create returns 2 before
+  its sync, and its SIGTERM release reset the phone (U444 class).
+- **U451: the app service stays on `/dev/binder`.** The readable
+  `/vendor/bin/vndservicemanager` and a patched system libbinder's driver
+  literal did not move it; its addService finds no servicemanager and the
+  HAL's connector status 2 is expected. It is not the setup producer.
+- **U451: do not read the NNAPI wait as a HAL service failure.** The client
+  waits for `IDevice/default`; the HAL's instance is `google-edgetpu`, and the
+  chroot runs no system servicemanager.
 
 ## 6. References
 

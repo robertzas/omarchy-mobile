@@ -42,6 +42,52 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## U451 (2026-11-15): the DBA is not the setup producer; the HAL's sync is error 9; the GXP map conflicts and its release reset
+
+Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, on the boot
+after U450. The chain is fully up (servicemanager, power, vendor, tachyon, app
+service, DBA, HAL). The DBA service loads
+`libdarwinn_dba_hal_runtime`, logs `Loading Hal interface...`, raises its
+serving thread, connects to the power HAL, and **waits**; it sends no setup.
+The `Sync VII command failed: error_code=9` /
+`Firmware setup failed for commands[0]` lines in the chain log are the
+**HAL's** (`file.cc:1506`, `VirtualDevice::Setup`, pids 43237 and 45444), not
+the DBA's. KCI error 9 is `KCI_ERROR_FAILED_PRECONDITION`
+(`edgetpu-kci.h:156`), so the firmware refuses the HAL's per-cluster sync
+because its one-time setup has not run. U447's "the DBA sends the setup" is
+withdrawn; the DBA's `VirtualDevice::Setup` is the same sync (U440), and its
+`CreatePredictor` runs only for a client. No AP-side producer of the type-1
+setup remains.
+
+The GXP core 0 and the `gxp-tpu-connect 1 1200` map came up (`Core 0 is
+alive!`, `TOP access from core 0 successful!`; `create_group` 24/12/48/24,
+`finalize`, `allocate_vd cores 1` -> vdid 1, `map_tpu_mbx_queue`,
+`acquire_wake`, all 0, holding 1200 s). Restarting only the DBA with the map
+held left the phone up and produced no setup. Restarting the HAL with the map
+held removed the error 9 but kept `Non-ok status from HAL: 2` /
+`hal_ != nullptr`: the GXP's `allocate_vd` owns TPU VD 1, so the HAL's create
+returns 2 before its sync. The two are mutually exclusive, so the map is not
+the setup precondition. Releasing the map with SIGTERM dropped the USB/SSH at
+once (the U444 class reset); the phone came back on slot B.
+
+The app service's system libbinder opens `/dev/binder` (its NDK's compile-time
+default), not `/dev/vndbinder`; its addService finds no servicemanager
+(`Not able to get context object on /dev/binder`) and the HAL's app connector
+fails with status 2. Making `/vendor/bin/vndservicemanager` readable (the
+`ProcessState::isVndservicemanagerEnabled` check) did not change it, and a
+patched system libbinder's `/dev/binder` literal was the wrong reference (a
+negative; reverted). The app service is not the setup producer.
+
+The NNAPI client, with the HAL's AIDL service advertised as
+`IDevice/google-edgetpu`, still waits for
+`android.hardware.neuralnetworks.IDevice/default` on the system binder and
+times out after 60 s; the chroot runs no system servicemanager, and the HAL's
+instance is not `default`. The HAL's AIDL service does start (`DarwiNN AIDL
+HAL service started`) despite its null Darwinn HAL.
+
+Next: G0a's offline type-1 handler; the A17 HAL's `CreateCommand` serializer
+payload; the stock slot-A oracle. No model has run.
+
 ## U450 (2026-11-14): state and the next step
 
 The chain is fully up on the fresh boot (servicemanager, power, vendor,

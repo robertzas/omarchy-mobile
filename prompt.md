@@ -1,18 +1,20 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-14, rev 72.** Read this first in a new context, then `AGENTS.md`,
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 72) and
-`device/cheetah/TPU-STATUS.md` (U444-U450 at the top). The full log is
+**2026-11-15, rev 73.** Read this first in a new context, then `AGENTS.md`,
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 73) and
+`device/cheetah/TPU-STATUS.md` (U451 at the top). The full log is
 `device/cheetah/TPU-HISTORY.md`; the stock capture runbook is
 `device/cheetah/TPU-STOCK-ORACLE.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
-claimed.** The vendor chain is fully up (servicemanager, power, vendor,
-tachyon, app service, DBA, HAL) and the DBA sends the firmware's one-time
-setup; the firmware refuses it with **error 9**, so the HAL's init still fails
-and the NNAPI client waits for the HAL service. The NNAPI runtime itself loads
-and enumerates. The setup command's global scratch and the error 9 are the
-last firmware wall; G0a's offline gate code is the parallel.
+claimed.** The chain is fully up; the HAL's own `VirtualDevice::Setup` sync is
+the `error_code=9` (KCI 9 = `FAILED_PRECONDITION`), not the DBA's, and the
+firmware's one-time setup still has no producer. The GXP core and map are not
+the precondition (their VD conflicts with the HAL's and releasing the map
+reset the phone). The app service stays on `/dev/binder` and the HAL's app
+connector fails with status 2; the NNAPI client waits for `IDevice/default`
+(the HAL's instance is `google-edgetpu`). G0a's offline handler, the A17 HAL's
+serializer payload and the stock slot-A oracle are the next real routes.
 
 ## 0. The correction that matters (U440)
 
@@ -98,12 +100,16 @@ the payload schema is what is missing.
 
 **Result (U443): G0c is negative**; the A17 Tachyon core is a stub.
 
-**Result (U444-U450): G0e's chain is fully up.** The app service, power HAL,
-DBA and HAL start; the DBA sends the firmware setup and the firmware answers
-`error_code=9` (`Firmware setup failed for commands[0]`). The HAL's init
-aborts (`Non-ok status from HAL: 2`); the NNAPI client loads and waits for the
-missing service. The next step is the DBA's setup payload and the error 9
-(global scratch), with G0a's offline handler.
+**Result (U451): the DBA is not the producer; the HAL's sync is error 9.**
+Every service starts, but the DBA only loads its HAL and waits; the
+`Sync VII command failed: error_code=9` lines are the HAL's
+`VirtualDevice::Setup` (KCI 9 = `FAILED_PRECONDITION`). The GXP core 0 + map
+come up; with the map held the HAL's create returns 2 (the GXP's VD 1), and
+releasing the map reset the phone. The app service stays on `/dev/binder`
+(its addService finds no servicemanager; the HAL's connector status 2); the
+NNAPI client waits for `IDevice/default` (the HAL's instance is
+`google-edgetpu`). The next step is G0a's offline type-1 handler, the A17
+HAL's serializer payload and the stock slot-A oracle.
 
 ### 3.1 Clean boot (announce it; stop the modem first)
 
@@ -255,15 +261,21 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 
-- **Do not hold the GXP map across a chain restart.** The held map's SysMMU
-  read page fault reset the phone (U444).
+- **Do not call the DBA the setup producer.** Its `VirtualDevice::Setup` is
+  the sync; the `error_code=9` lines are the HAL's, not the DBA's (U451).
+- **Do not hold the GXP map while a HAL creates its VD.** The GXP's VD 1
+  conflicts; the HAL returns 2 before its sync, and releasing the map reset
+  the phone (U444/U451).
 - **Do not run the DBA without `libdbaserve.so`.** A zero-length file killed
   it; the repo's build is `out/tpu-client/libdbaserve.so` and the chain copies
   it (U447).
-- **Do not read the DBA's error 9 as a transport failure.** The setup is sent;
-  the firmware refuses it (U447); the HAL's status 2 follows.
+- **Do not read the HAL's error 9 as a transport failure.** The sync is sent;
+  the firmware refuses it because the one-time setup has not run (U451).
 - **Do not blame the NNAPI runtime for the HAL service wait.** The client
-  loads and enumerates; the wait is the HAL's failed init (U449).
+  waits for `IDevice/default`; the HAL's instance is `google-edgetpu` (U451).
+- **Do not expect a readable `/vendor/bin/vndservicemanager` or a libbinder
+  driver patch to move the app service off `/dev/binder`.** It stays there
+  (U451).
 - **The app service needs the system libraries first and the real
   `libselinux`** (`TPU_LP`/`APP_PRELOAD` in the chain, U445).
 
@@ -285,9 +297,9 @@ tools/phone-ssh "cat > $R/system/lib64/libhalharness.so" \
 
 ## 8. Files
 
-- `device/cheetah/TPU-PLAN.md`: rev 72, the plan of record (G0a-G3).
-- `device/cheetah/TPU-STATUS.md`: U444-U450 at the top, the live status.
-- `device/cheetah/TPU-HISTORY.md`: the full log; U450 at the top.
+- `device/cheetah/TPU-PLAN.md`: rev 73, the plan of record (G0a-G3).
+- `device/cheetah/TPU-STATUS.md`: U451 at the top, the live status.
+- `device/cheetah/TPU-HISTORY.md`: the full log; U451 at the top.
 - `tools/tpu-nnapi.c`: the bionic NNAPI client.
 - `out/tpu-client/libdbaserve.so`, `out/neuralnetworks/libneuralnetworks.so`:
   the DBA serving shim and the NNAPI runtime (private).

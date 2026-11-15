@@ -215,6 +215,13 @@ cp /root/libpermissionshim.so "$R/system/lib64/libpermissionshim.so" 2>/dev/null
 # libperfmgr and never sends the firmware's one-time setup command (U447).
 cp /root/libdbaserve.so "$R/system/lib64/libdbaserve.so" 2>/dev/null
 
+# U451: the app service's system libbinder opens /dev/binder (its NDK's
+# compile-time default); making /vendor/bin/vndservicemanager readable and
+# patching the driver string did not change it. Its addService therefore finds
+# no servicemanager, and the HAL's app connector fails with status 2. The app
+# service is not the firmware setup producer; the chain keeps the system
+# libraries for its libsensor imports (U445) and the failure stays documented.
+
 # The DBA service registers lazily, and Android 14's servicemanager refuses
 # registerLazyService for an instance the VINTF manifest does not declare
 # ("Could not find com.google.edgetpu.dba.IDevice/default in the VINTF

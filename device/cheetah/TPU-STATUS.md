@@ -1,25 +1,57 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
-As of 2026-11-14 (rev 35), kernel
+As of 2026-11-15 (rev 36), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** U444-U450: the vendor chain starts
-every service (servicemanager, power HAL, vendor, tachyon, app service, DBA,
-HAL); the DBA sends the firmware's one-time setup, and the firmware answers
-`error_code=9` (`Firmware setup failed for commands[0]`), so the HAL's init
-still aborts (`Non-ok status from HAL: 2`) and no
-`android.hardware.neuralnetworks.IDevice/default` is registered. The NNAPI
-runtime is unblocked: with a stub `libstatssocket.so` for its ten versioned
-`AStatsEvent_*` symbols, the client loads and reaches
-`DeviceManager::findAvailableDevices`, where it waits for the missing HAL
-service. The held GXP map's SysMMU read page fault reset the phone (U444), so
-no map is held across a chain restart. `omamobile-tpu --json`:
+on the TPU and no inference is claimed.** U451: the chain is fully up, but the
+DBA is not the setup producer: it loads its HAL and waits, and the
+`Sync VII command failed: error_code=9` lines are the HAL's
+`VirtualDevice::Setup` sync (KCI 9 = `FAILED_PRECONDITION`). The GXP core 0
+and map come up and are not the precondition: with the map held the HAL's
+create returns 2 (the GXP's VD 1 conflict) before its sync, and releasing the
+map reset the phone. The app service's system libbinder stays on `/dev/binder`,
+so its addService finds no servicemanager and the HAL's app connector fails
+with status 2; the NNAPI client still waits for
+`android.hardware.neuralnetworks.IDevice/default` (the HAL's instance is
+`google-edgetpu`). The firmware's one-time setup still has no producer;
+G0a's offline handler is the next route. `omamobile-tpu --json`:
 `transport: ok`, `fw_info=b7dc1f6a0000000003000000dd6f2d37`,
-`setup_proven:false`. The offline gate code (G0a) remains; the error 9 and the
-setup command's global scratch are the next wall.
+`setup_proven:false`.
 
-## 2026-11-14 (U444-U450: the chain is fully up; the DBA sends the setup; the firmware answers 9)
+## 2026-11-15 (U451: the DBA is not the setup producer; the HAL's sync is error 9; the GXP map conflicts and its release reset)
+
+On a clean boot after U450 the chain is fully up. The DBA service loads
+`libdarwinn_dba_hal_runtime` and waits for a client; it sends no setup. The
+`Sync VII command failed: error_code=9` lines in the chain log come from the
+**HAL** (`file.cc:1506`, `VirtualDevice::Setup`, pids 43237 and 45444), and
+KCI 9 is `KCI_ERROR_FAILED_PRECONDITION` (`edgetpu-kci.h:156`): the firmware
+refuses the HAL's per-cluster sync because its one-time setup has not run.
+U447's "the DBA sends the setup" is withdrawn; the DBA is not a producer.
+
+The GXP core 0 and the `gxp-tpu-connect 1 1200` map came up (`Core 0 is
+alive!`, `TOP access from core 0 successful!`; every step 0). Restarting only
+the DBA with the map held left the phone up and produced no setup. Restarting
+the HAL with the map held removed the error 9 but kept
+`Non-ok status from HAL: 2` / `hal_ != nullptr`: the GXP's `allocate_vd` owns
+TPU VD 1, so the HAL's create returns 2 before its sync. Releasing the map
+with SIGTERM dropped the USB/SSH at once (the U444 class reset); the phone
+returns on slot B.
+
+The app service's system libbinder opens `/dev/binder` (its NDK's compile-time
+default), not `/dev/vndbinder`; its addService finds no servicemanager
+(`Not able to get context object on /dev/binder`) and the HAL's app connector
+fails with status 2. Making `/vendor/bin/vndservicemanager` readable (the
+`ProcessState::isVndservicemanagerEnabled` check) did not change it, nor did a
+patched system libbinder's driver literal (a negative; reverted). The app
+service is not the setup producer. The NNAPI client (the HAL's AIDL service
+starts as `IDevice/google-edgetpu`) still waits for `IDevice/default` on the
+system binder and times out.
+
+No inference; the next route is G0a's offline type-1 handler and the A17 HAL's
+serializer payload.
+
+## 2026-11-14 (U444-U450: the chain is fully up; the HAL's sync answers 9)
 
 On a fresh boot after the GXP SysMMU fault (U444), the chain starts every
 service: servicemanager, power HAL, vendor service, tachyon service, the Edge
@@ -31,9 +63,10 @@ and the real `libselinux` (`getfilecon`), so the chain gives it a system-first
 `LD_LIBRARY_PATH` and skips the selinux shim (U445); the power HAL needs
 `powerhint.json` as the `/vendor/etc/1` file (U446); and the DBA needs
 `libdbaserve.so`, which was zero-length in the chroot and is now the repo's
-build (U447). The DBA then connects to the power HAL and sends the firmware
-setup; the firmware answers `Sync VII command failed: error_code=9; Firmware
-setup failed for commands[0]` (U447), and the HAL's init still aborts with
+build (U447).The DBA then connects to the power HAL; it loads its HAL and waits, and sends
+no setup (U451). The HAL's init sends its own sync and the firmware answers
+`Sync VII command failed: error_code=9; Firmware setup failed for
+commands[0]` (U447/U451), and the HAL's init still aborts with
 `Non-ok status from HAL: 2` / `Check failed: hal_ != nullptr`. The NNAPI
 runtime is unblocked separately: the client loads with a stub `libstatssocket`
 for the runtime's ten versioned `AStatsEvent_*` symbols and reaches
