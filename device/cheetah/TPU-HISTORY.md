@@ -17857,3 +17857,81 @@ blocks a run. The ladder is:
 
 The phone is on slot B, the p0a kernel, the CP3A firmware, with the 50% charge
 limit; no inference is claimed.
+
+## U462 (2026-11-15): the `+12` type is refuted, the HAL's command decodes, and the payload matches the firmware header
+
+**Why this entry exists.** Rev 83 closed with "the element's `+12` word is the
+command type; the setup handler is reached and rejects the payload with
+`0x14140000`". Both halves are wrong, and a new context must not spend a boot
+on them again.
+
+**The `+12` word.** U461's full log (`logs/tpu/U461-vec.log`) prints, in
+dmesg order: first element `vii-elem: 00000001 00000000 000b0001 00000001
+fffff000 …`, then `ERR vii_handler_layer.cc:247 - Setup is not done yet
+received a command of type 0.`, then the second element. The gate line is
+between the two elements, so it belongs to the `+12=1` command. The firmware
+refused it with the same gate as every other element. The `+12` word is
+reserved; U460's "1..200 give `0x14140000`" was the response changing, not
+the dispatch.
+
+**`0x14140000`.** `struct edgetpu_vii_response_element` is `{u64 seq; u16
+code; u8 reserved[6]; u64 retval}` (24 bytes). The tool prints six dwords:
+`rsp 0x1 0x0 0x9 0x14140000 0x0 0x0`. Dword 2 is `code` (9) plus the first
+two reserved bytes; dword 3 is reserved bytes 2-5, where `0x14140000` sits;
+dwords 4-5 are `retval` = 0. `0xf000009` in earlier runs was the same padding
+word. A VII status is `code` + `retval`, never the padding.
+
+**The payload is right.** `tools/tpu-setup-payload.py`'s three ranges are
+`0x10000000`+16 MB, `0x11000000`+64 KB and `0x11010000`+64 KB. The firmware's
+`ImageConfig` is at file `0x560` (`MOBILE_IMAGE_CONFIG_OFFSET` = 0x400 +
+0x160) and its three mappings are `{0x10000000, 0x9300000c}`,
+`{0x11000000, 0x18290004}` and `{0x11010000, 0x1cc00004}`. With
+`CONFIG_TO_SIZE(a) = (1 << (a & 0xFFF)) << 12`, the low 12 bits are a page
+order: 0xc → 16 MB, 4 → 64 KB, 4 → 64 KB. The host physical addresses are
+`0x93000000`, `0x18290000` and `0x1cc00000`. The payload names the same TPU
+addresses with the same sizes, so "the scratch table is wrong" is refuted as
+a class.
+
+**The HAL's real command.** The driver dumped the A17 HAL's 128-byte sync at
+`0xffeff000` (`logs/tpu/g0e-chain6.log`, `copied 0` is the dma-buf read's
+success return). It decodes as a valid FlatBuffer: root uoffset 20, vtable at
+10, vtable size 10, object size 18, field offsets `[8, 7, 12]`; field 0 at
+`+8` is an empty vector (uoffset 48 → 76), field 1 at `+7` is the u8 union
+type 5, field 2 at `+12` is the union table at 44, whose one vector is
+`{0xfff00000, 0x100000}`. The firmware printed type 0 for this genuine type-5
+command too, so `%d` is state. The layout is what
+`tools/tpu-setup-payload.py --hal-layout` now writes; the older builder put
+the type in a 4-byte slot at `+8`, where the firmware reads the vector.
+
+**The handler (offline).** The Thumb pointer table at `0xe5398`/`0xe54bc`
+contains `0x100c16f1`, not `0x100c16c1`: the setup handler's entry is
+`0x100c16f0`. `DumpSetupHandler.java` had marked and decompiled `0x100c16c0`,
+0x30 bytes early, which is why it failed and why no caller was found. The
+only literal-offset store to `+0x158` in the image is the constructor at
+`0x100ba2b8`: `strh.w r7, [r4, #0x158]` with `r7 = 0`, beside `str.w r7,
+[r4, #0x15c]`. It clears the word. A scan for `movw rX, #0x159/0x158` found
+none, so the setter is a computed-offset store or a struct copy.
+
+## U463 (2026-11-15): the boot unit owns the single power-up, and the module must be loaded by hand
+
+`omamobile-tpu.service` starts `/usr/bin/tpu-hold`, which opens
+`/dev/edgetpu`, and its `ExecStartPre` is the only `modprobe janeiro`
+(`vendor/modprobe.d/omamobile-tpu.conf` blacklists the module). The PSM allows
+one power-up per boot (U381), so with the unit active a manual client is the
+second opener and hangs: the first `seq` attempt reached `tpu-exec` and then
+printed binder retries until the 30 s timeout, with no `vii-elem` line.
+
+Masking the unit and rebooting removes `/dev/janeiro` as well, because nothing
+loaded the module. `mknod /dev/janeiro c 505 0` produced a node whose `open`
+returned fd 3, but `wakelock` returned -1 and `create_group` returned -1:
+a node without a driver is not a firmware failure. The correct experiment
+sequence is `systemctl stop` + `mask`, reboot, `modprobe janeiro`, wait for
+`/dev/janeiro`, then run the client as the first opener.
+
+Two tool traps from the same attempts: `tpu-exec.py` needs `R` exported, and
+it takes the mode word before the files (`edgetpu-run-seq seq FILE...`).
+Without `seq` the binary falls through to its HAL path and prints
+`create device status: 13`. `tpu-exec.py` also rebuilds the environment from
+its own knob list, so `SEQ_CODE`, `SEQ_T10`, `TYPE12` and `SEQ_HOLD` do not
+reach the target yet; the defaults (code 1, `+10` 0x0b, `+12` 0, hold 3 s) are
+what would run.

@@ -935,6 +935,7 @@ static void mapped_mode(unsigned code, unsigned p0, const char *file,
     *(unsigned long *)(e2 + 0) = 2;
     *(unsigned short *)(e2 + 8) = (unsigned short)code;
     e2[10] = (unsigned char)envu("T10", 0x0b);
+    *(unsigned *)(e2 + 12) = type12;
     *(unsigned long *)(e2 + 16) = map[2];
     *(unsigned long *)(e2 + 24) = plen;
     *(volatile unsigned *)(csr + 12) = 2;
@@ -963,6 +964,7 @@ static void mapped_mode(unsigned code, unsigned p0, const char *file,
       *(unsigned long *)(ex + 0) = rep + 1;
       *(unsigned short *)(ex + 8) = (unsigned short)code;
       ex[10] = (unsigned char)envu("T10", 0x0b);
+      *(unsigned *)(ex + 12) = type12;
       *(unsigned long *)(ex + 16) = map[2];
       *(unsigned long *)(ex + 24) = plen;
       *(volatile unsigned *)(csr + 12) = rep + 1;
@@ -978,6 +980,150 @@ static void mapped_mode(unsigned code, unsigned p0, const char *file,
       put("\n");
     }
   }
+}
+
+// "seq": submit one element per payload file, all in one group and one
+// power-up, and stay alive long enough for the driver's payload dump to read
+// them. The setup path's alternatives (the HAL's own command, the corrected
+// scratch vector, a type probe) then cost one boot, not one boot each.
+// Elements are numbered from 1 in command-queue order; SEQ_CODE is the u16 at
+// +8 (default 1), SEQ_T10 the u8 at +10 (default 0x0b), TYPE12 the u32 at +12
+// (default 0), SEQ_HOLD the seconds to stay alive afterwards (default 3).
+static void seq_mode(int argc, char **argv) {
+  unsigned attr[5] = {24, 12, 48, 24, 0x58};
+  unsigned code = envu("SEQ_CODE", 1);
+  unsigned t10 = envu("SEQ_T10", 0x0b);
+  unsigned type12 = envu("TYPE12", 0);
+  unsigned hold = envu("SEQ_HOLD", 3);
+  int ev[2] = {0, -1};
+  unsigned char *csr, *cq, *rq, *page, *e;
+  unsigned long devs[64];
+  unsigned lens[64];
+  int n = 0, fd, efd, i, k;
+  long r;
+
+  if (argc < 3) {
+    put("seq: no payload files\n");
+    return;
+  }
+  if (argc - 2 > 64) {
+    put("seq: at most 64 payloads\n");
+    return;
+  }
+  fd = open("/dev/edgetpu", 2);
+  put("seq: fd ");
+  putdec(fd);
+  put("\n");
+  if (fd < 0)
+    return;
+  r = syscall(29, fd, 0xed1a, 0);
+  put("seq: wakelock -> ");
+  putdec(r);
+  put("\n");
+  efd = (int)syscall(19, 0, 0);
+  ev[1] = efd;
+  ioctl(fd, 0x4008ed05, ev);
+  r = ioctl(fd, 0x4014ed06, attr);
+  put("seq: create_group -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  r = ioctl(fd, 0xed08, 0);
+  put("seq: finalize -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+
+  for (k = 0; k < argc - 2; k++) {
+    unsigned long map[4];
+    long fsz;
+    int ffd;
+
+    page = mmap(0, 0x1000, 3, 0x22, -1, 0);
+    if ((long)page < 0) {
+      put("seq: page mmap failed\n");
+      return;
+    }
+    for (i = 0; i < 0x1000; i++)
+      page[i] = 0;
+    ffd = (int)syscall(56, -100, argv[2 + k], 0, 0);
+    if (ffd < 0) {
+      put("seq: cannot open ");
+      put(argv[2 + k]);
+      put("\n");
+      return;
+    }
+    fsz = syscall(62, ffd, 0, 2);
+    syscall(62, ffd, 0, 0);
+    if (fsz <= 0 || fsz > 0x1000 || syscall(63, ffd, page, fsz) != fsz) {
+      put("seq: cannot read ");
+      put(argv[2 + k]);
+      put("\n");
+      return;
+    }
+    syscall(57, ffd);
+    map[0] = (unsigned long)page;
+    map[1] = 0x1000;
+    map[2] = 0;
+    map[3] = 0;
+    r = ioctl(fd, 0xc020ed00, map);
+    put("seq: ");
+    put(argv[2 + k]);
+    put(" ");
+    putdec(fsz);
+    put(" map_buffer -> ");
+    putdec(r);
+    put(" dev ");
+    puthex(map[2]);
+    put("\n");
+    if (r || !map[2])
+      return;
+    devs[n] = map[2];
+    lens[n] = (unsigned)fsz;
+    n++;
+  }
+
+  csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
+  cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
+  rq = mmap(0, 12 * 1024, 3, 1, fd, 0x1a00000);
+  if ((long)csr < 0 || (long)cq < 0 || (long)rq < 0) {
+    put("seq: queue mmap failed\n");
+    return;
+  }
+  for (k = 0; k < n; k++) {
+    e = cq + 48 * k;
+    for (i = 0; i < 48; i++)
+      e[i] = 0;
+    *(unsigned long *)(e + 0) = (unsigned long)(k + 1);
+    *(unsigned short *)(e + 8) = (unsigned short)code;
+    e[10] = (unsigned char)t10;
+    *(unsigned *)(e + 12) = type12;
+    *(unsigned long *)(e + 16) = devs[k];
+    *(unsigned long *)(e + 24) = lens[k];
+    put("seq: element");
+    for (i = 0; i < 48; i += 4) {
+      put(" ");
+      puthex(*(unsigned *)(e + i));
+    }
+    put("\n");
+    *(volatile unsigned *)(csr + 12) = k + 1;
+    *(volatile unsigned *)(csr + 0) = 1;
+    for (i = 0; i < 400000; i++)
+      __asm__ __volatile__("");
+    put("seq: rsp ");
+    putdec(k + 1);
+    for (i = 0; i < 24; i += 4) {
+      put(" ");
+      puthex(*(unsigned *)(rq + 24 * k + i));
+    }
+    put("\n");
+  }
+  /* Keep the group (and its host mappings) alive: the driver's payload dump
+     runs on a workqueue and cannot read the mappings after the close. */
+  if (hold)
+    usleep(hold * 1000000);
 }
 
 static void scratch_mode(unsigned code, unsigned flags) {
@@ -2678,6 +2824,10 @@ int main(int argc, char **argv) {
   }
   if (argc > 1 && streq(argv[1], "raw")) {
     raw_mode();
+    return 0;
+  }
+  if (argc > 1 && streq(argv[1], "seq")) {
+    seq_mode(argc, argv);
     return 0;
   }
   if (argc > 1 && streq(argv[1], "hold")) {

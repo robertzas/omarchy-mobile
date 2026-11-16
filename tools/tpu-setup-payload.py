@@ -56,6 +56,10 @@ def main():
                     help="root table slot holding the union value (uoffset)")
     ap.add_argument("--no-value", action="store_true",
                     help="write only the type slot, as a field-presence probe")
+    ap.add_argument("--hal-layout", action="store_true",
+                    help="the A17 sync command's exact root layout: field 0 a"
+                         " vector uoffset at +8, field 1 the type u8 at +7,"
+                         " field 2 the union uoffset at +12 (TPU-PLAN U462)")
     args = ap.parse_args()
 
     scr = ranges(args.scratch)
@@ -85,6 +89,20 @@ def main():
         b[48] = 1               # privileged
         b[49] = args.type & 0xFF    # union type
         u32(52, 96 - 52)        # union table at 96
+    elif args.hal_layout:
+        # The layout the firmware is known to parse (U462, decoded from the
+        # A17 HAL's own 128-byte type-5 sync): vtable 10 bytes, object 16,
+        # field 0 at +8 (vector), field 1 at +7 (u8 type), field 2 at +12
+        # (union uoffset).  The u8 sits in the padding the 4-byte slots leave.
+        u16(24, 10)
+        u16(26, 16)
+        u16(28, 8)              # field 0: vector uoffset at table+8
+        u16(30, 7)              # field 1: type u8 at table+7
+        u16(32, 12)             # field 2: union uoffset at table+12
+        u32(36, 36 - 24)        # soffset back to the vtable at 24
+        u32(44, 156 - 44)       # field 0 -> scratch vector at 156
+        b[43] = args.type & 0xFF
+        u32(48, 96 - 48)        # field 2 -> setup table at 96
     else:
         # The HAL's CreateCommand: field 0 vector<u64>, field 1 type u8,
         # field 2 union uoffset.  --type-field/--value-field move the two
@@ -111,23 +129,27 @@ def main():
     u16(64, 16)                 # field 2 offset
     u16(66, 20)                 # field 3 offset
     u32(96, 96 - 56)
-    u32(96 + 16, 160 - (96 + 16))
-    u32(96 + 20, 224 - (96 + 20))
+    u32(96 + 16, 156 - (96 + 16))
+    u32(96 + 20, 220 - (96 + 20))
     if args.cluster:
         # Field 0 is a 4-byte slot (TPU-PLAN U162: fields 0/1/10 are 4-byte).
         u16(62, 8)              # field 0 offset
         u32(96 + 8, args.cluster)
 
-    # Field 2: the 16-byte entries, count first, data 8-aligned.
-    u32(160, len(scr))
+    # Field 2: the vector's length at 156 (4 mod 8), data at 160 (8-aligned),
+    # so a FlatBuffer reader sees the entries at length+4 = 160. The old
+    # builder put the length at 160 and the entries at 168 while the uoffset
+    # still pointed at 160, so the firmware read the 4 padding bytes and every
+    # entry shifted; that is the first suspect for 9/0x14140000.
+    u32(156, len(scr))
     for i, (addr, size) in enumerate(scr):
-        u64(168 + 16 * i, addr)
-        u64(168 + 16 * i + 8, size)
+        u64(160 + 16 * i, addr)
+        u64(160 + 16 * i + 8, size)
 
     # Field 3: 64-byte entries (the HAL sends one per resource).
-    u32(224, len(res))
+    u32(220, len(res))
     for i, (addr, size) in enumerate(res):
-        base = 232 + 64 * i
+        base = 224 + 64 * i
         u64(base, addr)
         u64(base + 8, size)
 

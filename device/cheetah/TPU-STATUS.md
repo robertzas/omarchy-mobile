@@ -36,6 +36,33 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U462/U463: the gate is state, not the element type; the boot unit owns the power-up)
+
+U462 re-read U461's own log and corrected rev 83. The element with `+12=1`
+still produced the firmware's `Setup is not done yet ... type 0` line (it is
+the line at `164.049385`, between the two element dumps), so `+12` is not the
+setup type. `0x14140000` is bytes 12-15 of the VII response element, i.e. the
+six `reserved` bytes; `retval` was 0 and `0xf000009` was a stale padding word,
+not a status. The A17 HAL's real 128-byte type-5 command was decoded from the
+driver's dump: root 20, vtable 10, fields `[8, 7, 12]`, the union type as a
+u8 at table `+7`, an empty vector at `+8`, and a union table whose one
+vector is `{0xfff00000, 0x100000}`. The firmware printed type 0 for that real
+command too, so the gate's `%d` is firmware state. The setup payload itself
+is confirmed: its three ranges (`0x10000000`+16 MB, `0x11000000`+64 KB,
+`0x11010000`+64 KB) are exactly the firmware `ImageConfig`'s three IOMMU
+mappings from `mobile-firmware.h` (`CONFIG_TO_SIZE` page order 0xc/4/4).
+Offline, the real setup handler entry is `0x100c16f0`: its Thumb pointer
+`0x100c16f1` is in two vtables at `0xe5410`/`0xe54e4`. The old Ghidra work
+decompiled `0x100c16c0`, 0x30 bytes early, which is why no caller was found.
+The only literal-offset store to `+0x158` in the image is the constructor at
+`0x100ba2b8` (`strh.w r7, [r4, #0x158]`, `r7=0`), which clears it; no
+`movw #0x159/0x158` store exists, so the setter is a computed-offset store or
+a struct copy. U463: `omamobile-tpu.service` is both the only `janeiro`
+loader (the module is blacklisted) and the holder of the boot's single TPU
+power-up, so a manual client must mask the unit, reboot and `modprobe
+janeiro`. A hand `mknod` instead of the module gives an fd whose wakelock and
+create_group are -1. No setup, no model, no inference.
+
 ## 2026-11-15 (U459: the app service is the cross-domain wall)
 
 The vendor service was moved to `/dev/vndbinder` (pid 30684, registered
