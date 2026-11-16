@@ -40,6 +40,22 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U475: the element code is not the gate's type; the log's %d is a constant)
+
+One boot, masked unit, manual client. `codesweep` set the element's u16 code at
+`+8` to 0..24 in-process (no env knob) and sent the same payload 25 times. The
+driver's own `vii-elem` dump proves each code arrived (`000b0006` … `000b0018`:
+`+8` = code, `+10` = 11). Every submission answered `code 9`, and the firmware
+printed `Setup is not done yet received a command of type 0` for **all 25**.
+
+So the element's `+8` is not the gate's `type`, the `%d` is a constant
+placeholder, and no field can be identified by watching that line. U76's "the
+type is the element's code" is refuted. The log is demoted to one bit — gate or
+not — and every sweep built around it is void.
+
+The run itself was clean: boot to SSH 8.66 s, `power-up ok`, one group, no fault,
+and `omamobile-tpu` unmasked and restarted (`active`) afterwards.
+
 ## 2026-11-15 (U474: the handler entry is 0x100c16f0, and the message-pointer mechanism is unknown)
 
 Disassembling from the vtable's own target settles the entry: `0x100c16f0` opens

@@ -18062,6 +18062,44 @@ the worktree at `drivers/edgetpu/janeiro.ko`. The original module file was
 restored on disk after the read (the running kernel keeps the test module until
 the next boot).
 
+### U475: the element code is not the gate's type, and the log's %d is a constant
+
+One boot, `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B, modem stopped
+before the reboot, `omamobile-tpu` masked so the manual client took the boot's
+one power-up (`power-up ok`, PSM state 2). `codesweep` sent the same 128-byte
+payload 25 times with the element's u16 code at `+8` set **in-process** to
+0..24 — no env knob, so `tpu-exec.py`'s dropped variables cannot mask it.
+
+The driver's own dump proves every code arrived, and the element is exactly what
+`make_elem` built (`+8` = code, `+10` = 11 = priority):
+
+```
+vii-elem: 00000007 00000000 000b0006 ... fffff000 ... 00000080   seq 7, code 6
+vii-elem: 00000008 00000000 000b0007 ... fffff000 ... 00000080   seq 8, code 7
+...
+vii-elem: 00000019 00000000 000b0018 ... fffff000 ... 00000080   seq 25, code 24
+```
+
+Every submission answered `code 9` (`w2 = 0xf000009`), and the firmware's ring
+holds 25 identical lines:
+
+```
+ERR vii_handler_layer.cc:247 - Setup is not done yet received a command of type 0.
+```
+
+So the element's code is **not** the gate's `type`. U76's reading ("the log's
+`type 0` is the element's `code`") is refuted by a run that actually varied the
+code and could see it arrive. The `%d` is a constant placeholder — the same
+conclusion U458 reached from the other direction — and **the log can never
+identify a field**. Every sweep designed around "vary a field, watch the printed
+type" is void, including the ones that reported `type 0` as evidence.
+
+Operational notes: boot to SSH was 8.66 s; the unit was masked and the node came
+up on `modprobe janeiro` (major 502 this boot), the chroot view was bound, the
+sweep completed in one group without a fault, and `omamobile-tpu` was unmasked
+and restarted (`active`) afterwards. `dmesg` rate-limits the duplicate lines, so
+the firmware ring is the counts' source, not dmesg.
+
 ### U474: the handler entry is 0x100c16f0 (rev 85 was wrong), and its field map
 
 Offline. Disassembling from the vtable's own target settles the entry:

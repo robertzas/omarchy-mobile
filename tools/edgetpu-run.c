@@ -1910,6 +1910,112 @@ static void magic_mode(const char *file) {
   fwlog_scan_g(g_log);
 }
 
+// "codesweep FILE": the element's u16 code at +8 is the field the gate names as
+// "type %d" (the plan's U76 reading), but every earlier code sweep went through
+// env knobs that tpu-exec.py drops (SEQ_CODE/TYPE12) or through a u16 the tool
+// never changed. This one sets the field in-process, prints the code before
+// each submission and reads the response, so the run's own log lines say which
+// code the firmware saw. 0..24 is the runtime's whole command table. One group,
+// one power-up; a response whose low 16 bits are not 9 is a hit.
+static void codesweep_mode(const char *file) {
+  unsigned attr[5] = {24, 12, 48, 24, 0x58};
+  int ev[2] = {0, -1};
+  static unsigned char base[0x1000];
+  unsigned char elem[48];
+  unsigned char *page;
+  unsigned long map[4];
+  unsigned plen = 0;
+  int fd, efd, i, v, hits = 0;
+  long r;
+
+  fd = open("/dev/edgetpu", 2);
+  if (fd < 0)
+    return;
+  syscall(29, fd, 0xed1a, 0);
+  efd = (int)syscall(19, 0, 0);
+  ev[1] = efd;
+  ioctl(fd, 0x4008ed05, ev);
+  r = ioctl(fd, 0x4014ed06, attr);
+  put("codesweep: create_group -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  r = ioctl(fd, 0xed08, 0);
+  put("codesweep: finalize -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  page = mmap(0, 0x1000, 3, 0x22, -1, 0);
+  if ((long)page < 0)
+    return;
+  for (i = 0; i < 0x1000; i++)
+    page[i] = 0;
+  if (file) {
+    long fsz;
+    int ffd = (int)syscall(56, -100, file, 0, 0);
+
+    if (ffd >= 0) {
+      fsz = syscall(62, ffd, 0, 2);
+      syscall(62, ffd, 0, 0);
+      if (fsz > 0 && fsz <= 0x1000 && syscall(63, ffd, page, fsz) == fsz) {
+        plen = (unsigned)fsz;
+        for (i = 0; i < (int)plen; i++)
+          base[i] = page[i];
+      }
+      syscall(57, ffd);
+    }
+  }
+  if (!plen)
+    plen = 0x80;
+  map[0] = (unsigned long)page;
+  map[1] = 0x1000;
+  map[2] = 0;
+  map[3] = 0;
+  r = ioctl(fd, 0xc020ed00, map);
+  put("codesweep: map_buffer -> ");
+  putdec(r);
+  put(" dev ");
+  puthex(map[2]);
+  put("\n");
+  if (r || !map[2])
+    return;
+  g_csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
+  g_cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
+  g_rq = mmap(0, 12 * 1024, 3, 1, fd, 0x1a00000);
+  g_log = mmap(0, 0x10000, 3, 1, fd, 0x1B00000);
+  if ((long)g_csr < 0 || (long)g_cq < 0 || (long)g_rq < 0)
+    return;
+  for (i = 0; i < (int)plen; i++)
+    page[i] = base[i];
+  for (v = 0; v <= 24 && g_idx < 120; v++) {
+    unsigned *rp;
+
+    make_elem(elem, (unsigned)v, 11, map[2], plen);
+    put("codesweep: code ");
+    putdec(v);
+    put("\n");
+    submit_elem(elem);
+    rp = (unsigned *)(g_rq + ((g_idx - 1) % 512) * 24);
+    put("codesweep: code ");
+    putdec(v);
+    put(" rsp w2=");
+    puthex(rp[2]);
+    put(" w3=");
+    puthex(rp[3]);
+    put("\n");
+    if ((rp[2] & 0xffff) != 0x9)
+      hits++;
+  }
+  put("codesweep: done, submissions ");
+  putdec(g_idx);
+  put(", hits ");
+  putdec(hits);
+  put("\n");
+  fwlog_scan_g(g_log);
+}
+
 // "t10sweep FILE": sweep the element's u8 at +10 from 0 to 255 with one
 // payload, in one group and one power-up. The raw-mode capture found the stock
 // runtime leaves +8 zero and writes a per-command type at +10, so the code
@@ -3130,6 +3236,10 @@ int main(int argc, char **argv) {
   }
   if (argc > 2 && streq(argv[1], "e12sweep")) {
     e12sweep_mode(argv[2]);
+    return 0;
+  }
+  if (argc > 2 && streq(argv[1], "codesweep")) {
+    codesweep_mode(argv[2]);
     return 0;
   }
   if (argc > 2 && streq(argv[1], "t10sweep")) {

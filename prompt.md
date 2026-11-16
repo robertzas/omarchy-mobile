@@ -1,6 +1,6 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 90.** Read this first in a new context, then `AGENTS.md` and
+**2026-11-15, rev 91.** Read this first in a new context, then `AGENTS.md` and
 `device/cheetah/TPU-PLAN.md` (the plan of record, rev 88). The live status is
 `device/cheetah/TPU-STATUS.md` (newest first); the evidence is
 `device/cheetah/TPU-HISTORY.md`.
@@ -129,6 +129,22 @@ one fact that changes the next experiment.
    references them is unknown; never write "unreferenced".
 8. **Verified:** `tools/pr-check` all-ok; runner builds; no setup, no model, no
    inference.
+
+## 0e. What changed in rev 91
+
+1. **The log's `type %d` is a constant, now proved by experiment.** `codesweep`
+   sent element codes 0-24 in one group with the code set in-process; the
+   driver's `vii-elem` dump shows all 25 arrived (`+8` 0..24, `+10` 11), all
+   answered `code 9`, and the firmware printed `type 0` for every one (U475).
+2. **Therefore no field can be found by watching that line.** U76's "the type is
+   the element's code" is refuted; every "vary a field, read the printed type"
+   sweep is void. The log tells you only gate-or-not.
+3. **The element header is closed as a producer in every field** (code, `+9`,
+   `+10`, `+12`, `+32..+47`), and the producer's own element is byte-identical
+   to ours (U220). Stop looking there.
+4. **What remains is the Tachyon/GXP producer** (U79-U81) or the owner-gated
+   stock oracle (N5). Nothing AP-side and nothing in the firmware's static image
+   is left; see `TPU-PLAN.md` §3, §4b and §7 before proposing anything.
 
 ## 1. Current state (2026-11-15 ~19:30)
 

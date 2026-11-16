@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 90): **the transport, the firmware load and the whole
+Status (2026-11-15, rev 91): **the transport, the firmware load and the whole
 userspace chain work; the firmware's one-time setup gate is closed and no model
 has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. Rev 90 restores it: the handler starts at **`0x100c16f0`**, exactly where the
 vtable entry `0x100c16f1` points (`0x100c16f0 | 1`). `0x100c16f0` opens with
@@ -73,6 +73,16 @@ built by `movw`/`movt`. So the four strings are referenced by a mechanism this
 project has not found; they are **referenced, not unreferenced**, and the search
 is incomplete rather than negative. Everything the AP can send is measured; N6a
 is the only open offline lead.
+
+Rev 91 kills the log oracle with a controlled experiment. U475 sent element
+codes 0-24 (one group, one power-up) with the code set **in-process**, and the
+driver's own `vii-elem` dump proves each one reached the firmware (`+8` = 0..24,
+`+10` = 11). Every submission answered `code 9`, and the firmware logged
+`Setup is not done yet received a command of type 0` **for every code**. So the
+element's `+8` is not the gate's `type`, the `%d` is a constant placeholder, and
+no field can ever be identified by watching that line. U76's reading ("the type
+is the element's code") is refuted; the log is demoted to what it always
+delivered — one bit, gate or not.
 
 **Rev 86 adds three measured negatives and one measured fact.** The flatbuffer
 union type does not select the command: types 1-48 all answer `code 9` (U466).
@@ -170,7 +180,10 @@ Janeiro TPU (gs201), one power-up per boot
   power-up — `hal-sync.bin` (the HAL's genuine type-5 command) and our scratch
   payload in types 0, 1, 3 and 5 in the HAL's layout, plus the rev-83 control —
   and the firmware logged `type 0` for all six, each answering `code 9`,
-  `retval 0`. The element's `+12` word does not change it either (U460/U461).
+  `retval 0`. The element's `+12` word does not change it either (U460/U461),
+  and neither does the element's **code**: U475 sent 0-24 in one group with the
+  driver's `vii-elem` dump proving all 25 arrived, and every one logged
+  `type 0`. The `%d` is a constant, not a field.
 - The response's `retval` is 0 for the gate. `0x14140000` is bytes 12-15 of
   `struct edgetpu_vii_response_element`, i.e. the six `reserved` bytes;
   `0xf000009` was a stale padding word. Never read padding as a status.
@@ -284,7 +297,10 @@ mapping. `tools/tpu-setup-payload.py` must grow a mode that names
 - **The app-service permission blocks the delegate.** Patched; the delegate
   reaches the firmware and gates (U453).
 - **The element `+10` byte, the element code, or the flatbuffer shape selects
-  setup.** All swept; U464 closes the payload-type class of hypotheses.
+  setup.** All swept; U464 closes the payload-type class of hypotheses. U475
+  closes the code with a positive control the earlier sweeps lacked: 25
+distinct
+  codes arrived (proved by the driver's dump) and the log never changed.
 - **`adopt_running_fw` keeps a pre-Linux setup.** GSA reports state 0 at probe
   (U236/U237).
 - **The setter does not exist.** Wrong (rev 84): it is `0x100c1d12`.
@@ -610,6 +626,9 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
   No word, `movw`/`movt` pair (any condition) or `adr`/`addw` builds their
   address, while the handler's own message is built by `movw`/`movt`, so the
   mechanism is unknown, not absent. The search is incomplete; say so.
+- **Do not use the gate's `type %d` as an oracle, and do not sweep the element
+  code again.** U475 sent codes 0-24 with the driver's own dump proving they
+  arrived; the firmware printed `type 0` for all 25. The `%d` is a constant.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **50 % charge limit stays; stop the modem before every reboot.**
