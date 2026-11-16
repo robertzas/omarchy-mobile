@@ -1,6 +1,32 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 100: the element address is a firmware VA; host pages cannot be it)
+
+Four more boots and one offline read after rev 99.
+
+- **`0x41a8` is the firmware's DMA-sync helper**, not the descriptor parser:
+  it bounds-checks the address, does `DCIMVAC` per cache line, and hands the
+  same address back; the parser (`0x10004360`) then reads the FlatBuffer at
+  that address. The element's buffer address is a **firmware virtual address**,
+  so the zeros are a translation question (U508).
+- **Device DRAM is not available here.** `EDGETPU_ALLOCATE_DEVICE_BUFFER`
+  returns ENOTTY: `CONFIG_EDGETPU_DEVICE_DRAM` is unset and the implementation
+  is missing from the tree. The stock HAL's "falling back to host DRAM" string
+  matches. The window's `0x11000000` is the HSI0 MMIO base, a coarse check
+  (U511).
+- **No host page can sit in the window.** `/proc/self/pagemap` shows every
+  anonymous page above 4 GB, so `[0x11000000, 0xFFFFFFFF]` cannot name one
+  (U510).
+- **The delegate element's `word9 = 2` is in the output half** and is not a
+  flag on the input; its command was refused as type 255, so it proves nothing
+  about the input path (U509, U507).
+
+What remains: find how the firmware's MMU maps `[0x11000000, 0xFFFFFFFF]`. If
+it mirrors the remapped-data pool, a buffer allocated there above
+`0x11000000` is readable and the gate can be fed; if it maps the TPU's
+on-device DRAM only, that path has to be built in the driver.
+
 ## 2026-11-16 (rev 99: the firmware validates the element address; the coherent flag is not it)
 
 Two more boots after rev 98, both decisive negatives.

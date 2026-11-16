@@ -1,9 +1,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 99): **the transport, the firmware load, the kernel
+Status (2026-11-16, rev 100): **the transport, the firmware load, the kernel
 driver and the userspace channel work; the firmware still refuses every
 in-range command with status 9 and no model has run. No inference is claimed.**
+
+Rev 100 answers the question rev 99 left: **the element's buffer address is a
+firmware virtual address** (`0x41a8` is its DMA-sync helper, not the parser),
+and **no host page can be named by it**: every anonymous page on the phone is
+above 4 GB, outside the firmware's 32-bit window, and the on-device DRAM path
+(`EDGETPU_ALLOCATE_DEVICE_BUFFER`) is not built in this kernel. The window's
+`0x11000000` lower bound is the HSI0 MMIO base, so the check is coarse. The
+open question is now the firmware's MMU map for `[0x11000000, 0xFFFFFFFF]`.
 
 Rev 99 adds two decisive negatives. The element's buffer address is **validated
 by the firmware** against `[0x11000000, 0xFFFFFFFF]`: an address below that

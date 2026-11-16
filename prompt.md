@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 99.** Read `AGENTS.md`, then
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 99). Live status:
+**2026-11-16, rev 100.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 100). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
 `device/cheetah/TPU-HISTORY.md` (U-log; U500-U504 are this session's).
 
@@ -166,3 +166,23 @@ vtable's constructor — plan R-c.
   The gate's own line is the pass signal: any type other than 0.
   Tested: `TSWEEP_W9=2` still gates, type 0 (U507). Next: the translation the
   firmware's read uses (PASID/VCID/domain), or `[this+0x214]` as the real input.
+
+## 9. Rev 100: the address is a firmware VA (U508-U511)
+
+- `0x41a8` is the firmware's DMA-sync helper: bounds check `>= 0x11000000`,
+  `size <= 0x8000`, `DCIMVAC` per line, returns the same address. The parser
+  `0x10004360` reads the FlatBuffer there. **The element address is a firmware
+  VA.**
+- `EDGETPU_ALLOCATE_DEVICE_BUFFER` (0x4008ed13) is ENOTTY: no
+  `CONFIG_EDGETPU_DEVICE_DRAM`, no implementation. `MAP_DMABUF` (0xc028ed11)
+  is wired in `tpu-typesweep.c` (`TSWEEP_DEV=1`) for when a device buffer
+  exists.
+- Every anonymous page is above 4 GB (`/proc/self/pagemap`), so the window
+  cannot name a host page; `TSWEEP_PADDR=1` reports and submits at a physical
+  address if one is ever in range.
+- The delegate's `word9 = 2` sits in the output half; its run is not evidence
+  about the input path.
+- **Next:** find the firmware's map for `[0x11000000, 0xFFFFFFFF]`. Candidate:
+  the remapped-data pool (TPU 0x10000000, physical `tpu-ctx@91e00000`) may
+  extend past `0x11000000`; if so, an allocation there is readable. Otherwise
+  the on-device DRAM path has to be implemented in the driver.

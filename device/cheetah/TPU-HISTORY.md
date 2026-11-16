@@ -42,6 +42,52 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U511: the device-DRAM ioctl is not built, and the lower bound is the HSI0 MMIO base)
+
+`EDGETPU_ALLOCATE_DEVICE_BUFFER` (`_IOW(0xED, 19, u64)`) returns -1 (ENOTTY):
+`CONFIG_EDGETPU_DEVICE_DRAM` is not set in either kernel config, and the
+implementation (`edgetpu-dram.c`) is absent from both the kernel tree and the
+vendor source snapshot - only `edgetpu-dram.h` with stubs is present. The stock
+HAL carries the matching string "Failed to allocate device DRAM buffer ... 
+Falling back to host DRAM", so on this phone that path has never been usable.
+
+The window's lower bound, `0x11000000`, is the `cmu_hsi0` clock-controller
+register base in `gs201.dtsi` (`reg = <0x11000000 0x10000>`), not a DRAM
+boundary: the check is a coarse "must not be low MMIO" test, not a device-DRAM
+map.
+
+## 2026-11-16 (U510: every anonymous page on this phone is above 4 GB)
+
+The physical-address test (`TSWEEP_PADDR`) maps 256 KB, reads
+`/proc/self/pagemap` for each page and looks for a physical address in
+`[0x11000000, 0xFFFFFFFF]`. It found none: every page of the region is above
+4 GB (the phone has 12 GB and the low DMA32 zone is exhausted by boot), so an
+element address in the firmware's 32-bit window can never name a host page
+directly. The run also confirms the IOVA submission still gates (U510 log
+`paddr-20261116.log`).
+
+## 2026-11-16 (U509: the delegate element is not a template for the input)
+
+The delegate's element was
+`seq 0, code 0x000b0000, in.addr 0xffefc000, in.size 0x80, out.addr 0,
+word9 2, out.size 0`. Ours sets `out.addr = in.addr`, `out.size = 0x1000` and
+`word9 = 0`. Its `word9 = 2` is therefore in the *output* half of the element,
+not a flag on the input, and U507 already showed that setting it changes
+nothing. The delegate's own command was refused as type 255, so its 255 is the
+first byte of whatever it read, and no inference follows from it about the
+input path.
+
+## 2026-11-16 (U508: 0x41a8 is a DMA sync helper, not the parser)
+
+Disassembly of `0x100041a8` (Capstone, Thumb) shows: check
+`addr >= 0x11000000` and `size <= 0x8000`, then `DCIMVAC` per 0x40-byte line
+over `[addr, addr+size)`, then return the address in the out struct. It is the
+firmware's `dma_sync_sg` analogue, called from the parse entry `0x10004360`
+with the element's `in.addr`/`in.size`; the parser then reads the FlatBuffer
+directly from that address. So the element address is used as a **firmware
+virtual address**, and the firmware's MMU must map it. The zeros are therefore
+a translation/address-space question, not a format or descriptor question.
+
 ## 2026-11-16 (U507: word9 = 2 is not the gate either)
 
 One boot, `TSWEEP_W9=2` with `TSWEEP_FILL=255`. The driver's `vii-elem` shows
