@@ -38,7 +38,9 @@ def base_env():
                  "SETUP_ADDR", "STYPE", "CVER_MAJOR", "CVER_MINOR", "RUN_UID",
                  "TPU_VLOG", "DELEGATE_UID", "COMPILER", "H2", "FDH2", "IVH", "CH", "H3", "FDH3", "J2",
                  "E12", "E28", "E36", "E44", "T10", "G2B", "G2C",
-                 "G2D", "G2CODE", "G2E", "FWLOG", "WAIT"):
+                 "G2D", "G2CODE", "G2E", "FWLOG", "WAIT",
+                 "TSWEEP_CODE", "TSWEEP_PRIO", "TSWEEP_ELEM", "TSWEEP_CODES",
+                 "TSWEEP_TYPE", "TSWEEP_ADDR", "TSWEEP_SIZE"):
             env[k] = v
     return env
 

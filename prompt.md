@@ -1,233 +1,179 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 95.** Read this first, then `AGENTS.md` and
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 95). Live status:
+**2026-11-16, rev 97.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 97). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
-`device/cheetah/TPU-HISTORY.md` (U-log, newest entries U492-U494).
+`device/cheetah/TPU-HISTORY.md` (U-log; the newest five entries are this
+session's).
 
 **The goal is not met: no model has run on the TPU and no inference is
 claimed.** The transport, the firmware load, the kernel driver and the
-userspace chain are verified. The one-time firmware setup is still closed, but
-rev 95 removed the assumption that made it look *unreachable*: the gate's
-`type %d` is not a constant, and a real, well-formed stock HAL command parses
-into it as `255`. That makes the firmware's own log a usable read-back for
-payload-schema work — the first time since U175.
+userspace channel all work. The one-time firmware setup is refused with status
+9 for every command, and this session proved *why the obvious attacks cannot
+work*: the gate is not a schema problem and not a cache problem.
 
-## 0. Do this first: the phone is off the bus
+## 1. What rev 97 established (four boots, hard evidence)
 
-The 2026-11-16 06:31 UTC reboot (for the first `tpu-typesweep` run) answered
-SSH at uptime 31 s and then left USB: no `lsusb` gadget, no ping answer, SSH
-times out. **Do not send it commands.** Per `AGENTS.md`, ask the human to power
-cycle it:
+1. **The gate's `%d` is FlatBuffer field 1 of the object the firmware parses.**
+   The gate function is `0x10004360`; `r7` is the validator's result,
+   `r8 = r7 + *(u32*)r7` the table, `r3 = r8 - *(u32*)r8` the vtable, and the
+   printed value is `object[vtable[6]]`. `0x444c` accepts only **5**.
+2. **The wire is correct, proven by the driver's own dump:**
+   `vii-elem: seq | 0 | 0 | 0 | 0xffffe000 | 0 | 0x80 | 0` and
+   `vii-payload 16: … fc000000 …` where `0xfc` is the swept byte. A code sweep
+   0..20 carried code 0x12..0x25 in the dump.
+3. **Every submission returns `rsp <seq> 0x0 0xf000009 0x100165cd`** — status
+   9, the gate — for every code and every payload value.
+4. **Three controls were eliminated in this order:** payload byte 27 (0..255),
+   cache coherency (`EDGETPU_SYNC_BUFFER` now called, `sync -> 0`), the element
+   `code` (clean u32 at `+8`), and the address wrap (dummy mapping first, so
+   the payload sits at `0xffffe000`, not `0xfffff000`). None changed the
+   answer.
+5. **Conclusion: the setup is not driven by the VII queue.** The handler
+   (`0x100c16f0`, `LowLevelDriverImpl` vtable slot 2) parses an object no
+   userspace producer can fill. It must be called by the firmware's own
+   boot/init handoff.
+6. **Two tool bugs were silently wasting runs:** `tpu-exec.py` rebuilds the
+   child environment from a whitelist (`TSWEEP_*` now added), and the element
+   builder wrote "priority" at `+10`, corrupting the u32 `code` at `+8`.
+7. **The driver is not missing the image config:** `mobile-firmware.c` is the
+   vendor file plus the `adopt_running_fw` test hooks, and it maps the
+   firmware header's secure and non-secure IOMMU regions at probe.
 
-- Power held ~30 s, then Power; or
-- Volume Down + Power held ~20 s for fastboot, if it must be fastbooted.
+## 2. Next steps, in order
 
-When it answers:
+### P2': find the caller of the setup handler (offline, laptop)
 
-```sh
-tools/phone-ssh --fresh 'uname -r; cut -d" " -f1 /proc/uptime; systemctl is-active omamobile-tpu omamobile-modem'
-tools/phone-ssh 'systemctl unmask omamobile-tpu; systemctl start omamobile-tpu'
-tools/phone-ssh --fresh 'omamobile-tpu --json'
-```
+The handler entry is `0x100c16f0` (`0x100c16f1` with the Thumb bit). The
+`LowLevelDriverImpl` vtable has 26 entries; slot 2 points at it. Find the code
+that loads `[vtable + 8]` and calls it, and what builds the object it parses
+(`[r5+8]`, `[r5+0xc]`). Two outcomes:
 
-Then run the failed experiment from P2 below. The boot from 06:31 has the unit
-**masked** and the module not loaded, so if the phone is still on that boot
-(not power-cycled) the experiment state is already right — but a phone that
-left the bus needs a fresh boot anyway.
+- **init/boot handoff:** the setup can only arrive with the image (P3').
+- **a KCI event:** send that KCI code with a DMA descriptor to the payload
+  (P4').
 
-## 1. What rev 95 established (and what it overturned)
+Useful facts for the RE:
 
-1. **The gate's `%d` varies.** 1526 `type 0` and 80 `type 255` in `logs/`; the
-   255s are the stock CP3A HAL's and the delegate's commands. U475 said "the
-   `%d` is a constant" — **refuted**. The stale-ring trap is why it looked
-   constant: `ring_type` reads the whole boot's ring, so the chain's earlier
-   lines leak into a later process's reading. Read **new bytes only**.
-2. **A valid payload reaches the parser.** `/vendor/etc/hal-sync.bin` is a
-   clean FlatBuffer: root 20, vtable 10 (len 10, object 18), field 0 at
-   table+8 (empty vector), field 1 at table+7 = **union type 5**, field 2 at
-   table+12 → union table → one `{0xfff00000, 0x100000}` resource. The
-   firmware still answers 255, i.e. it parsed it and did not like the type.
-3. **The gate site is decoded**: file `0x457a` (`vii_handler_layer.cc:247`)
-   prints `*(u8 *)(r8 + *(u16 *)(obj + 6))`, index 0 short-circuited to 0. So
-   the printed type is a **table lookup of a 16-bit field**, not the
-   flatbuffer's union byte directly. That 16-bit field is the thing the next
-   sweeps have to find.
-4. **The consumer is decoded** (`FUN_100bd9b8`): `+0x159` clear → status 9
-   (the gate); set → clear it and publish the global scratches at
-   `[this+0x214]+0x148`, size class 14..16, when `+0x158` is set and
-   `+0xd0 != 3`. `+0x158` = "in setup"; `+0x159` = "scratch publish pending".
-   The handler `0x100c16f0` sets `+0x158 = 1` when `+0x159` is clear and sets
-   `+0x159` only at `0x100c1d12`.
-5. **No version mismatch, no KCI gap**: the CP3A HAL library carries the
-   firmware's build number `925724637`, and the A17 vendor `edgetpu-kci.h` is
-   the same enum as ours.
-6. **The xref method was wrong, not the firmware.** Every `.cc` file-name
-   string is pool-referenced (`vii_handler_layer.cc` at `0x100eedcc`, 18
-   uses), while the four setup messages are built by `movw/movt`. A linear
-   Capstone sweep desyncs in the data; a re-slice from an arbitrary offset
-   desyncs the window (U494 produced a memcpy window and a false negative
-   that way). Use Ghidra from a function entry, or verify the bytes first.
-7. **Address convention**: the plan's numbers are *file offset + 0x10000000*
-   (file `0xc16f0` = handler prologue `03 68 5b 69 98 47`). The true link
-   address is `0x1000` lower; the body starts after the 4 KiB header.
+- Address convention: plan address = file offset + `0x10000000` (file `0xc16f0`
+  is the handler prologue `03 68 5b 69 98 47`).
+- The gate function is `0x10004360`; its validator is `0x100041a8`. A naive
+  `ldr pc` switch table in that function points at `0x0ff02fxx` (invalid),
+  which makes Ghidra's decompiler fail — read the listing instead.
+- BL scan: decoding 4 bytes at every even offset for `bl #<target>` works;
+  a full-function sweep does not (data desyncs).
+- Scripts: `logs/tpu/ghidra/GateOffline.java`, `CreateFuncs.java`,
+  `Decomp2.java`; listings in `logs/tpu/parse_fn_asm.txt`.
 
-## 2. The next experiments, in order (each: one boot, one power-up)
+**Pass signal:** a call site in the firmware's init path (or a KCI handler)
+with the parsed object in hand. **Stop:** any conclusion that needs a firmware
+patch (GSA authentication blocks it).
 
-### P2: type-byte sweep on the one payload known to parse
+### P3': the bootloader handoff (`adopt_running_fw=1`)
+
+The module already has the parameter. If the bootloader/GSA starts the TPU
+image before Linux, that image may already be set up; the driver's normal path
+unloads it and starts its own.
 
 ```sh
-# 1. mask, reboot, hand-load the module (plan R1/R2), create the symlinks BEFORE
-#    the first opener
-tools/phone-ssh 'systemctl stop omamobile-modem'
 tools/phone-ssh 'systemctl stop omamobile-tpu; systemctl mask omamobile-tpu'
-tools/phone-ssh 'sync; systemctl reboot'
-# after it answers:
-tools/phone-ssh 'modprobe janeiro; i=0; while [ ! -e /dev/janeiro ] && [ $i -lt 40 ]; do sleep 0.5; i=$((i+1)); done; ls -l /dev/janeiro'
-R=/var/lib/omamobile-tpu/chroot
-tools/phone-ssh "for d in dev proc sys; do mountpoint -q $R/\$d || case \$d in dev) mount --bind /dev $R/dev;; proc) mount -t proc proc $R/proc;; sys) mount --bind /sys $R/sys;; esac; done; ln -sfn janeiro /dev/edgetpu; ln -sfn janeiro /dev/edgetpu-soc; ln -sfn janeiro $R/dev/edgetpu; ln -sfn janeiro $R/dev/edgetpu-soc"
-
-# 2. the tool (already built and staged; rebuild only if the source changes)
-#    plan R3 has the exact clang line.
-# 3. run it
-tools/phone-ssh "R=$R; export R; TPU_TIMEOUT=400 PRELOAD=\"/system/lib64/libnosid.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so\" TPU_UID=0 TPU_GID=0 timeout 300 /root/tpu-exec.py run /vendor/bin/tpu-typesweep /vendor/etc/hal-sync.bin 27 0 255" | tee logs/tpu/typesweep-$(date +%Y%m%d).log
+tools/phone-ssh 'systemctl stop omamobile-modem; sync; systemctl reboot'
+# after it returns:
+tools/phone-ssh 'modprobe janeiro adopt_running_fw=1; dmesg | grep -iE "adopt|GSA state|Powering"'
+tools/phone-ssh 'omamobile-tpu --json'
 ```
 
-**Pass:** any firmware line other than the gate line, or a printed type outside
-`{0, 255}`. **Stop:** `TIMEOUT` on every submission (group dead) or a firmware
-reload.
+**Pass:** `omamobile-tpu --json` reports no `gate_line` bump and a client
+command returns status 0. **Stop:** `fw_info` reads zeros after a re-open (the
+island powers down on last close).
 
-### P3: element-field sweep
+Caveat: on the 7 Pro the GSA state after a normal boot has been
+`GSA_TPU_STATE_RUNNING` only when something loaded the image; check the log
+line "adopting the running TPU" from `mobile-pm.c` before concluding.
 
-The lookup index is a u16 at `obj+6`; it may be an element field rather than a
-payload byte. `edgetpu-run mapped CODE 0 FILE TYPE12 1` varies the element's
-`+8` (code) and `+12`. Sweep `TSWEEP_CODE`/`TSWEEP_PRIO` in
-`tools/tpu-typesweep.c` once those knobs are added (they are not yet), or use
-the existing `mapped` mode one value at a time (each run needs its own group,
-so a boot per value is too expensive: add the knobs first).
+### P4': the KCI route
 
-### P4: the scratch-naming payload
+Only if P2' names a KCI event. `EDGETPU_IOCTL_KCI_SEND_V` (`_IOW(0xED,34,…)`)
+already works for codes 9/11/21; the driver has a `kci_scratch` debugfs
+allocation that can serve as the command's DMA descriptor
+(`/sys/kernel/debug/…/kci_dma_scratch`, `kci_scratch`). The KCI enum has no
+setup code, so this only makes sense with a code found in P2'.
 
-Rebuild with `--scratch` naming all four regions, including the 18 MB
-non-secure one at TPU `0x12000000` (`ImageConfig ns[0]`, U468):
-
-```sh
-python3 tools/tpu-setup-payload.py --hal-layout --type N \
-  --scratch 0x10000000:0x1000000,0x11000000:0x10000,0x11010000:0x10000,0x12000000:0x1200000 \
-  --out out/tpu/setup-tN-ns.bin
-```
-
-where N is the type P2/P3 found. **Pass:** one of the handler's three lines
-(`Setup is already done…`, `No global scratches…`, `Global scratch is too
-small…`). **Stop:** a Data Abort/reload or a "config field we cannot supply"
-reply.
-
-### P5 and P6
+### P5/P6: after the gate opens
 
 `+0x159` set means the publish ran: an ordinary VII command should no longer
-gate. Then `edgetpu-run` register-graph + invoke and compare against the CPU
+gate. Then `edgetpu-run` register-graph + invoke, compared with the CPU
 reference (`tools/tpu-mini-model.py`, `omamobile-tpu --selftest`). Only then
 claim an inference.
 
-### P7 (only if P2-P4 stall): the stock oracle
+### P7 (owner-gated): the stock oracle
 
-`TPU-STOCK-ORACLE.md`, owner-gated: a debuggable stock/userdebug build (the
-factory image is `user`, no `adb root`), slot A the way back, a fresh NV backup
-afterwards because stock rewrites `efs`/`persist`/`modem_userdata`.
+`TPU-STOCK-ORACLE.md`: a debuggable stock/userdebug build (the factory image is
+`user`), slot A the way back, a fresh NV backup afterwards because stock
+rewrites `efs`/`persist`/`modem_userdata`.
 
-## 3. State you must not lose
+## 3. Hardware rules that still apply
 
-- Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B **marked**
-  successful. Keep resets few.
-- Firmware CP3A `edgetpu-janeiro.fw` (1,039,168 B, sha256
-  `7ea9100fc1bd0a6c42f6dd0a5593eeb017fd7b7d629795d9e84aac6c8984ec15`).
-- Vendor chroot `/var/lib/omamobile-tpu/chroot` (CP3A HAL 33,448,672 B;
-  payloads `hal-sync.bin`, `setup-hal-t*`, `setup-t1-vec.bin`, `sweep/`).
-- Private artifacts in `logs/tpu/`: `fw/edgetpu-janeiro.fw`, `fw/strings.txt`,
-  `handler_asm.txt`, `ghidra/` (scripts + `DumpViiHandler.java`,
-  `DumpGate2.java`), `ghidra95.log`, `disasm/`.
-- `out/tpu-live/hal-sync.bin` (the 128-byte HAL command, pulled this session).
-- `out/tpu-client/tpu-typesweep` (built), `out/vendor-chroot-edgetpu/root`
-  (the bionic sysroot the tool builds against).
-- The NV backup `~/omamobile-backups/nv/cheetah-20261115-postg0` is private
-  (IMEI): never commit, upload or paste it.
+- **One TPU power-up per boot.** The driver logs `Powering down` when the last
+  client closes; a second open in the same boot times out its KCI query
+  (`-110`). Every client experiment needs its own reboot.
+- **Reboot recipe (works, ~15 s to USB):** stop the modem, `sync;
+  systemctl reboot`, poll `tools/phone-ssh --fresh` every 5 s.
+- **After the reboot:** `modprobe janeiro`, wait for `/dev/janeiro`, create
+  `/dev/edgetpu` and `/dev/edgetpu-soc` symlinks (host and chroot) **before**
+  the first opener, then run the client.
+- **Battery:** the phone charged 11 → 36 % across this session; it is on USB.
+  Do not start a power-up below ~15 %.
+- **If the phone stops answering:** no more commands; ask for Power ~30 s then
+  Power (fastboot: Volume Down + Power ~20 s). This happened once this session
+  and the human's power cycle recovered it.
 
-## 4. Traps (each has cost a session)
+## 4. Tools
 
-- `ring_type` reads the whole boot's ring: **read new bytes only**. The 255s
-  in `gate2`/`e12sweep` are the chain's lines from earlier in that boot.
-- Never compare a whole VII response word against a code: use `word2 & 0xffff`.
-  `0x14140000` and `0xf000009` are padding/reserved, not statuses.
-- An unmapped payload iova is a firmware Data Abort and reload (U455).
-- The node's major is dynamic; `mknod` without `modprobe` gives a dead fd.
-- Create `/dev/edgetpu` symlinks **before** the first opener (U485).
-- Never run a client while `omamobile-tpu.service` is active (U463).
-- One power-up per boot; never `rmmod`/`insmod` `janeiro` (U381).
-- `pkill -f "[e]dgetpu-run"` needs the bracket; `tpu-exec.py` needs `R`
-  exported and takes the mode word before the files; `SEQ_*`/`TYPE12` do not
-  reach the target through `tpu-fwsetup.sh`.
-- A symlinked private binderfs answers `BINDER_VERSION` EINVAL; bind-mount the
-  host's `/dev/binderfs`.
-- `grep -q` under `pipefail` SIGPIPEs the writer.
-- Build the module natively (not in the arm64 container with the x86-64 cached
-  clang): `PATH=$CL/bin make ARCH=arm64 LLVM=1 O=$KOUT M=drivers/edgetpu modules`.
-- Ghidra: set `TMode` for the Thumb range and decompile from a **function
-  entry**; a linear sweep or an arbitrary re-slice desyncs and manufactures
-  false negatives (U472, U494).
+| Tool | State |
+| --- | --- |
+| `tools/tpu-typesweep.c` | payload-byte sweep, element-byte sweep (`TSWEEP_ELEM`), code sweep (`TSWEEP_CODES=1`, `TSWEEP_TYPE`), per-submission sync and response print (`rsp <seq> <w1> <w2> <w3>`). Builds with the R3 clang line; staged at `/var/lib/omamobile-tpu/chroot/vendor/bin/tpu-typesweep`. |
+| `tools/tpu-exec.py` | chroot runner; its env whitelist now carries `TSWEEP_*`. The phone copy is `/root/tpu-exec.py` — **re-push it after editing.** |
+| `tools/edgetpu-run.c` | `seq`, `codesweep`, `cmdsweep`, `bytesweep`, `mapped`, `payload`, `scratch` modes. |
+| `tools/tpu-setup-payload.py` | the A17 HAL's FlatBuffer layout; `--scratch` names the four ranges. |
+| `logs/tpu/` | private: firmware, strings, `parse_fn_asm.txt`, Ghidra scripts and logs, every sweep log. |
 
-## 5. The gate, in one paragraph
+## 5. Traps (each has cost a session)
 
-Every ordinary VII command is refused with `Setup is not done yet received a
-command of type %d` (KCI 9). The status comes from `FUN_100bd9b8`, which
-returns 9 while `+0x159` is clear. `+0x159` is set only at `0x100c1d12`, at the
-end of the setup handler's path (`0x100c16f0`, vtable slot 2 of the 26-entry
-`LowLevelDriverImpl` table), which first sets `+0x158` and runs a three-step
-batch (`+0xd0` index, `+0x3c` count, per-step objects at `+0x224`/`+0x228`).
-The printed `%d` is `*(u8 *)(r8 + *(u16 *)(obj + 6))`, so the thing to find is
-the 16-bit field whose value selects the setup entry — that is what P2/P3
-sweep. The handler's own lines are the only unambiguous pass signal:
-`Setup is already done, yet received another setup command.`,
-`No global scratches were provided in setup command.`, `Global scratch is too
-small to for fallback array allocator, %u bytes needed.`
+- **An env knob you cannot see on the wire is not set.** `tpu-exec.py` drops
+  unknown vars; confirm a sweep by reading the `vii-elem` dump in dmesg.
+- **The element is 48 bytes: `u64 seq; u32 code; u32 flags; Buffer in; Buffer
+  out`,** with `Buffer = {u64 address; u32 size; u32 flags}`. Writing a byte at
+  `+10` corrupts the code.
+- **The payload must be synced for the device** after any CPU write
+  (`EDGETPU_SYNC_BUFFER`, `_IOW(0xED,16,32)`, flags 1).
+- **`ring_type` reads the whole boot's ring**: read only the new bytes.
+- **Never compare a whole response word against a code**: use `word2 & 0xffff`.
+  The observed status word is `0xf000009`.
+- **Do not probe with an unmapped iova** (firmware Data Abort + reload).
+- **Ghidra:** set TMode, decompile from a function entry, and expect the
+  `0x0ff02fxx` switch-table artifact; a linear sweep desyncs.
+- **Do not `rmmod`/`insmod` janeiro, do not `mknod`, do not open while
+  `omamobile-tpu.service` is active.**
 
-## 6. Routes already closed (do not re-run)
+## 6. State files and ownership
 
-| Route | Closed by | Note |
-| --- | --- | --- |
-| Tachyon compute session | U486 | vendor core's `InternalCreateClientSession` is a stub returning 12 |
-| DBA compiler path | U491 | the runtime's own sync is refused at the same gate; the service wedges |
-| A17/A14 HAL, delegate, NN service | U453, U464, U491 | all send the obsolete 128-byte sync |
-| GXP map / DCI / KCI / `START_OFFLOAD` | U476, rev 95 #6 | no producer there; KCI enums identical |
-| Firmware patching | U472 | GSA authentication + `BodyHash` |
-| Element code / `+9` / `+10` / `+12` / union-type sweeps | U458-U475 | they varied fields the gate does not read before dispatch |
+- Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B marked.
+- Firmware `edgetpu-janeiro.fw`, 1,039,168 B, sha256 `7ea9100f…`.
+- Chroot `/var/lib/omamobile-tpu/chroot`: CP3A HAL and payloads.
+- `omamobile-tpu.service` is **masked**; the module is hand-loaded only for an
+  experiment.
+- Private and never commit: the NV backup, `logs/tpu/` firmware and vendor
+  blobs, MAC/serials/IMEIs.
 
-## 7. Working rules for the next session
+## 7. Working rules
 
-1. **Write the U-record before the next boot.** One experiment, one entry in
-   `TPU-HISTORY.md`, one paragraph at the top of `TPU-STATUS.md`, and a plan
-   revision only when a load-bearing conclusion changes.
-2. **Name the signal before running.** If the signal is not stated, the run is
-   a sweep and the plan forbids it.
-3. **Owner gates stay** (AGENTS.md §1): slot A, `--set-active`, flashes,
+1. One experiment, one boot, one U-record in `TPU-HISTORY.md` and one
+   paragraph in `TPU-STATUS.md`.
+2. Name the pass signal before running; a sweep without one is not allowed.
+3. Document every negative — this session's four boots each closed a hypothesis
+   and that is why the next route is now narrow.
+4. Owner gates (AGENTS.md §1) stay: slot A, `--set-active`, flashes,
    bootloader/radio/`devinfo`/`persist`/`efs*`/`modem*`/`vbmeta` writes.
-   Reboots, slot-B `push`, the firmware path and the private chroot are
-   covered by this session's authorization; **announce the screen** and stop
-   the modem before a reboot.
-4. **Privacy**: MACs, serials, IMEIs, SSIDs, `persist`/`efs` contents and
-   Google blobs never go into a commit, a log excerpt or a message.
-5. **A phone that stops answering gets no more commands.** Ask for the buttons
-   and say plainly what state the experiment was left in.
-
-## 8. Files
-
-- `device/cheetah/TPU-PLAN.md` (rev 95): facts, routes, program, runbooks.
-- `device/cheetah/TPU-STATUS.md`, `TPU-HISTORY.md`: status and the U-log.
-- `device/cheetah/TPU-STOCK-ORACLE.md`: the owner-gated capture.
-- `tools/tpu-typesweep.c` (new): byte sweep with a new-ring-bytes read-back.
-- `tools/edgetpu-run.c` (`seq`, `codesweep`, `cmdsweep`, `bytesweep`),
-  `tools/tpu-setup-payload.py`, `tools/tpu-exec.py`,
-  `tools/tpu-binder-client.c`, `tools/tpu-core-session.c`,
-  `tools/tpu-chain-exec.sh`.
-- `logs/tpu/ghidra/{DumpViiHandler,DumpGate2}.java` and `logs/tpu/ghidra95.log`.
-- `~/omamobile-kernel/wt-tpu-stable`, `out-tpu-stable`, `gxp-stock`,
-  `gxp-source-6.1`, `edgetpu-janeiro`.
+   Reboots, slot-B `push`, the firmware path and the chroot are covered.
+5. Stop the modem before a reboot; announce anything that changes the screen.

@@ -33,6 +33,7 @@ extern long syscall(long, ...);
 extern long write(int, const void *, size_t);
 extern long read(int, void *, size_t);
 extern void *mmap(void *, size_t, int, int, int, long);
+extern char *getenv(const char *);
 
 struct structors_array {
   void (**preinit_array)(void);
@@ -95,6 +96,29 @@ static unsigned getu(const char *s) {
   return v;
 }
 
+static unsigned envu(const char *name, unsigned dflt) {
+  const char *s = getenv(name);
+  return s && *s ? getu(s) : dflt;
+}
+
+/* The driver maps host pages with DMA_ATTR_SKIP_CPU_SYNC, so a payload the
+ * CPU wrote stays in its cache and the TPU reads whatever is in RAM (zeros for
+ * a fresh anon page). EDGETPU_SYNC_BUFFER is the only call that does
+ * dma_sync_sg_for_device; flags = DMA_TO_DEVICE(1) | SYNC_FOR_DEVICE(0). */
+static int sync_dev(int fd, unsigned long dev, unsigned size) {
+  struct {
+    unsigned long dev, size, off;
+    unsigned die, flags;
+  } s;
+
+  s.dev = dev;
+  s.size = size;
+  s.off = 0;
+  s.die = 0;
+  s.flags = 1;
+  return (int)syscall(29, fd, 0x4020ed10, &s);
+}
+
 static void sleep_ms(long ms) {
   struct {
     long sec;
@@ -132,14 +156,19 @@ static void ring_dump(unsigned from, unsigned to) {
   }
 }
 
+/* The 48-byte VII command element (Coral driver/commands.h layout):
+ * u64 seq; u32 code; u32 flags; Buffer input{addr,size,flags};
+ * Buffer output{addr,size,flags}. The old builder wrote the "priority" byte
+ * at +10, i.e. into bits 16..23 of a u32 code, so every command carried code
+ * 0x00000B00 instead of the code asked for. */
 static void make_elem(unsigned char *e, unsigned code, unsigned prio,
                       unsigned long dma, unsigned long size) {
   int k;
 
+  (void)prio;
   for (k = 0; k < 48; k++) e[k] = 0;
   *(unsigned long *)(e + 0) = g_idx + 1;
-  *(unsigned short *)(e + 8) = (unsigned short)code;
-  e[10] = (unsigned char)prio;
+  *(unsigned *)(e + 8) = code;
   *(unsigned long *)(e + 16) = dma;
   *(unsigned *)(e + 24) = (unsigned)size;
   *(unsigned *)(e + 28) = 0;
@@ -169,7 +198,9 @@ int main(int argc, char **argv) {
   unsigned char elem[48];
   unsigned char *page;
   const char *file;
-  unsigned off, first = 0, last = 255, code = 0, prio = 11, plen = 0;
+  unsigned off, first = 0, last = 255, code, prio, plen = 0;
+  unsigned codes;
+  int ebyte;
   unsigned prev, v;
   int ev[2] = {0, -1};
   int fd, efd, i;
@@ -183,6 +214,10 @@ int main(int argc, char **argv) {
   off = getu(argv[2]);
   if (argc > 3) first = getu(argv[3]);
   if (argc > 4) last = getu(argv[4]);
+  code = envu("TSWEEP_CODE", 0);
+  prio = envu("TSWEEP_PRIO", 11);
+  ebyte = (int)envu("TSWEEP_ELEM", 0xffff);
+  codes = envu("TSWEEP_CODES", 0);
 
   fd = open("/dev/edgetpu", 2);
   put("typesweep: fd ");
@@ -233,6 +268,27 @@ int main(int argc, char **argv) {
   putdec(last);
   put("\n");
 
+  /* Map a dummy page first: the driver allocates iovas downward from the top
+   * of the 32-bit space, so the payload would otherwise land at 0xfffff000,
+   * whose page end wraps to 0x100000000 and fails the firmware's overflow
+   * check in its buffer validator (0x10004212-0x10004248). */
+  {
+    unsigned char *dummy = mmap(0, 0x1000, 3, 0x22, -1, 0);
+    unsigned long dmap[4];
+
+    if ((long)dummy >= 0) {
+      dmap[0] = (unsigned long)dummy;
+      dmap[1] = 0x1000;
+      dmap[2] = 0;
+      dmap[3] = 0;
+      if (syscall(29, fd, 0xc020ed00, dmap) == 0) {
+        put("typesweep: dummy dev ");
+        puthex(dmap[2]);
+        put("\n");
+      }
+    }
+  }
+
   map[0] = (unsigned long)page;
   map[1] = 0x1000;
   map[2] = 0;
@@ -244,6 +300,11 @@ int main(int argc, char **argv) {
   puthex(map[2]);
   put("\n");
   if (r || !map[2]) return 1;
+  r = sync_dev(fd, map[2], 0x1000);
+  put("typesweep: sync -> ");
+  putdec(r);
+  put("\n");
+  if (r) return 1;
 
   g_csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
   g_cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
@@ -251,15 +312,37 @@ int main(int argc, char **argv) {
   g_log = mmap(0, 0x10000, 3, 1, fd, 0x1B00000);
   if ((long)g_csr < 0 || (long)g_cq < 0 || (long)g_rq < 0 || (long)g_log < 0) return 1;
 
+  if (codes && off < plen)
+    page[off] = (unsigned char)envu("TSWEEP_TYPE", 5);
   prev = ring_used();
   for (v = first; v <= last; v++) {
     unsigned now;
 
-    if (off < plen) page[off] = (unsigned char)v;
+    if (codes)
+      code = v;
+    make_elem(elem, code, prio, map[2], plen);
+    if (!codes) {
+      if (ebyte >= 0 && ebyte < 48)
+        elem[ebyte] = (unsigned char)v;
+      else if (off < plen)
+        page[off] = (unsigned char)v;
+    }
+    sync_dev(fd, map[2], 0x1000);
     put("v=");
     putdec(v);
-    make_elem(elem, code, prio, map[2], plen);
     submit_elem(elem);
+    {
+      volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
+
+      put(" rsp ");
+      puthex(rq[0]);
+      put(" ");
+      puthex(rq[1]);
+      put(" ");
+      puthex(rq[2]);
+      put(" ");
+      puthex(rq[3]);
+    }
     now = ring_used();
     put("  used ");
     puthex(prev);

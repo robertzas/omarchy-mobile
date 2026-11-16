@@ -1,11 +1,14 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 95): **the transport, the firmware load, the kernel
-driver and the userspace chain work; the one-time firmware setup is still
-closed and no model has run. No inference is claimed.** Rev 95 is a
-re-evaluation that overturned one load-bearing conclusion of rev 92-94 and
-re-centred the program on the firmware's own command parser.
+Status (2026-11-16, rev 97): **the transport, the firmware load, the kernel
+driver and the userspace channel work; the one-time firmware setup is closed
+to every userspace producer tried so far and no model has run. No inference is
+claimed.** Rev 95 refuted the "constant gate type"; rev 96 made the gate a
+FlatBuffer field and found the missing cache sync; rev 97 verified the wire
+(element, payload bytes, address, code, sync) and measured the firmware's
+answer: `0xf000009` (status 9) for **every** command. The gate parses an object
+no VII producer can fill, so the setup is not a VII command at all.
 
 Phone state at rev 95: the phone was rebooted for the first typesweep
 experiment and **did not come back on USB** (no `lsusb` device, no ping, SSH
@@ -26,9 +29,14 @@ of rev 95's work below is offline analysis and tooling; no hardware step ran.
 | 7 | **The A17 vendor KCI enum is identical to ours** (0-14, 19, 21, 256; 6 skipped, 15-18/20 absent). There is no vendor KCI setup op to port. | `~/omamobile-kernel/edgetpu-janeiro/drivers/edgetpu/edgetpu-kci.h` |
 | 8 | **How to xref the firmware correctly.** Every `.cc`/`.h` file-name string in the message area IS referenced from a literal pool (`0x100eedcc "vii_handler_layer.cc"` ×18), while the four setup *message* strings are not; they are built by `movw/movt`. A whole-image Capstone sweep is misaligned by the 4 KiB header (`file = linked - 0x10000000 + 0x1000`) and desyncs in data — the plan's old "no xref exists" is a method error, not a negative. Use Ghidra with a function boundary, or a slice that starts on a verified instruction. | U472 corrected in U494 |
 
-The one inventory that is new: `tools/tpu-typesweep.c` (built, not yet run),
-which sweeps one payload byte and prints the firmware's own new log lines after
-each submission — the read-back every earlier sweep lacked.
+| 9 | **The gate function is a FlatBuffer reader.** Entry `0x10004360`; `r7` is the validator's result, `r8 = r7 + *(u32*)r7` is the table, `r3 = r8 - *(u32*)r8` is the vtable, and the printed type is `object[vtable[6]]` = **field 1**. `0x444c` requires field 1 == **5**. A zero page parses to 0 and an `0xFF` page to 255 — the only two values ever measured. | Capstone from the verified `0x457a`, `logs/tpu/parse_fn_asm.txt` |
+| 10 | **No client ever synced the payload for the device.** The map path uses `DMA_ATTR_SKIP_CPU_SYNC`; only `EDGETPU_SYNC_BUFFER` (`_IOW(0xED,16,32)`, flags 1) calls `dma_sync_sg_for_device`. So the TPU read RAM, not the bytes the CPU wrote — zeros for a fresh anon page, `0xFF` for a page the delegate had touched. That is the whole 0-vs-255 story. | `edgetpu-device-group.c:1050`, `:1470`; no sync call in any client |
+| 11 | **The wire is verified and every command still returns 9.** The driver's own dump: `vii-elem: seq | 0 | 0 | 0 | addr | 0 | size` and payload byte 27 following the sweep; a code sweep 0..20 (payload field 1 = 5, address moved off the `0xfffff000` wrap to `0xffffe000`) gets `rsp <seq> 0x0 0xf000009 0x100165cd` for all 21 codes and `type 0` for every payload value. | `logs/tpu/rspsweep-20261116.log`, `dmesg` boot +13 s |
+| 12 | **Two tool bugs hid the knobs.** `tpu-exec.py` rebuilds the child env from a whitelist, so `TSWEEP_*` never reached the client; the element builder wrote a "priority" byte at `+10`, corrupting the u32 `code` at `+8` to `0x000B00`. Both fixed; the element dump now shows the code following the sweep. | `tools/tpu-exec.py`, `tools/tpu-typesweep.c` |
+
+The one inventory that is new: `tools/tpu-typesweep.c` (now with the sync
+call), which sweeps one payload byte and prints the firmware's own new log
+lines after each submission — the read-back every earlier sweep lacked.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful). CP3A firmware `b7dc1f6a…` (1,039,168 B). `omamobile-tpu.service`
@@ -106,8 +114,15 @@ TPU firmware edgetpu-janeiro.fw          Tachyon firmware (core 0)
 - Every ordinary VII command is refused with
   `Setup is not done yet received a command of type %d` (KCI 9 /
   `FAILED_PRECONDITION`): ours, the HAL's, the delegate's and the DBA's.
-- The `%d` **varies**: 0 for our payloads, 255 for the stock HAL's. It is a
-  table lookup: `*(u8 *)(r8 + *(u16 *)(obj + 6))`, index 0 → 0.
+- The `%d` **is FlatBuffer field 1 of the parsed command object** (§0 row 9),
+  and the setup path accepts only **5**. But the object it parses is not the
+  one userspace writes: with the element, payload, address, code and cache
+  sync all verified on the wire (§0 row 11), the answer is still `0xf000009`
+  and `type 0`. The gate is a firmware-internal state, not a schema.
+- **The setup is not driven by the VII queue.** The handler (`0x100c16f0`,
+  `LowLevelDriverImpl` vtable slot 2) must be called by the firmware's own
+  boot/init handoff; no userspace command has ever reached it. Finding that
+  caller is P2'.
 - The status-9 source is `FUN_100bd9b8`: `+0x159` clear → 9. Set → clear it
   and publish the global scratches (`+0x158` set, `+0xd0 != 3`, size class
   14-16). So `+0x159` is a **pending-publish latch**, not a plain done flag.
@@ -192,9 +207,9 @@ image loads. This names the type byte and the element field in one shot.
 | --- | --- | --- |
 | P0 | **Human power-cycles the phone** (it is off the bus) | `lsusb` shows the gadget, `tools/phone-ssh --fresh 'uptime'` answers |
 | P1 | Restore the normal state: `systemctl unmask omamobile-tpu; systemctl start omamobile-tpu`; confirm `omamobile-tpu --json` gate `ok` | unit `active`, no `k1_refusals` |
-| P2 | R2 boot, then `tpu-typesweep /vendor/etc/hal-sync.bin 27 0 255` (R4) | a firmware line other than `type 0`/`255`, or a type map |
-| P3 | Sweep the element fields (`TSWEEP_CODE`, `TSWEEP_PRIO`, and +12/+36 variants) | same |
-| P4 | Build the scratch-naming payload for the found type; replay | one of the three handler lines |
+| P2' | **Find the caller of the setup handler** in the firmware: which code loads `[vtable+8]` (slot 2) from the 26-entry table and calls `0x100c16f1`. If it is the firmware's boot/init path, the setup can only come from the image handoff. | a caller whose context is init/boot, not the mailbox |
+| P3' | **`adopt_running_fw=1`** (already built): keep a bootloader/GSA image RUNNING and skip the unload, KCI reset and core reset, so any pre-Linux setup survives; then a client command should not gate. | `omamobile-tpu --json` shows no gate line and a client gets status 0 |
+| P4' | If P2' shows a **KCI** event (not boot), send it through the KCI queue with a DMA descriptor to the payload (`EDGETPU_IOCTL_KCI_SEND_V` path), not the VII queue. | a KCI reply with code 0 instead of an error |
 | P5 | If the handler prints "No global scratches", add them; if it prints "too small", grow them | `+0x159` set: a following ordinary VII command is no longer gated |
 | P6 | `edgetpu-run` register-graph + invoke; compare with the CPU reference | a correct model output; `omamobile-tpu --selftest` 0 |
 | P7 | Only if P2-P5 stall: route R-b (owner-gated) | the exact setup element and payload |
@@ -307,6 +322,13 @@ byte check), and that is how U472's "no xref exists" was manufactured.
 - **Do not `mknod` the TPU node**; do not hardcode its major.
 - **Do not pass the payload files without the mode word**; `tpu-exec.py` needs
   `R` exported.
+- **Do not sweep the VII payload, its field 1, the element code or the element
+  bytes again** (U498, U499): all four controls were verified on the wire and
+  the firmware still answered 9. The gate is not reachable from the VII queue.
+- **Do not trust an env knob without seeing it on the wire.** `tpu-exec.py`
+  drops every variable not on its whitelist (`TSWEEP_*` now is), and the
+  element's `code` used to be corrupted by a byte at `+10`. Check the
+  `vii-elem` dump before believing a sweep.
 - **Do not buy another element-code / `+10` / `+12` / `+9` / union-type sweep**
   (U458, U460, U464, U466, U467, U469, U470): they varied fields the gate does
   not read before dispatch. The new sweep varies the payload of a *valid*

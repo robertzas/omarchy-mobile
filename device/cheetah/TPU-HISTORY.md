@@ -42,6 +42,106 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U499: the wire is verified and every command returns 9 — VII cannot set up this firmware)
+
+With the response word printed per submission, a code sweep 0..20 (payload
+field 1 = 5) returned `rsp <seq> 0x0 0xf000009 0x100165cd` for **every** code.
+`0xf000009` is the gate status (9 plus the reserved high bits); `0x100165cd`
+is a firmware address, the same on every reply.
+
+The driver's own `vii-elem` / `vii-payload` dump (boot +13.8 s) shows the wire
+is exactly what we intended:
+
+```
+vii-elem: 000000fd 00000000 00000000 00000000 ffffe000 00000000 00000080 ...
+         seq      -        -        -        addr      -        size
+vii-payload 16: 000c0007 0000000a fc000000 00000030   <- byte 27 = 0xfc
+```
+
+So: a correct 48-byte element, a mapped and synced payload whose bytes
+change with the sweep, and the firmware still parses zeros and answers 9.
+Three controls now agree — payload field 1, element code, cache sync — and
+the address was moved off the `0xfffff000` wrap to `0xffffe000` with no
+change.
+
+**Conclusion: the one-time setup is not driven by the VII command path.**
+The gate handler parses an object no userspace producer can fill. The setup
+must come from the firmware's own init/boot handoff (the `LowLevelDriverImpl`
+vtable slot 2 caller) or through the bootloader's image handoff, not from a
+queue element. Route R-a (payload/code sweeps) is closed for good.
+
+## 2026-11-16 (U498: three controls, one result — the firmware parses zeros)
+
+The sync call landed (`typesweep: sync -> 0`) and the type still read 0 for
+all 256 payload values. Two tool bugs were found on the way and fixed:
+
+1. **`tpu-exec.py` drops unknown env vars.** It rebuilds the child's
+   environment from a whitelist, so `TSWEEP_CODE`, `TSWEEP_ELEM`,
+   `TSWEEP_CODES` and `TSWEEP_TYPE` never reached the client: every "knob"
+   run silently used the defaults. The whitelist now carries them (checked:
+   `grep -c TSWEEP /root/tpu-exec.py` = 2).
+2. **The element builder corrupted the code.** It wrote a "priority" byte at
+   `+10`, i.e. bits 16..23 of the u32 `code` at `+8`, so every element
+   carried code `0x000B00`. The builder now writes `u32 code` at `+8` and
+   nothing at `+10`.
+
+With both fixed, a **code sweep 0..255** (payload field 1 fixed at 5) still
+printed `type 0` for every code. So the printed type follows neither the
+payload's field 1, nor the element's code, nor any cache-sync state: the
+firmware is parsing an all-zero object in every case.
+
+Three independent controls (`byte 27`, `code`, `sync`) all leave it at 0.
+The open test is the address: the driver hands out iovas from the top of the
+32-bit space and the payload's first mapping is `0xfffff000`, whose page end
+is `0x100000000` — exactly the overflow the validator checks at
+`0x10004212-0x10004248`. A dummy mapping first moves the payload to
+`0xffefe000` and gives the answer.
+
+## 2026-11-16 (U496: the gate's `%d` is a FlatBuffer field, and the firmware reads neither buffer we wrote)
+
+**The gate function is a FlatBuffer reader, not a table lookup.** Entry
+`0x10004360` (found by brute-forcing Thumb decode backwards to the verified
+`0x457a` boundary; 214 instructions). The prologue takes an out pointer, a
+`this`, and a buffer struct; it calls `0x100041a8`, which validates the buffer
+address (`>= 0x11000000`, no overflow, `+0x8000` window) and does cache
+maintenance, and returns a pointer in `[sp+0xc]`. Then:
+
+```
+0x4392  sl = *(u32*)r7            ; r7 = validator's result
+0x439a  r8 = r7 + sl             ; the table
+0x43a2  r3 = *(u32*)(r7+sl)
+0x43a6  r3 = -r3
+0x43ae  r2 = *(u16*)(r8 + r3)    ; vtable length
+0x4560  r3 = *(u32*)(r7+sl)
+0x4564  r3 = r8 - r3             ; the vtable
+0x4568  r2 = *(u16*)r3           ; vtable length
+0x4572  r0 = *(u16*)(r3+6)       ; vtable[6] = field 1's offset
+0x4576  r0 = *(u8*)(r8 + r0)    ; object[field 1] = the type
+```
+
+So the printed type is **field 1 of the parsed object**, and `0x444c`
+(`cmp r1,#5`) rejects anything but **5** on the setup path. A zeroed buffer
+parses to type 0; an `0xFF`-filled one to 255. Those are the only two values
+the whole program has ever measured, from every producer.
+
+The delegate's own log (`chain-delegate2.log`) dumps its payload as a valid
+FlatBuffer with field 1 = 5 at offset 27, and the firmware still printed 255.
+`hal-sync.bin` is the same shape and prints 0. **So the firmware is not
+reading the bytes userspace wrote**, and the type we have been chasing for
+seventeen revisions is just the fill pattern of the page it did read.
+
+## 2026-11-16 (U497: the payload is mapped with SKIP_CPU_SYNC and no client ever synced it)
+
+The driver's map path maps host pages with `DMA_ATTR_SKIP_CPU_SYNC`, and
+`edgetpu_sync_buffer` is the only path that calls `dma_sync_sg_for_device`
+(`edgetpu-device-group.c:1470`). None of this bring-up's clients
+(`edgetpu-run`, `tpu-typesweep`, the chain scripts) ever called
+`EDGETPU_SYNC_BUFFER`, so the payload page was written in the CPU cache and
+the TPU read whatever was in RAM: zeros for a freshly allocated anon page,
+`0xFF` for a page the delegate/HAL had touched. The gate line is that fill
+pattern. Next experiment: sync before submit, and re-sync after each page
+write.
+
 ## 2026-11-16 (U494: the address convention settled by bytes; the gate site's argument)
 
 File `0xc16f0` of `edgetpu-janeiro.fw` is `03 68 5b 69 98 47 d4 f8`, the

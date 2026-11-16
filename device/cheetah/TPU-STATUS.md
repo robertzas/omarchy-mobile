@@ -40,6 +40,69 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-16 (rev 97, U498-U499: the wire is verified; every command returns 9; the setup is not a VII command)
+
+Four boots, four controls. The element and payload are now proven correct on
+the wire by the driver's own dump (`seq | 0 | 0 | 0 | addr | 0 | size`, payload
+byte 27 following the sweep), the sync returns 0, the code is a clean u32, and
+the payload address was moved off the `0xfffff000` wrap. The firmware answers
+`rsp <seq> 0x0 0xf000009 0x100165cd` for **every** code 0..20 and prints
+`type 0` for every payload value.
+
+So the gate is not reachable from the VII queue: it parses an object no
+userspace producer can fill. Two tool bugs found on the way are fixed
+(`tpu-exec.py` dropped the `TSWEEP_*` knobs; the element builder corrupted the
+u32 `code` at `+8` with a "priority" byte at `+10`).
+
+Next route (P2'): find what calls the setup handler (`0x100c16f0`, vtable slot
+2) inside the firmware, and whether it is the boot handoff. If it is, test
+`adopt_running_fw=1` — the module parameter is already built — so a
+bootloader-set-up image survives into Linux.
+
+## 2026-11-16 (rev 96, U496-U497: the gate is a FlatBuffer field, and nobody synced the payload)
+
+The gate function is decoded: `0x10004360` reads a FlatBuffer, `r8` is the
+table, `r3 = r8 - *(u32*)r8` is the vtable, and the printed `%d` is
+**object[vtable[6]] = field 1**. `0x444c` accepts only **5** on the setup
+path. A zeroed buffer gives 0, an `0xFF`-filled one gives 255; no other value
+has ever been measured by any producer, including the delegate whose own log
+dumps a valid type-5 payload.
+
+That is because **no client ever synced the payload**: the driver maps host
+pages with `DMA_ATTR_SKIP_CPU_SYNC`, and only `EDGETPU_SYNC_BUFFER`
+(`_IOW(0xED,16,32)`, flags 1 = DMA_TO_DEVICE) calls `dma_sync_sg_for_device`.
+The TPU therefore read RAM, not the bytes the CPU wrote — zeros for a fresh
+anon page, `0xFF` for a page the delegate had touched. `tpu-typesweep` now
+calls it before every submission.
+
+The next boot tests it: one submission of `hal-sync.bin` with the sync. Pass:
+the gate line prints `type 5`.
+
+## 2026-11-16 (U495: the type-byte sweep ran; payload byte 27 is inert; the island is down after the last close)
+
+P2 ran on the fresh boot (`uptime` 1242 s, unit masked, module hand-loaded,
+battery charged 11 % → 16 % first). `tpu-typesweep
+/vendor/etc/hal-sync.bin 27 0 255` made **256 submissions, and every one
+wrote exactly one new 98-byte gate line, all of them `type 0`**. The read-back
+is exact: the ring's used counter moved 0x62 per submission (0x0 → 0x6200).
+
+**So the printed type does not come from payload byte 27** (the flatbuffer's
+union type), and the "valid payload reads 255" reading of rev 95 is too
+narrow: what differs for the stock HAL's command is some other field.
+
+New driver fact, from the same run: the driver logs `Powering down` when the
+last client closes (456 s, KCI 21 then 7), and a later `omamobile-tpu --json`
+in that boot opened again and its KCI 11 (`FIRMWARE_INFO`) **timed out**
+(`-110`, `fw_info` all zeros). So one opener really does mean one power-up:
+the island is off after a client exits and a second open does not bring it
+back. Every client experiment needs its own reboot.
+
+Offline, the gate function was found by brute-forcing Thumb decode backwards
+to the verified `0x457a` boundary: entry `0x10004360` (214 instructions to the
+site). It is a FlatBuffer reader — `r7 = validated table`, `r8 = r7 +
+*(u32*)r7` (the vtable) — and the site's `%d` is a byte loaded from the
+vtable-relative object. The validator it calls is `0x100041a8`.
+
 ## 2026-11-16 (rev 95, U492-U494: the gate's `type` is not a constant; a valid payload parses as 255; the gate site and the consumer are decoded; the phone is off the bus)
 
 Rev 95 overturned the conclusion the plan had carried since U475.
