@@ -385,6 +385,37 @@ runs. The client now takes four optional config words and `_exit()`s, because
 deleting the reply parcel aborts on a truncated tagged pointer.
 
 
+## 2026-11-15 (U489: R6 — the DBA sessions survive with tpu-hold; still no setup)
+
+Fresh boot with the unit masked and the modem stopped. The runner started the
+default hold (`tpu-hold` holds `/dev/janeiro` fd 3), then the chain
+(`DBA=1 NO_DELEGATE=1`), so the TPU was powered by the hold and not by the DBA.
+A privileged session (`0 1 0 0`) and a normal one (`0 0 0 0`) both returned
+`transact 0`, `AStatus` OK: the DBA service creates a device session.
+
+The kernel log for each: `OPEN_DEVICE: mailbox_map 0x2 priv 1 vcid 1 first 1
+state_ret 0`, KCI 9, `OPEN_DEVICE ret 0`, KCI 10, then a second OPEN_DEVICE
+with `first 0`, KCI 9/10, KCI 21. There is **no `Powering down` after the
+sessions**, because the hold keeps the island up, and still no `Sync VII` and
+no setup or gate line. The runtime's device is `detachable 1 wakelock 0`, so
+without the hold it would power down at finalize (U488); with the hold the
+device create is stable and reusable.
+
+`createSession` is therefore not the setup producer, but the DBA path is now
+usable: the next call is `createCompilation` with a HardwareBuffer
+(`createCompilationFromFile` is unimplemented in the service) and then
+`createRepeatedExecution`, where `Hal::CreatePredictor` runs.
+
+Offline, three corrections: the tachyon library has a **session-level**
+`TachyonComputeSession_setCallbackForGetFdsResponse` (only the config-level
+setter is missing), so the callback was never the create-time gate; the vendor
+service's AIDL is the compiler (`compileTfLiteSubgraph`, `tryReadCompileCache`,
+`getConverterOpFilterVersion`), not a device owner; and U263's stock check saw
+no `/dev/edgetpu` fd in the vendor or app service. The driver's setup table is
+the vendor's apart from the adopt-running additions, and the parsed
+`ImageConfig` still shows the 18 MB non-secure scratch at TPU `0x12000000`.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256

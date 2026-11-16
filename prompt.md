@@ -180,6 +180,20 @@ is refused (K1). No setup line. R6 takes the power-up with `tpu-hold` first
 and then creates the session; the next step is `createCompilation` with a
 HardwareBuffer (`FromFile` is unimplemented) and `createRepeatedExecution`.
 
+### C progress (U489)
+
+R6 is stable: the runner's default `tpu-hold` powers the TPU, the DBA service
+starts, and both a privileged and a normal `createSession` return OK
+(`OPEN_DEVICE` KCI 9/10, no `Powering down`, no setup). The DBA path is now the
+live one. The next work is the compilation client: parse the
+`IDeviceSession` binder from the 80-byte `CreateSessionReturn`, build a
+HardwareBuffer holding `model.tflite` (the service's `FromFile` form is
+unimplemented), parcel `CompilationConfig`, call `createCompilation`, then
+`createRepeatedExecution`, where `Hal::CreatePredictor` runs. The tachyon
+library's callback is session-level (no config setter), so it was never the
+create-time gate; the vendor service is only the compiler; on stock U263 saw
+no `/dev/edgetpu` fd in the vendor or app service.
+
 ### B (fallback, owner-gated): the stock oracle
 
 `TPU-STOCK-ORACLE.md`. Capture the first VII element and payload a stock
