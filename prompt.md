@@ -127,7 +127,9 @@ This route is **closed**: the stock service registers and the C API reaches
 it, but its `createSession` calls `TachyonCore_CreateClientSession`, which
 returns 12 (`UNIMPLEMENTED`) from the `InternalCreateClientSession` stub,
 even with the queue map held and the app-service gates patched. The notes
-below are the record; do not spend another boot on it.
+below are the record; do not spend another boot on it. U490 checked the
+system-vs-vendor library question: only `/vendor/lib64/libtachyon_core.so`
+exists and the service maps it, so the 12 is the vendor core's answer.
 
 ### C (primary): the DBA compiler path
 

@@ -40,6 +40,18 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U490: the tachyon service loads the vendor core; U486's closure stands)
+
+The last open doubt about route A was a system copy of `libtachyon_core.so`
+shadowing the vendor one under the system-first library path. There is none:
+the chroot has the library only in `/vendor/lib64` (sha256
+`14aa76aeb22f…`), and the running service (pid 5398) maps
+`/var/lib/omamobile-tpu/chroot/vendor/lib64/libtachyon_core.so` together with
+the system `libbinder`/`libbinder_ndk`. The 12 is the vendor core's own
+answer, not a substituted stub. Route A stays closed; the next producer to
+exercise is the DBA compilation (C2c).
+
+
 ## 2026-11-15 (U489: R6 — the DBA sessions survive with tpu-hold; still no setup)
 
 Fresh boot with the unit masked and the modem stopped. The runner started the

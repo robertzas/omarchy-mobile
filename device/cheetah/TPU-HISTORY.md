@@ -416,6 +416,18 @@ the vendor's apart from the adopt-running additions, and the parsed
 `ImageConfig` still shows the 18 MB non-secure scratch at TPU `0x12000000`.
 
 
+## 2026-11-15 (U490: the tachyon service loads the vendor core; U486's closure stands)
+
+The last open doubt about route A was a system copy of `libtachyon_core.so`
+shadowing the vendor one under the system-first library path. There is none:
+the chroot has the library only in `/vendor/lib64` (sha256
+`14aa76aeb22f…`), and the running service (pid 5398) maps
+`/var/lib/omamobile-tpu/chroot/vendor/lib64/libtachyon_core.so` together with
+the system `libbinder`/`libbinder_ndk`. The 12 is the vendor core's own
+answer, not a substituted stub. Route A stays closed; the next producer to
+exercise is the DBA compilation (C2c).
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
