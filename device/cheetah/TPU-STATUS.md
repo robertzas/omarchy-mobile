@@ -1,6 +1,27 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 99: the firmware validates the element address; the coherent flag is not it)
+
+Two more boots after rev 98, both decisive negatives.
+
+- **The KCI scratch cannot be used as a VII buffer.** Pointing the element at
+  `0x1015c000` returns `rsp 0x0 0x0 0xad 0x0` with **no gate line**, in two
+  boots. That matches the decoded validator `addr - 0x11000000 <= 0xEEFFFFFF`:
+  the accepted window is `[0x11000000, 0xFFFFFFFF]`, and the iremap pool is
+  below it. So the firmware does read and check the element's buffer fields,
+  and the earlier zeros are not a descriptor the firmware skipped; the scratch
+  discriminator is closed and the mapping question has to be settled inside the
+  window (U505).
+- **`EDGETPU_MAP_COHERENT` on the payload changes nothing.** Same element,
+  same page, `map[3] = 1 << 9`: gate, `0xf000009`, type 0, no ring growth. A
+  non-coherent mapping leaving the bytes off the interconnect is closed (U506).
+
+What remains: the element's own fields. The delegate's working element has
+`word9 = 2` and `in.size 0x80` where ours has `word9 = 0` and `0x1000`; the
+parser around the validator (`0x41a8`) names what word3/word9/word11 select.
+That is the next one-boot test and the next offline read.
+
 ## 2026-11-16 (rev 98: adopt closed, vtable located, the gate narrowed to how the firmware reaches the buffer)
 
 Five boots and one offline sweep after rev 97. No inference; the gate still

@@ -40,7 +40,7 @@ def base_env():
                  "E12", "E28", "E36", "E44", "T10", "G2B", "G2C",
                  "G2D", "G2CODE", "G2E", "FWLOG", "WAIT",
                  "TSWEEP_CODE", "TSWEEP_PRIO", "TSWEEP_ELEM", "TSWEEP_CODES",
-                 "TSWEEP_TYPE", "TSWEEP_ADDR", "TSWEEP_SIZE", "TSWEEP_FILL", "TSWEEP_DUMMY", "TSWEEP_CSHIFT"):
+                 "TSWEEP_TYPE", "TSWEEP_ADDR", "TSWEEP_SIZE", "TSWEEP_FILL", "TSWEEP_DUMMY", "TSWEEP_CSHIFT", "TSWEEP_HEX", "TSWEEP_MAPFLAGS", "TSWEEP_W3", "TSWEEP_W9"):
             env[k] = v
     return env
 

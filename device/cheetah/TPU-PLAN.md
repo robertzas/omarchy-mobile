@@ -1,9 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 98): **the transport, the firmware load, the kernel
+Status (2026-11-16, rev 99): **the transport, the firmware load, the kernel
 driver and the userspace channel work; the firmware still refuses every
-command with status 9 and no model has run. No inference is claimed.**
+in-range command with status 9 and no model has run. No inference is claimed.**
+
+Rev 99 adds two decisive negatives. The element's buffer address is **validated
+by the firmware** against `[0x11000000, 0xFFFFFFFF]`: an address below that
+(the KCI scratch, `0x1015c000`) returns status `0xad` and never reaches the
+gate, so the descriptor is read and the scratch cannot be used as a probe. And
+`EDGETPU_MAP_COHERENT` on the payload mapping changes nothing (gate, `9`,
+type 0), which closes the non-coherent-mapping explanation. The open question
+is now the element's remaining words: the delegate's working element carries
+`word9 = 2` where ours carries 0.
 
 Rev 98 closed the two routes rev 97 left open and narrowed the gate to three
 mechanisms. `adopt_running_fw=1` found **no pre-Linux image** (GSA state 0), so
@@ -79,20 +88,37 @@ What rev 98 adds to the picture:
    mismatch), or it reads a buffer that is not the element's input (a
    firmware-side saved buffer / the global scratch), or the remaining element
    words gate the input.
-3. **A buffer the firmware is known to read exists.** The KCI scratch is
-   allocated in the iremap pool at `0x101xxxxx`, filled from `kci_payload`
-   after `kci_dma=1`, and the firmware answers KCI commands aimed at it
-   (§0 row 14). Pointing the VII element at that address is the clean
-   discriminator, and the tool now takes `TSWEEP_ADDR`/`TSWEEP_SIZE`.
+3. **The element is validated, so the descriptor is live.** Pointing the
+   element at the KCI scratch (`0x1015c000`) returns `0xad` with no gate line,
+   which is exactly what the decoded check `addr - 0x11000000 <= 0xEEFFFFFF`
+   does to an address below `0x11000000`. The firmware reads the buffer fields;
+   the zeros at `0xffexxxx` are therefore not an ignored descriptor. The
+   accepted window is `[0x11000000, 0xFFFFFFFF]`, so the scratch cannot be used
+   as a probe and the mapping question must be answered inside the window
+   (U505).
+4. **The map attribute is not the cause.** `map[3] = 1 << 9`
+   (`EDGETPU_MAP_COHERENT`) on the payload leaves gate `9`, type 0. The
+   non-coherent-mapping hypothesis is closed (U506).
+5. **What is left is the element's own words.** The delegate's element has
+   `word2 0x000b0000`, `in.addr 0xffefc000`, `in.size 0x80`, `word9 2`; ours
+   has `word9 0` and `in.size 0x1000`. A parser read around `0x41a8` names what
+   `word3`, `word9` and `word11` select, and a one-boot test sets `word9`.
 
 ## 3. Routes, in order
 
-### R-a (next, one boot): the element points at the KCI scratch
+### R-a (done, U505): the element points at the KCI scratch
 
-If the firmware parses the scratch buffer, the failure is in the user mapping
-(PASID/VCID or domain) and the fix is in the driver. If it still prints 0, the
-firmware never uses the element's input descriptor, and the work moves to the
-firmware-side buffer (R-b) or the init caller (R-c).
+Answered: the scratch is rejected with `0xad` before dispatch, proving the
+firmware validates the element's buffer address against
+`[0x11000000, 0xFFFFFFFF]`. The scratch is out, and the path is not ignored.
+
+### R-d (next, one boot): match the delegate's element words
+
+The delegate's working element differs from ours in `word9 = 2` and
+`in.size = 0x80`. Test `TSWEEP_W9=2` on our page (and, in a second boot, the
+same with `TSWEEP_SIZE=0x80`). If either prints a type, the field is the gate
+on the input. In parallel (offline), read the parser around `0x41a8` to name
+`word3`, `word9` and `word11` from the code instead of by bisection.
 
 ### R-b: the firmware-side saved buffer or global scratch
 

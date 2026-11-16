@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 98.** Read `AGENTS.md`, then
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 98). Live status:
+**2026-11-16, rev 99.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 99). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
 `device/cheetah/TPU-HISTORY.md` (U-log; U500-U504 are this session's).
 
@@ -150,3 +150,17 @@ vtable's constructor — plan R-c.
    bootloader/radio/`devinfo`/`persist`/`efs*`/`modem*`/`vbmeta` writes.
    Reboots, slot-B `push`, the firmware path and the chroot are covered.
 5. Stop the modem before a reboot; announce anything that changes the screen.
+
+## 8. Results since rev 98 (U505-U506)
+
+- **The KCI scratch is rejected with `0xad`**, two boots, no gate line. The
+  firmware validates `addr - 0x11000000 <= 0xEEFFFFFF`, so the VII buffer
+  window is `[0x11000000, 0xFFFFFFFF]`; `0x1015c000` is below it. The
+  descriptor is therefore read and checked, and the scratch discriminator is
+  closed. Do not retry it.
+- **`TSWEEP_MAPFLAGS=512` (coherent) changes nothing**: gate, `0xf000009`,
+  type 0. The non-coherent mapping theory is closed.
+- **Next**: the element's remaining words. The delegate's element has
+  `word9 = 2`, ours 0. Run `TSWEEP_W9=2` (tool knob to add) on a `0xFF` page,
+  one boot, and read the parser around `0x41a8` for what word3/9/11 select.
+  The gate's own line is the pass signal: any type other than 0.

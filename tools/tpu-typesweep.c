@@ -156,6 +156,16 @@ static void ring_dump(unsigned from, unsigned to) {
   unsigned i = from;
 
   if (!g_log || to <= from || to - from > 0x8000) return;
+  if (getenv("TSWEEP_HEX")) {
+    put("  ring bytes:");
+    for (i = from; i < to && i < from + 0x140; i++) {
+      if ((i - from) % 16 == 0) { put("\n  "); puthex(i); put(": "); }
+      puthex(((unsigned char *)g_log)[i] & 0xff);
+      put(" ");
+    }
+    put("\n");
+    i = from;
+  }
   while (i < to) {
     unsigned j = i;
     int n = 0;
@@ -225,6 +235,7 @@ int main(int argc, char **argv) {
   unsigned codes;
   unsigned long dev_addr, dev_size;
   int ebyte;
+  unsigned w3, w9;
   unsigned prev, v;
   int ev[2] = {0, -1};
   int fd, efd, i;
@@ -242,6 +253,8 @@ int main(int argc, char **argv) {
   prio = envu("TSWEEP_PRIO", 11);
   ebyte = (int)envu("TSWEEP_ELEM", 0xffff);
   codes = envu("TSWEEP_CODES", 0);
+  w3 = envu("TSWEEP_W3", 0xffffffff);
+  w9 = envu("TSWEEP_W9", 0xffffffff);
 
   fd = open("/dev/edgetpu", 2);
   put("typesweep: fd ");
@@ -342,7 +355,7 @@ int main(int argc, char **argv) {
   map[0] = (unsigned long)page;
   map[1] = 0x1000;
   map[2] = 0;
-  map[3] = 0;
+  map[3] = envu("TSWEEP_MAPFLAGS", 0);
   r = syscall(29, fd, 0xc020ed00, map);
   put("typesweep: map_buffer -> ");
   putdec(r);
@@ -381,6 +394,8 @@ int main(int argc, char **argv) {
     if (codes)
       code = v << envu("TSWEEP_CSHIFT", 0);
     make_elem(elem, code, prio, dev_addr, dev_size);
+    if (w3 != 0xffffffff) { elem[12] = w3; elem[13] = w3 >> 8; elem[14] = w3 >> 16; elem[15] = w3 >> 24; }
+    if (w9 != 0xffffffff) { elem[36] = w9; elem[37] = w9 >> 8; elem[38] = w9 >> 16; elem[39] = w9 >> 24; }
     if (!codes) {
       if (ebyte >= 0 && ebyte < 48)
         elem[ebyte] = (unsigned char)v;
@@ -410,7 +425,7 @@ int main(int argc, char **argv) {
     puthex(now);
     put("\n");
     if (now != prev) {
-      if (now > prev) ring_dump(prev, now);
+      if (now > prev) ring_dump(prev, now < prev + 0x62 ? prev + 0x62 : now);
       else {
         ring_dump(prev, 0x10000);
         ring_dump(0, now);

@@ -42,6 +42,39 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U506: a coherent payload mapping changes nothing)
+
+One boot, one submission, `TSWEEP_MAPFLAGS=512` (`EDGETPU_MAP_COHERENT`,
+`1 << 9`) on the payload map, page `0xfffe000` filled `0xFF`. Result exactly as
+without the flag: `rsp 0x2 0x0 0xf000009 0x100165cd`, the gate line
+`Setup is not done yet received a command of type 0`, no ring growth. The map
+attribute is therefore not what keeps the firmware from seeing the page; the
+hypothesis that a non-coherent mapping left the bytes off the interconnect is
+closed. (Log `logs/tpu/coherent-20261116.log`.)
+
+## 2026-11-16 (U505: the firmware validates the element address; the KCI scratch is rejected with 0xad)
+
+The element was pointed at the KCI scratch (`0x1015c000`, 4096 bytes, filled
+from `kci_payload` by `kci_dma`/`kci_send`). Two boots, same answer:
+`rsp 0x0 0x0 0xad 0x0`, **no gate line**, no ring growth. That is a different
+failure from every in-range address: the firmware never reaches the gate, so it
+rejects the descriptor before dispatch.
+
+This fits the validator decoded at `0x41a8`: `addr - 0x11000000 <= 0xEEFFFFFF`
+wraps for anything below `0x11000000`, so `0x1015c000` fails the check. The
+window is `[0x11000000, 0xFFFFFFFF]`. Two consequences:
+
+1. The firmware **does** read and validate the element's buffer fields, so the
+descriptor path is live; the zeros seen at `0xffexxxx` are not "descriptor
+ignored".
+2. The scratch as a discriminator is closed: it cannot be addressed as a VII
+buffer, so the mapping question has to be answered inside the window.
+
+Next discriminator: match the delegate's element shape exactly (`word9 = 2`,
+`in.size 0x80`) on our page, and read the parser around `0x41a8` to name what
+`word9`, `word3` and `word11` select. Log `logs/tpu/scratch2-20261116.log`,
+`logs/tpu/scratch3-20261116.log`.
+
 ## 2026-11-16 (U504: the debugfs path, and the scratch experiment staged)
 
 The device debugfs files are under `/sys/kernel/debug/edgetpu/janeiro/`
