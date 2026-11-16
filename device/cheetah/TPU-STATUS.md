@@ -40,6 +40,45 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U466-U468: type and +12 refuses, and the image config names an 18 MB NS region)
+
+U466 swept the flatbuffer union type: 48 payloads, types 1-48, in the HAL's
+exact layout, one group and one power-up. **All 48 answered `code 9`**; the
+firmware printed 10 gate lines (it rate-limits duplicates). The union type does
+not select a handler: the gate runs before the dispatcher. U467 swept the
+element's `+12` word, never effectively varied on hardware because
+`tpu-exec.py` strips the env knobs, 0-200 with the verified scratch payload.
+Every response was `code 9` once read correctly. The apparent "153 changed
+responses" was a **tool bug**: `struct edgetpu_vii_response_element` is
+`{u64 seq; u16 code; u8 reserved[6]; u64 retval}`, and `e12sweep` compared the
+whole 32-bit word 2 against `0xf000009`, so stale reserved padding (`0x0f00`,
+`0xaa00`) read as a change. The fix compares `word2 & 0xffff`. The same run
+removed the mode's unmapped-iova probe, which U455 had shown is a firmware Data
+Abort. `fwlog` reported the ring empty for the boot (`head == tail`), so dmesg
+remains the only log oracle and it rate-limits.
+
+U468 added a read-only debugfs file, `image_config`, to the driver and read it
+on the phone:
+
+```
+version=1 privilege=1 mappings=3 ns_mappings=1
+carveout=0x93000000 firmware=0x93000000 size=0xfd000
+remap=0x93200000..0xe00000
+map[0] virt=0x10000000 phys=0x93000000 size=0x1000000
+map[1] virt=0x11000000 phys=0x18290000 size=0x10000
+map[2] virt=0x11010000 phys=0x1cc00000 size=0x10000
+ns[0] cfg=0x12000012 addr=0x12000000 size=0x1200000
+```
+
+The three secure maps match the setup payload byte for byte and the privilege
+is TZ (1), as the plan said. **The new fact is `ns[0]`: one non-secure mapping,
+18 MB at TPU `0x12000000`, 1:1 with physical `0x12000000`.** The firmware's
+global scratch is very likely that region, not any of the three secure ones, so
+the next payload builder must offer a scratch vector naming `0x12000000`/18 MB.
+The module was built **natively** (the cached clang is x86-64; the arm64 build
+container cannot exec it) and the original `.ko` was restored on disk
+afterwards. No setup, no model, no inference.
+
 ## 2026-11-15 (U464/U465: six payloads, one power-up, all gated; the setter found and the entry corrected)
 
 U464 ran the `seq` sweep on a unit-free boot for the first time: masked unit,

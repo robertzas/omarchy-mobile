@@ -18009,3 +18009,55 @@ unknown left is the numeric command type that indexes the handler's table
 `No global scratches were provided in setup command.` (`0x100f0138`),
 `Global scratch is too small to for fallback array allocator, %u bytes needed.`
 (`0x100f00ac`). No setup, no model, no inference.
+
+### U466: 48 union types, one power-up, all gated (2026-11-15)
+
+The `--hal-layout` payload builder puts the union type as a u8 at table `+7`,
+matching the A17 HAL's real command. Forty-eight payloads, types 1-48, went in
+one group and one power-up after the U463 sequence. Every one answered
+`code 9`; the firmware printed 10 `Setup is not done yet` lines, so it
+rate-limits duplicates rather than logging each command. The gate runs before
+the dispatcher, so a payload byte cannot choose a handler. This closes the
+flatbuffer-type class of hypotheses.
+
+### U467: the element's +12 sweep, and a tool bug that faked a signal (2026-11-15)
+
+`e12sweep` swept the element's u32 at `+12` from 1 to 200 with the verified
+scratch payload. The first run reported "response changed" from v=48 on; the
+second, with the words printed, showed every response was `code 9` with
+`w3=0x14140000`. The difference is reading, not firmware:
+`struct edgetpu_vii_response_element` is `{u64 seq; u16 code; u8 reserved[6];
+u64 retval}` (drivers/edgetpu/edgetpu-kci.h), so word 2's low 16 bits are the
+code and its high 16 bits plus word 3 are padding the firmware does not clear.
+`e12sweep` compared the whole word against `0xf000009`; when padding happened
+to be zero it read as a change. Fixed to compare `word2 & 0xffff`. The same
+edit removed the mode's final unmapped-iova element, which U455 showed is a
+firmware Data Abort, not a parse error. `fwlog_scan_g` reported "ring empty
+this boot" (head == tail), so the in-boot firmware log ring is not usable as an
+oracle on this image; dmesg is, and it rate-limits. +12 is not the type.
+
+### U468: the parsed ImageConfig, and an 18 MB non-secure region (2026-11-15)
+
+Added `edgetpu_mobile_image_config_show()` to `mobile-firmware.c` and an
+`image_config` debugfs file to `edgetpu-fs.c` (read-only, 0444), built
+`janeiro.ko` and read it on the phone. The output is in TPU-STATUS.md; the
+points that matter:
+
+- `version=1 privilege=1 mappings=3 ns_mappings=1`; the privilege is TZ, so the
+  GSA owns the three secure mappings and the AP maps none of them.
+- The three secure maps (`0x10000000`/16 MB, `0x11000000`/64 KB,
+  `0x11010000`/64 KB) match the setup payload exactly.
+- **`ns[0]` is new to the plan: 18 MB at TPU `0x12000000`, 1:1 with physical
+  `0x12000000`**, installed in the non-secure context. The firmware's global
+  scratch is very likely this region, not a secure mapping, so the scratch
+  vector should name `0x12000000`/`0x1200000` on the next attempt.
+
+Build fact: the cached toolchain (`~/.cache/omamobile/toolchain/clang-r596125`)
+is an **x86-64** clang, while `omamobile-alarm-build` is an arm64 image run
+under QEMU, so the compiler wrapper fails with `exec error: no such file or
+directory` on `clang-22`. Build on the host instead:
+`PATH=$CL/bin make ARCH=arm64 LLVM=1 O=$KOUT M=drivers/edgetpu modules`. The
+first attempt installed a stale `janeiro.ko` from `$KOUT`; the fresh one is in
+the worktree at `drivers/edgetpu/janeiro.ko`. The original module file was
+restored on disk after the read (the running kernel keeps the test module until
+the next boot).

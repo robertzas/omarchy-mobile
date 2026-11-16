@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 85): **the transport, the firmware load and the whole
+Status (2026-11-15, rev 86): **the transport, the firmware load and the whole
 userspace chain work; the firmware's one-time setup gate is closed and no model
 has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. The
 setup handler starts at **`0x100c16c0`**, not `0x100c16f0`: the vtable entry
@@ -24,6 +24,18 @@ handler**. The gate only guards ordinary VII commands; a handler that sets
 `+0x159` exists, and it runs a three-step sequence. So the setup is a command
 the firmware knows and the AP has not yet produced, and the work is to find its
 type (§4) and send it (§5).
+
+**Rev 86 adds three measured negatives and one measured fact.** The flatbuffer
+union type does not select the command: types 1-48 all answer `code 9` (U466).
+The element's `+12` word does not either: 0-200 all answer `code 9` once the
+response is read correctly, and the earlier "153 changed responses" was the
+tool comparing a whole 32-bit word against a `u16` code plus reserved padding,
+not a firmware event (U467). The kernel's parsed `ImageConfig` is now readable
+from `/sys/kernel/debug/edgetpu/janeiro/image_config` and confirms the three
+secure mappings **plus one non-secure mapping the plan had not accounted for**:
+18 MB at TPU `0x12000000`, 1:1 with physical `0x12000000` (U468). That region
+is the next thing to compare the setup's global scratch against, and the next
+payload must name it.
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416). CP3A firmware `b7dc1f6a…` (1,039,168 B, sha256
@@ -172,10 +184,41 @@ Readings, all from the disassembly:
   type is therefore delivered by a table index, and the index has to be read
   out of the dispatcher (§5 N1b), not guessed.
 
+### 2.6 The kernel's parsed `ImageConfig` (U468, measured on the phone)
+
+`/sys/kernel/debug/edgetpu/janeiro/image_config` (read-only, added this round)
+prints what the driver parsed from the firmware header:
+
+```
+version=1 privilege=1 mappings=3 ns_mappings=1
+carveout=0x93000000 firmware=0x93000000 size=0xfd000
+remap=0x93200000..0xe00000
+map[0] virt=0x10000000 phys=0x93000000 size=0x1000000
+map[1] virt=0x11000000 phys=0x18290000 size=0x10000
+map[2] virt=0x11010000 phys=0x1cc00000 size=0x10000
+ns[0] cfg=0x12000012 addr=0x12000000 size=0x1200000
+```
+
+The three secure maps match §2.3 exactly, so the payload's scratch vector names
+the right regions at the right sizes, and `privilege_level` is 1 (TZ): the GSA
+maps those three and the AP maps none of them. The new fact is `ns[0]`: **one
+non-secure mapping, 18 MB at TPU `0x12000000`, 1:1 with physical
+`0x12000000`**, installed in the non-secure context. The hypothesis this
+raises, and the next thing to check, is that the firmware's **global scratch**
+is this region rather than one of the three secure mappings — in which case the
+scratch vector in the setup payload (`0x10000000`/16 MB, `0x11000000`/64 KB,
+`0x11010000`/64 KB) is the wrong list even though every entry is a real
+mapping. `tools/tpu-setup-payload.py` must grow a mode that names
+`0x12000000`/`0x1200000` before the next setup attempt.
+
 ## 3. Refuted (do not repeat)
 
 - **The element `+12` is the command type.** U461/U462/U464: the `+12=1`
-  element and the HAL's genuine command both gate as `type 0`.
+  element and the HAL's genuine command both gate as `type 0`. U467 swept
+  0-200 and every one answered `code 9`.
+- **The flatbuffer union type selects the command.** U466 sent types 1-48 in
+  the HAL's exact layout; every one answered `code 9`. The gate runs before the
+  dispatcher, so no payload byte can pick a handler.
 - **`0x14140000` is a setup error.** It is response padding; `retval` is 0.
 - **KCI 6 is the setup channel.** Zero, 16/4096-byte, descriptor and
   class-14/15/16 payloads answer 14 (`UNAVAILABLE`) (U441, U457).
@@ -222,7 +265,8 @@ scratch install would fail after the gate opens. It is now second in line.
 | N1a | Offline: the handler, the setter, the state machine | **done, U465**: entry `0x100c16c0`, setter `0x100c1d12`, flags and step index named |
 | N1b | Offline: the dispatcher's table index and type constant | the numeric command type that reaches `0x100c16c0` |
 | N2 | One boot: send that type, alone, with the scratch payload | one of the three handler lines in §2.4, not the gate |
-| N3 | Offline build + one boot: the kernel's parsed `ImageConfig` | the three mappings present with the header's sizes |
+| N3 | Offline build + one boot: the kernel's parsed `ImageConfig` | **done, U468**: three secure maps match; one 18 MB NS map found |
+| N3b | One boot: the scratch vector naming `0x12000000`/18 MB | a handler line rather than the gate, once N1b's type is known |
 | N4 | One boot: the setup followed by the HAL's sync | no gate line; VII accepted |
 | N5 | Owner-gated stock oracle | the exact setup bytes stock sends |
 | G1 | After setup: register a graph and invoke | no gate; VII accepted |
@@ -369,7 +413,16 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
 - **Do not read a VII response's `reserved` bytes as a status.** Use `seq`,
   `code` and `retval`.
 - **Do not call `+12` the setup type**, and do not re-run a payload-type
-  sweep: U464 closed it with six payloads in one power-up.
+  sweep: U464 closed it with six payloads in one power-up, U466 with 48 union
+  types, and U467 with `+12` 0-200.
+- **Do not compare a whole response word against a code.**
+  `struct edgetpu_vii_response_element` is `{u64 seq; u16 code; u8 reserved[6];
+  u64 retval}`; the high half of word 2 and word 3 are padding the firmware
+  does not clear. Compare `word2 & 0xffff` (U467).
+- **Do not build the module in the arm64 container with the cached clang.**
+  `~/.cache/omamobile/toolchain/clang-r596125/bin/clang-22` is x86-64; the
+  arm64 image cannot exec it. Build natively: `PATH=$CL/bin make ARCH=arm64
+  LLVM=1 O=$KOUT M=drivers/edgetpu modules` (U468).
 - **Do not decompile `0x100c16f0` as an entry.** The function is
   `0x100c16c0`.
 - **Do not scan instruction text for `#0x159` to find the setter.** It is

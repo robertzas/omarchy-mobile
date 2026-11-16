@@ -1773,18 +1773,30 @@ static void e12sweep_mode(const char *file) {
     make_elem(elem, 0, 11, map[2], plen);
     *(unsigned *)(elem + 12) = (unsigned)v;
     submit_elem(elem);
-    if (*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8) != 0xf000009) {
-      put("e12sweep: v=");
-      putdec(v);
-      put(" response changed!\n");
+    {
+      /* struct edgetpu_vii_response_element { u64 seq; u16 code; u8 reserved[6];
+         u64 retval }: word 2's low 16 bits are the code, its high 16 bits and
+         word 3 are padding the firmware does not clear. Compare the code, not
+         the whole word, or stale padding reads as a changed response. */
+      unsigned *rp = (unsigned *)(g_rq + ((g_idx - 1) % 512) * 24);
+
+      if ((rp[2] & 0xffff) != 0x9) {
+        put("e12sweep: v=");
+        putdec(v);
+        put(" w2=");
+        puthex(rp[2]);
+        put(" w3=");
+        puthex(rp[3]);
+        put(" w4=");
+        puthex(rp[4]);
+        put(" w5=");
+        puthex(rp[5]);
+        put("\n");
+      }
     }
   }
-  /* unmapped iova: does the firmware log a reachability/parse error? */
-  make_elem(elem, 0, 11, 0xdeadbee000UL, 64);
-  submit_elem(elem);
-  put("e12sweep: unmapped-iova response word2 ");
-  puthex(*(unsigned *)(g_rq + ((g_idx - 1) % 512) * 24 + 8));
-  put("\n");
+  /* No unmapped-iova probe: U455 showed it is a firmware Data Abort and
+     reload, not a parse error. The +12 sweep itself is the experiment. */
   put("e12sweep: done, submissions ");
   putdec(g_idx);
   put("\n");

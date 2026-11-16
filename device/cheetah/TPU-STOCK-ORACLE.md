@@ -127,3 +127,25 @@ is not about the HAL, and the whole route needs re-reading.
     HAL services but no VII bytes (user build: adb root, dmesg and vendor files
     denied); S3 returned through the p0a reinstall; fresh NV backup
     ~/omamobile-backups/nv/cheetah-tpu-g0-return-20261114 (all 7 SAME).
+
+## What to capture, now that the firmware side is mapped (2026-11-15)
+
+The oracle's job is narrow: record the **first VII command a stock kernel
+delivers to the firmware after the image is loaded**, before the delegate's
+sync, with the element's 48 bytes and the payload bytes. That command is the
+producer the gate is waiting for.
+
+1. On a debuggable stock build (or a second phone), trace the driver's VII
+   submission path for one cold boot: the element's 12 words (`seq`, `code`,
+   `+10`, `+12`, iova, size, …) and the payload at the iova. `bin/omamobile
+   capture` already pulls stock dmesg; add a kprobe on the function that rings
+   the VII doorbell, or an `LD_PRELOAD` on the HAL's `ioctl` in the vendor
+   chroot (the HAL is 33 MB and its `Hal::Create` is the shortest path).
+2. Record whether that command's `code` is the element's `+8` u16, and whether
+   `+12` is the 0x35614856 word the one earlier capture showed. Those two
+   fields are the only ones the AP has never varied correctly (U467).
+3. Capture the reply: `code` and `retval` from
+   `struct edgetpu_vii_response_element` (word2's low 16 bits, words 4-5).
+4. If the capture needs a stock boot, it needs slot A and the owner's explicit
+   go, a fresh NV backup afterwards (stock rewrites `efs`, `persist`,
+   `modem_userdata`), and no `--set-active` on the 7 Pro without the runbook.
