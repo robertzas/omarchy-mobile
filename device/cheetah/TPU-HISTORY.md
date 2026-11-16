@@ -124,6 +124,38 @@ service will answer, and the reply's words give its layout instead of a guess.
 No TPU power-up and no reboot were spent on it; the gate is untouched.
 
 
+## 2026-11-15 (U479: the tachyon service is reachable over binder; createSession needs a real parcel)
+
+U478's client, run against the registered service, resolved it:
+
+```
+== getService ==
+  reply txn: code 0 flags 0 data 32 offsets 8
+getService try 0: rc 0 handle 1
+[ 28] 00000003 (3)
+object @4: type 1936206469 handle/ptr 1
+acquire(handle 1): rc 0
+== createSession (code 1) ==
+```
+
+So the binder wall that stopped U235 and U459 — no service, `BINDER_VERSION`
+EINVAL, a chroot-private binderfs — is **gone**: `servicemanager` on
+`/dev/vndbinder` returns a handle for
+`com.google.edgetpu.tachyon.IComputeService/default`.
+
+`createSession` then produced **no reply** within the client's 12 s bound when
+sent with an empty config. The service survived the empty-parcel createSession (still running), so the call did not crash it: the service waits for a well-formed SessionConfig (and likely the TPU fd) before it answers.
+
+A3 is therefore half done: resolution works, the request does not. The next
+run must send the real `SessionConfig`, and the reply's words are where its
+layout should be read from, not guessed. The service's `setupCommandQueue` /
+`setupResponseQueue` calls also tell us it expects the TPU queue fds, so A4
+(the boot with the TPU powered and the GXP map held) is the natural place to
+supply them.
+
+No TPU power-up and no reboot were spent on any of this; the gate is untouched.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
