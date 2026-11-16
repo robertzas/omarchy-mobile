@@ -117,7 +117,8 @@ firmware validates the element's buffer address against
 The delegate's working element differs from ours in `word9 = 2` and
 `in.size = 0x80`. Test `TSWEEP_W9=2` on our page (and, in a second boot, the
 same with `TSWEEP_SIZE=0x80`). If either prints a type, the field is the gate
-on the input. In parallel (offline), read the parser around `0x41a8` to name
+on the input. Tested 2026-11-16: `TSWEEP_W9=2` still gates and prints type 0
+(U507), so the words are not it. In parallel (offline), read the parser around `0x41a8` to name
 `word3`, `word9` and `word11` from the code instead of by bisection.
 
 ### R-b: the firmware-side saved buffer or global scratch

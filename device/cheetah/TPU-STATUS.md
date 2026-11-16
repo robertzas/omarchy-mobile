@@ -21,6 +21,11 @@ What remains: the element's own fields. The delegate's working element has
 `word9 = 2` and `in.size 0x80` where ours has `word9 = 0` and `0x1000`; the
 parser around the validator (`0x41a8`) names what word3/word9/word11 select.
 That is the next one-boot test and the next offline read.
+- **`word9 = 2` does not open it.** With the delegate's word in place (the
+  driver's `vii-elem` confirms it), the answer is still `0xf000009`, type 0
+  (U507). The element words are closed as the explanation; what remains is the
+  translation the firmware's read uses (PASID/VCID/domain) or a firmware buffer
+  reached through `[this+0x214]`.
 
 ## 2026-11-16 (rev 98: adopt closed, vtable located, the gate narrowed to how the firmware reaches the buffer)
 

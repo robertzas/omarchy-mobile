@@ -164,3 +164,5 @@ vtable's constructor — plan R-c.
   `word9 = 2`, ours 0. Run `TSWEEP_W9=2` (tool knob to add) on a `0xFF` page,
   one boot, and read the parser around `0x41a8` for what word3/9/11 select.
   The gate's own line is the pass signal: any type other than 0.
+  Tested: `TSWEEP_W9=2` still gates, type 0 (U507). Next: the translation the
+  firmware's read uses (PASID/VCID/domain), or `[this+0x214]` as the real input.

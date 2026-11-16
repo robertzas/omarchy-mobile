@@ -42,6 +42,16 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U507: word9 = 2 is not the gate either)
+
+One boot, `TSWEEP_W9=2` with `TSWEEP_FILL=255`. The driver's `vii-elem` shows
+the word landed (`... ffffe000 00000002 00001000 00000000`), and the firmware
+still answered `rsp 0x2 0x0 0xf000009 0x100165cd` with the gate line and type
+0. Setting the delegate's `word9` on our page changes nothing, so the remaining
+element words are not what keeps the firmware from seeing the bytes. The open
+question is the translation the firmware's read uses: the descriptor is
+validated in-window and reaches the gate, yet the parse sees zeros.
+
 ## 2026-11-16 (U506: a coherent payload mapping changes nothing)
 
 One boot, one submission, `TSWEEP_MAPFLAGS=512` (`EDGETPU_MAP_COHERENT`,
