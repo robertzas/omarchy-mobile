@@ -159,8 +159,14 @@ one fact that changes the next experiment.
 - Chroot `/var/lib/omamobile-tpu/chroot`, CP3A HAL 33,448,672 B.
 - Payloads in the chroot's `/vendor/etc/`: `hal-sync.bin`, the `setup-hal-t*`
   family, `setup-t1-vec.bin`, and the 48-file `sweep/` directory.
-- `omamobile-tpu.service` is active and holds the boot's power-up; the phone is
-  in its normal state, on the charger at the owner's 50 % limit.
+- `omamobile-tpu.service` is active, but as of 2026-11-15 19:27 the boot's power-up
+  was spent by the U475 manual client, so `omamobile-tpu --json` shows
+  `spent:true` and a zero `fw_info` until the next reboot. That is expected.
+- **The modem is down and has been since 2026-11-14T08:08** (stale bring-up
+  latch; a single recovered start did not reach ONLINE and re-armed it). Do not
+  restart it in the same boot; its next attempt needs a fresh boot, attended,
+  with the log streamed. `TPU-STATUS.md` carries the exact lines.
+- The phone is on the charger at the owner's 50 % limit.
 - Offline artifacts: `logs/tpu/handler_asm.txt`, `logs/tpu/fw/…`,
   `logs/tpu/ghidra/`.
 

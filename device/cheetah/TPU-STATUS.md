@@ -40,6 +40,25 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (phone state after U475, and the modem fault found while checking it)
+
+The U475 boot was clean for the TPU: masked unit, manual client, `power-up ok`,
+one group, no fault, unit unmasked and restarted (`active`). Because the manual
+client took the boot's one power-up, `omamobile-tpu --json` now reports
+`spent:true`, `transport:"unknown"` and a zero `fw_info` until the next reboot —
+expected, not a fault.
+
+**The modem has been skipped at every boot since 2026-11-14T08:08:33** (the
+latch names boot `0a5526cd-…`): `omamobile-modem-start` reports "the last
+bring-up never reached ONLINE; skipping the modem". Removing
+`/var/lib/omamobile/modem-bringup-started` and starting the unit once (the
+AGENTS.md recovery) got as far as CPIF creating `rmnet29`, `umts_loopback`,
+`umts_dm0`, `umts_router`, `umts_rfs0`, `umts_ipc0`, `umts_ipc1` and
+"cpif_probe: done", but the profile did not reach ONLINE and the latch is set
+again. No modem-up marker, no UFS error-handler pass, `omamobile-sitd` not
+running. Per AGENTS.md the modem is not restarted again in the same boot; the
+next step is a fresh boot with the bring-up attended and its log streamed.
+
 ## 2026-11-15 (U475: the element code is not the gate's type; the log's %d is a constant)
 
 One boot, masked unit, manual client. `codesweep` set the element's u16 code at
