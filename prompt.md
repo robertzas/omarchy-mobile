@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 100.** Read `AGENTS.md`, then
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 100). Live status:
+**2026-11-16, rev 101.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 101). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
 `device/cheetah/TPU-HISTORY.md` (U-log; U500-U504 are this session's).
 
@@ -186,3 +186,15 @@ vtable's constructor — plan R-c.
   the remapped-data pool (TPU 0x10000000, physical `tpu-ctx@91e00000`) may
   extend past `0x11000000`; if so, an allocation there is readable. Otherwise
   the on-device DRAM path has to be implemented in the driver.
+
+
+## 10. Rev 101: the type moved (U512-U513)
+
+- At in.addr `0x9205c000` the firmware prints `type 255`; every host IOVA
+  prints 0. The parse path reads the firmware's own address space.
+- A 0x42 marker in the KCI scratch did not appear there: that address is
+  mapped memory but not the scratch (the physical base was computed without
+  the real `POOL_MEM_OFFSET`).
+- Next (R-e): print `shared_mem_paddr`, `POOL_MEM_OFFSET` and the scratch's
+  `tpu_addr` from the driver, rebuild only `janeiro`, push, and redo the
+  marker test at the exact physical address.

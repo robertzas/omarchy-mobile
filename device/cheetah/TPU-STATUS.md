@@ -1,6 +1,22 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 101: the type moved; the scratch is not where the constants said)
+
+- **First non-zero type from a synthesized element.** At in.addr
+  `0x9205c000` the firmware prints `type 255` and answers `0xad`; host IOVAs
+  print 0. The firmware does read its own address space (U512).
+- **But not our scratch there.** Filling the KCI scratch with a payload whose
+  field 1 is 0x42 and submitting the same address still prints 255: the
+  address is mapped, but the scratch is elsewhere (U513).
+- The `0x9205c000` value came from adding `FW_SIZE_MAX` to `tpu-ctx` without
+  the real `POOL_MEM_OFFSET`/`shared_mem_paddr`, so the next step is to print
+  those from the driver, not infer them.
+
+The `rsp ... 0xad` with the gate line is a normal rejected command; the
+`0xad` without a gate line (below `0x11000000`) is the validator's rejection.
+Two different `0xad`s, do not conflate them.
+
 ## 2026-11-16 (rev 100: the element address is a firmware VA; host pages cannot be it)
 
 Four more boots and one offline read after rev 99.

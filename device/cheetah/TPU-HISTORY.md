@@ -42,6 +42,28 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U513: the marker test proves the scratch is not at the computed physical address)
+
+The scratch was filled with `hal-sync.bin` plus zero padding and byte 27
+(field 1) set to 0x42 (`od` confirms `00 42 30`). At in.addr `0x9205c000` the
+firmware still printed type 255, so it did not read the scratch there: the
+address is mapped in the firmware's address space and holds a 0xFF-filled
+region, but the KCI scratch is elsewhere. The computation
+(`0x91e00000 + 0x100000 + (tpu - 0x10000000)`) used the pool constants
+without the real `POOL_MEM_OFFSET` and the real `shared_mem_paddr`, so it is
+not trustworthy. The next step is to print those two values from the driver
+rather than infer them.
+
+## 2026-11-16 (U512: the first non-zero type from a submitted element)
+
+At in.addr `0x9205c000` (in the firmware's 32-bit window, above the low MMIO)
+the firmware answers `rsp 0x0 0x0 0xad 0x0` and prints "Setup is not done yet
+received a command of type 255", while every host-IOVA address prints type 0.
+So the firmware's parse path does read its own address space and the type is
+not pinned at 0; the zeros at `0xffffe000`/`0xffed3000` are host memory it
+cannot see, not a broken parser. That is the first evidence in the whole
+bring-up that the gate's type can move.
+
 ## 2026-11-16 (U511: the device-DRAM ioctl is not built, and the lower bound is the HSI0 MMIO base)
 
 `EDGETPU_ALLOCATE_DEVICE_BUFFER` (`_IOW(0xED, 19, u64)`) returns -1 (ENOTTY):

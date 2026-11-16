@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 100): **the transport, the firmware load, the kernel
+Status (2026-11-16, rev 101): **the transport, the firmware load, the kernel
 driver and the userspace channel work; the firmware still refuses every
 in-range command with status 9 and no model has run. No inference is claimed.**
 
@@ -128,6 +128,16 @@ same with `TSWEEP_SIZE=0x80`). If either prints a type, the field is the gate
 on the input. Tested 2026-11-16: `TSWEEP_W9=2` still gates and prints type 0
 (U507), so the words are not it. In parallel (offline), read the parser around `0x41a8` to name
 `word3`, `word9` and `word11` from the code instead of by bisection.
+
+### R-e (next): name the firmware's VA-to-PA map
+
+The driver knows `etmdev->shared_mem_paddr` and `EDGETPU_POOL_MEM_OFFSET`; a
+one-line `etdev_info()` in `edgetpu_iremap_pool_create()` and in the
+`kci_scratch` debugfs handler prints them with the scratch's `tpu_addr`. With
+those three numbers the scratch's physical address is exact, and a marker
+payload tells whether the firmware reads physical memory (VA=PA) or an offset
+mapping. Build just the `janeiro` module, push it, one boot. Do not infer the
+address from `0x91e00000 + 0x100000` again (U513).
 
 ### R-b: the firmware-side saved buffer or global scratch
 
