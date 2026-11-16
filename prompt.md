@@ -129,7 +129,8 @@ app/HAL ──fd──> IComputeService/default ──> libtachyon_core ──> 
 - A3: `tools/tpu-tachyon-client.c` (bionic, `libedgetpu_tachyon.google.so`)
   as an **app UID** (10123): root is refused ("The client is not an app"), and
   a privileged session then needs `com.google.edgetpu.IEdgeTpuAppService/default`
-  started on `/dev/vndbinder`. U480.
+  **on the system domain** (`/dev/binder`, `SYS_LP`; U481), whose
+  `userIsAuthorized` then wants the framework's `package_native`. U480/U481.
 - A4: with the TPU powered, `gxp-stock.ko` loaded and `gxp-tpu-connect`
   holding the map (U228), run A3 and read the cmdq. Pass: an element we did
   not write (record its 48 bytes and payload) or a handler line.

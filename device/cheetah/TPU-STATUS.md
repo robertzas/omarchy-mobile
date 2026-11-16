@@ -40,6 +40,25 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U481: the system-domain chain reaches createSession; package_native is the wall)
+
+The chain now runs the U452/U453 way: system `servicemanager` on `/dev/binder`,
+and power, vendor, tachyon, the patched app service (CP3A V3, sha `96696acd…`)
+and DBA all on that domain with `SYS_LP`. The client is the restored
+`tools/tpu-tachyon-client.c` as app UID 10123.
+
+With the app service present, `TachyonComputeService_create` finds the tachyon
+service in 2 ms and `createSession` gets past the caller-UID gate. The app
+service's `userIsAuthorized` (code 7) then takes **5006 ms** and answers
+`Internal: Failed to connect to package_native.`; the tachyon call takes
+5009 ms and returns exception -8, service 13. The unprivileged session is refused too; `createSession` still reaches the app service's `userIsAuthorized`, which waits 5 s for `package_native`, a framework service this userspace does not run. The next step is to bypass that check in the app service (as its `getEdgeTpuFd` already is) or to provide a package_native stub.
+
+So route A's remaining blocker is now named twice: the app service's device fd
+call (already patched in `nocheck`) and its authorization call, which expects
+the framework's `package_native`. Neither is the firmware gate; the TPU has not
+been powered this boot and no reboot was taken.
+
+
 ## 2026-11-15 (U480: the tachyon C API is the client; the HAL needs the app service)
 
 The direct `libtachyon_core` route is closed by its own code: its
