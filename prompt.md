@@ -162,10 +162,12 @@ one fact that changes the next experiment.
 - `omamobile-tpu.service` is active, but as of 2026-11-15 19:27 the boot's power-up
   was spent by the U475 manual client, so `omamobile-tpu --json` shows
   `spent:true` and a zero `fw_info` until the next reboot. That is expected.
-- **The modem is down and has been since 2026-11-14T08:08** (stale bring-up
-  latch; a single recovered start did not reach ONLINE and re-armed it). Do not
-  restart it in the same boot; its next attempt needs a fresh boot, attended,
-  with the log streamed. `TPU-STATUS.md` carries the exact lines.
+- **The modem's NV checksum mismatch (a mark of the 2026-11-14 stock boot) is
+  fixed:** a fresh read-only backup into
+  `~/omamobile-backups/nv/cheetah-20261115-postg0` (7 partitions, all SAME,
+  each copy verified against a second read) supplied the `SHA256SUMS` now
+  installed as `/etc/omamobile/modem-nv.sha256`. The modem started and stayed up (ACTIVE=active). The backup is private
+  (IMEI): never commit or share it.
 - The phone is on the charger at the owner's 50 % limit.
 - Offline artifacts: `logs/tpu/handler_asm.txt`, `logs/tpu/fw/…`,
   `logs/tpu/ghidra/`.

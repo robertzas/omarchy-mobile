@@ -40,6 +40,19 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (the modem's NV checksum mismatch is resolved)
+
+The modem profile's refusal was `efs differs from the backup (NV changed since;
+take a fresh backup)` — the expected mark of the 2026-11-14 stock boot, which
+rewrites `efs`, `persist` and `modem_userdata`. A fresh read-only backup was
+taken to `~/omamobile-backups/nv/cheetah-20261115-postg0` (7 partitions, 657
+MiB, each chunk verified against a second read; `--check` reports all seven
+SAME) and its `SHA256SUMS` installed as `/etc/omamobile/modem-nv.sha256`, which
+is the profile's reference file. The modem started and stayed up (ACTIVE=active).
+
+The backup is private (it holds the IMEI and radio calibration): never commit,
+upload or paste it. The path is recorded here; the hashes are not.
+
 ## 2026-11-15 (phone state after U475, and the modem fault found while checking it)
 
 The U475 boot was clean for the TPU: masked unit, manual client, `power-up ok`,
