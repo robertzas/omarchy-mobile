@@ -40,6 +40,34 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U486: route A is closed — the vendor core's session constructor returns UNIMPLEMENTED)
+
+The A4 boot from U485 held every part of the map (`tpu-hold`, `gxp-stable.ko`,
+`gxp-tpu-connect 1 300 nowake`: wakelock 0, create_group 0, finalize 0,
+allocate_vd 0, `map_tpu_mbx_queue -> 0`) and the TPU answered on the wire
+(`OPEN_DEVICE ret 0`, KCI 9/10/21/7, mailbox IRQs). The client ran as uid
+10123 on the system-domain chain with the app service patched twice (`nocheck`
+and `authok`), so neither the caller-UID gate, `package_native`, nor the queue
+map is in the way.
+
+`createSession` still returns **12**: the AIDL call reports exception -8,
+service 12. That 12 is absl's `UNIMPLEMENTED`, and it is the core's own answer:
+the service's `createSession` calls `TachyonCore_CreateClientSession` with a
+`0x58`-byte config (`com.google.edgetpu.tachyon-service` at `0x83dc`), and the
+core library contains the internal that logs `InternalCreateClientSession is
+not implemented.` The missing
+`TachyonComputeSessionConfig_setGetFdsResponseCallback` (absent from both
+CP3A libraries) is a real artifact mismatch, but it is not the primary cause:
+the map is held and the call still fails before any queue callback exists.
+
+**Route A is therefore closed on this vendor image.** The stock service
+registers, the C API reaches it, and its session constructor is a stub. No
+amount of binder, app-service or GXP work changes that. The producer has to be
+the other one the vendor image carries: the DBA compiler path
+(`libdarwinn_dba_hal_runtime.so`, `Hal::CreatePredictor`), which is documented
+in §2.6 and has never been driven from this port.
+
+
 ## 2026-11-15 (U485: the A4 retry — the missing /dev/edgetpu symlink, then the map)
 
 U484's precondition failed on a trivial detail: a fresh boot has `/dev/janeiro`

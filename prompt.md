@@ -121,7 +121,23 @@ one group, all `type 0`). Never sweep a field and read it.
 
 ## 4. The routes
 
-### A (primary): the Tachyon compute session
+### A (closed, U486): the Tachyon compute session
+
+This route is **closed**: the stock service registers and the C API reaches
+it, but its `createSession` calls `TachyonCore_CreateClientSession`, which
+returns 12 (`UNIMPLEMENTED`) from the `InternalCreateClientSession` stub,
+even with the queue map held and the app-service gates patched. The notes
+below are the record; do not spend another boot on it.
+
+### C (primary): the DBA compiler path
+
+`com.google.edgetpu.dba-service` links `libdarwinn_dba_hal_runtime.so`, the
+only vendor code that performs the firmware's one-time setup
+(`Hal::CreatePredictor`). C1 inventories its `IDevice`/`ICompilation` AIDL;
+C2 drives the compile path with `/vendor/etc/model.tflite` on a boot with
+the TPU powered and the map held; C3 captures the setup element and runs the
+model. U404/U486.
+
 
 Every piece exists and one step was never taken: create a session and hand it
 the TPU's command/response queues, then watch the TPU cmdq for the producer's
