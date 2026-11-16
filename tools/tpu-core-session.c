@@ -69,6 +69,7 @@ static void putdec(long v) {
 int main(int argc, char **argv) {
   void *h;
   long (*set_status)(int);
+  long (*start)(void);
   long (*create)(void *, size_t, void **);
   unsigned char cfg[0xb8];
   void *sess = 0;
@@ -81,15 +82,21 @@ int main(int argc, char **argv) {
   put("dlopen "); puthex((unsigned long)h); put("\n");
   if (!h) return 1;
   set_status = (long (*)(int))dlsym(h, "TachyonCore_SetNpuManagerStatus");
+  start = (long (*)(void))dlsym(h, "TachyonCore_Start");
   create = (long (*)(void *, size_t, void **))dlsym(
       h, "TachyonCore_CreateClientSession");
   put("set_status "); puthex((unsigned long)set_status); put("\n");
+  put("start "); puthex((unsigned long)start); put("\n");
   put("create "); puthex((unsigned long)create); put("\n");
   if (set_status) {
     rc = set_status(1);
     put("set_status -> "); putdec(rc); put("\n");
   }
   for (i = 0; i < sizeof(cfg); i++) cfg[i] = 0;
+  if (start) {
+    rc = start();
+    put("start -> "); putdec(rc); put("\n");
+  }
   if (create) {
     rc = create(cfg, sizeof(cfg), &sess);
     put("create -> "); putdec(rc); put("\n");

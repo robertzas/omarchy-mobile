@@ -42,7 +42,7 @@ sets `+0x159`/`+0x158` is the open item. No inference.
 
 ## 2026-11-15 (U487: C1 inventory — the DBA service and the model)
 
-`core/cheetah/TPU-PLAN.md` route C starts from the vendor component that can
+`device/cheetah/TPU-PLAN.md` route C starts from the vendor component that can
 perform the firmware setup, `libdarwinn_dba_hal_runtime.so` (`Hal::CreatePredictor`),
 driven by `com.google.edgetpu.dba-service` (86,120 B). The AIDL surface the
 service links is visible in its dynamic symbols: `IDevice`, `IDeviceSession`,
