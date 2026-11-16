@@ -4,7 +4,11 @@
 As of 2026-11-15 (rev 44), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run
-on the TPU and no inference is claimed.** U460 found the setup type: the element's `+12` word is the command type. Code 0, code 1 and code 256 (`+9=1`) all hit the gate; with `+12=1` the first element answered `9/0x14140000`, the second `9/0xf000009`, and the log had one `type 0` gate line (the second). The setup handler is reached; its payload/global scratch is rejected with `0x14140000`. The next is the setup payload's scratch table and the `+0x159` completion. U456 measured the real KCI
+on the TPU and no inference is claimed.** U462 refuted rev 44's `+12` type and its `0x14140000` status, and U464
+closed the payload-type class with six payloads in one power-up. U465 found
+the only `+0x159` setter (`0x100c1d12 strb r2, [r3]`) at the end of the setup
+handler, which starts at `0x100c16c0` after all; the next is the command type
+that reaches it. U456 measured the real KCI
 OPEN_DEVICE (`mailbox_map 0x2 priv 1 vcid 1 first 1`, ret 0) and it does not
 open the gate: rev 78's first_open hypothesis is refuted. U457 closed KCI 6:
 class 14, 15 and 16 all answer 14 (UNAVAILABLE), so that door has no setup
@@ -35,6 +39,45 @@ bypass the gate, and a crafted 32-field flatbuffer still parses as type 0.
 Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
+
+## 2026-11-15 (U464/U465: six payloads, one power-up, all gated; the setter found and the entry corrected)
+
+U464 ran the `seq` sweep on a unit-free boot for the first time: masked unit,
+reboot, `modprobe janeiro`, then one group and one power-up with six payloads —
+the A17 HAL's genuine 128-byte type-5 command (`hal-sync.bin`) and our scratch
+payload in types 0, 1, 3 and 5 in the HAL's exact layout, plus the rev-83
+control. The run was clean end to end: `fd 3`, `wakelock -> 0`, `create_group
+-> 0`, `finalize -> 0`, six `map_buffer -> 0` at `0xfffff000` down to
+`0xffffa000`, six elements, one `power-up ok` (`GSA state=2`). **All six
+answered `code 9`, `retval 0`, and the firmware logged `type 0` six times.**
+That closes the payload-type class of hypotheses: the gate is firmware state,
+and no byte of the element or the flatbuffer selects it. Two tool facts from
+the run: the node's major is dynamic (501, not 505), and the driver's
+`vii-elem` dumps come from a kworker and can appear after the responses, so
+read the response lines for the result. The unit was unmasked and started
+again afterwards; the phone is in its normal state.
+
+U465 went back to the firmware's own code and corrected two rev-84
+conclusions. **The setup handler starts at `0x100c16c0`**, not `0x100c16f0`:
+the vtable entry `0x100c16f1` is an interior pointer 0x31 bytes into the body
+(`push.w` at `0x100c16c0`, `mov r4, r0` at `0x100c16d6`), which is why Ghidra
+reported that it could not decompile the address it was given. And **the
+`+0x159` setter exists**: `0x100c1d12 strb r2, [r3]` with `r2 = 1` and `r3 =
+this + 0x159`, at the end of the handler. Rev 84's "no store exists" came from
+scanning instruction text for `#0x159`; the address is built by `addw r3, r4,
+#0x159` three instructions earlier. The surrounding code names the state:
+`+0x158` is setup mode, `+0xd0` a step index 0..2 compared with the count at
+`+0x3c` (3 resets it), `+0x159` is setup complete, and the object is 0x2f8
+bytes. When the handler runs it calls `0x100be104`, then `0x100bd45c`,
+`0x100baa30` and `0x100c15d0`, notifies `[this+0x1f0]`'s `vtable+0x24` with
+`r1 = 0x16`, and only then sets the flag. No `bl` in the image targets the
+handler, `0x100bd614`, `0x100bccd4` or `0x100b9c20`: the whole setup path is
+reached through vtables, so the remaining unknown is the numeric command type
+that indexes the handler's table (`0x100e5398`/`0x100e54bc`). Three other log
+lines are the pass signal, since only the handler can print them: `Setup is
+already done, yet received another setup command.`, `No global scratches were
+provided in setup command.`, and `Global scratch is too small to for fallback
+array allocator, %u bytes needed.` No setup, no model, no inference.
 
 ## 2026-11-15 (U462/U463: the gate is state, not the element type; the boot unit owns the power-up)
 

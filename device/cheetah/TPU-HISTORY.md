@@ -17935,3 +17935,77 @@ Without `seq` the binary falls through to its HAL path and prints
 its own knob list, so `SEQ_CODE`, `SEQ_T10`, `TYPE12` and `SEQ_HOLD` do not
 reach the target yet; the defaults (code 1, `+10` 0x0b, `+12` 0, hold 3 s) are
 what would run.
+
+### U464: six payloads, one power-up, all gated (2026-11-15)
+
+The first `seq` sweep with every precondition met. `systemctl stop` +
+`mask omamobile-tpu`, reboot, `modprobe janeiro`, wait for `/dev/janeiro`
+(`501,0` this boot, not 505), bind-mount the chroot's `/dev` and `/proc`, then
+one `edgetpu-run-seq seq` run with six files: `hal-sync.bin` (the A17 HAL's
+genuine 128-byte type-5 command) and our scratch payload in types 0, 1, 3 and 5
+in the HAL's exact layout, plus `setup-t1-vec.bin` (the rev-83 control).
+
+Result, all in one group and one power-up:
+
+```
+seq: fd 3
+seq: wakelock -> 0
+seq: create_group -> 0
+seq: finalize -> 0
+seq: ... 128 map_buffer -> 0 dev 0xfffff000
+seq: ... 256 map_buffer -> 0 dev 0xffffe000 ... 0xffffa000
+seq: rsp 1 0x1 0x0 0xf000009 0x100165cd 0x0 0x0
+... six responses, all code 9, retval 0
+edgetpu janeiro: power-up ok: ... GSA state=2
+edgetpu janeiro: ERR vii_handler_layer.cc:247 - Setup is not done yet received a command of type 0.   (x6)
+```
+
+The firmware logged `type 0` for all six, including the HAL's own command. That
+closes the payload-type class: the `%d` is firmware state, and no element or
+flatbuffer byte selects it. The `vii-elem`/`vii-payload iova` dumps arrive from
+a kworker and can be printed after the responses; read the `rsp` lines for the
+result. The unit was unmasked and started again after the run.
+
+Tool facts: the TPU node's major is dynamic (501 here, 505 earlier), so wait
+for `/dev/janeiro` instead of hardcoding a major; `tpu-exec.py` needs `R`
+exported and takes the mode word before the files.
+
+### U465: the handler is 0x100c16c0, and the setter is at 0x100c1d12 (2026-11-15, offline)
+
+Rev 84 said the setup handler's real entry was `0x100c16f0` and that no store
+sets `+0x159`. Both are wrong, and both errors came from trusting a scan over
+instruction text:
+
+- The function starts at **`0x100c16c0`** (`push.w {r4-r8,sb,sl,fp,lr}`;
+  `mov r4, r0` at `0x100c16d6`). The vtable entry `0x100c16f1` is an interior
+  pointer 0x31 bytes into the body, which is why a decompile started at
+  `0x100c16f0` uses `r4` before assigning it and fails.
+- The setter is **`0x100c1d12 strb r2, [r3]`**, `r2 = 1`, `r3 = this + 0x159`,
+  at the end of the handler. The address is built at `0x100c1d0e` by
+  `addw r3, r4, #0x159`; a scan for the literal `#0x159` in stores cannot see
+  it.
+
+The state around it: `+0x158` = setup mode, `+0xd0` = step index compared with
+the count at `+0x3c`, `+0x159` = setup complete, object size 0x2f8
+(`memset` in the constructor `0x100b9c20`). The handler, when it runs, calls
+`0x100be104`, then `0x100bd45c`, `0x100baa30` and `0x100c15d0`, calls
+`vtable[0xb0](this, 1)`, notifies `[this+0x1f0]`'s `vtable+0x24` with
+`r1 = 0x16` and the argument `{0x100bccd9, this}`, and sets `+0x159` only if
+that returns 0. The completion path `0x100bd614` clears `+0x158`, resets
+`+0xd0` at index 3, and installs the global scratch list at
+`[this+0x214]+0x148` (a virtual `+0xc` must return 14..16, then a virtual
+`+0x14` maps it). The three-step executor is `0x100bccd4`.
+
+The three fixed addresses the handler compares vtable slots against
+(`0x100b882d`, `0x100b883d`, `0x100b884d`) are the default no-op
+implementations: the code skips the call when the slot equals one and calls it
+otherwise (`0x100b9c7a` shows `cmp`/`bne`/`bx r2` with `r1 = 0`).
+
+No `bl` in the image targets the handler, `0x100bd614`, `0x100bccd4` or
+`0x100b9c20`. The setup path is reached only through vtables, so the one
+unknown left is the numeric command type that indexes the handler's table
+(`0x100e5398`/`0x100e54bc`). The pass signal is one of the handler's own lines:
+`Setup is already done, yet received another setup command.` (`0x100f00fc`),
+`No global scratches were provided in setup command.` (`0x100f0138`),
+`Global scratch is too small to for fallback array allocator, %u bytes needed.`
+(`0x100f00ac`). No setup, no model, no inference.

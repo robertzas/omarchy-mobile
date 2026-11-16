@@ -1,64 +1,74 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 84): **the transport and the firmware are up; the
-one-time setup gate is still closed, and no model has run. No inference is
-claimed.** Rev 83's "the setup is the element's `+12` type" is **refuted by
-the U461 log**: the element with `+12=1` still produced the firmware's own
-`Setup is not done yet ... type 0` line, and the `0x14140000` rev 83 read as a
-status is the response element's six **reserved** bytes — the real `retval`
-was 0. The setup payload itself is now confirmed byte-for-byte against the
-firmware's `ImageConfig`: its three scratch ranges are exactly the image's
-three IOMMU mappings. The A17 HAL's real 128-byte command was decoded from the
-driver's own dump, and its union byte sits at table `+7`, not `+8`; the
-firmware still printed type 0 for it, so **the gate's `%d` is not the
-payload's union type**. The real setup handler entry is `0x100c16f0` (the
-Ghidra work used `0x100c16c0`, 0x30 bytes early), it appears in two vtables,
-and the only literal-offset store to the setup read is a constructor
-(`0x100ba2b8`) that clears it. Rev 78's producer (KCI OPEN_DEVICE) is
-refuted. The three open routes are listed in §4; the first is offline.
+Status (2026-11-15, rev 85): **the transport, the firmware load and the whole
+userspace chain work; the firmware's one-time setup gate is closed and no model
+has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. The
+setup handler starts at **`0x100c16c0`**, not `0x100c16f0`: the vtable entry
+`0x100c16f1` points 0x31 bytes into the body, which is why Ghidra reported
+"could not decompile" a function whose entry it never had. And `+0x159` **is**
+set by firmware code — `0x100c1d12 strb r2, [r3]` with `r2 = 1`,
+`r3 = this + 0x159`, at the end of that handler. The rev-84 "no store exists"
+conclusion came from scanning instruction text for `#0x159`; the store is
+`strb r2, [r3]` with `r3` materialised by `addw r3, r4, #0x159` three
+instructions earlier.
+
+The rest of rev 84 stands, and U464 now proves the main part of it: six
+payloads — the A17 HAL's own command and our scratch payload in type 0, 1, 3
+and 5 plus the rev-83 control — sent in **one group and one power-up**, all
+answered `code 9`, and the firmware logged `type 0` six times. The gate is
+firmware state; the payload's bytes do not select it.
+
+That leaves exactly one unknown: **which command type reaches the setup
+handler**. The gate only guards ordinary VII commands; a handler that sets
+`+0x159` exists, and it runs a three-step sequence. So the setup is a command
+the firmware knows and the AP has not yet produced, and the work is to find its
+type (§4) and send it (§5).
 
 Kernel `7.3.0-rc6-omamobile-push1-g7e980b090d87-dirty`, slot B (marked
 successful, U416). CP3A firmware `b7dc1f6a…` (1,039,168 B, sha256
-`7ea9100f…`), CP3A HAL (33,448,672 B). Battery at the owner's 50 % limit, on
-the charger. **This boot's TPU power-up is held by `omamobile-tpu.service`'s
-`tpu-hold`**; a manual client is the second opener (see §5 R2).
+`7ea9100f…`), CP3A HAL (33,448,672 B). On the charger at the owner's 50 %
+limit. `omamobile-tpu.service` is active and holds the boot's power-up; a
+manual client must mask it and reboot (§6 R2).
 
 ## 0. How this plan runs
 
 - **One change per boot.** Name the result before the next boot.
 - **One TPU power-up per boot.** The first `/dev/edgetpu` opener powers the
-  island; a second open wedges the PSM (U381). `omamobile-tpu.service` opens it
-  at boot and holds it, so a manual experiment needs the unit masked **and**
-  the module loaded by hand (U463, R2). `omamobile-tpu --gate/--json` is
-  KCI-only and safe.
-- **The firmware's own log is the oracle.** A refused VII command prints
-  `Setup is not done yet received a command of type 0`; a real setup step must
-  print a *different* line (or none). `mailbox_attached`, a `viiq` group and
-  KCI return 0 are transport facts, not setup.
+  island; a second open wedges the PSM (U381). The boot unit is the first
+  opener, so a manual experiment masks it, reboots and `modprobe janeiro`
+  (U463, §6 R2).
+- **The node's major is dynamic.** U464 saw `501,0`; earlier boots saw
+  `505,0`. Never hardcode it — wait for `/dev/janeiro` from devtmpfs.
+- **The firmware's log is the oracle.** A refused VII command prints
+  `Setup is not done yet received a command of type 0`. A setup attempt that
+  reaches the handler prints one of the three other lines in §4.2 (`Setup is
+  already done…`, `No global scratches…`, `Global scratch is too small…`).
+  `mailbox_attached`, `viiq` and a KCI return of 0 are transport facts.
 - **Evidence, not narrative.** Every claim names a U-record, a file line or a
   command output. Logs are in `logs/tpu/` (gitignored, private).
-- **No blind sweeps.** Element codes, KCI 15/16, the scalar sweeps and the
-  flatbuffer-shape sweep are exhausted (U273-U277, U375-U380, U455). A new
-  attempt needs a measured string, a caller and a bounded hypothesis.
-- **Owner gates.** Slot A, `--set-active`, every flash and every
+- **No blind sweeps.** Element codes, `+10`, `+12`, KCI 6/15/16, the scalar
+  sweeps and the flatbuffer-shape sweep are exhausted (U273-U277, U375-U380,
+  U455, U464). A new attempt needs a measured string, a caller and a bounded
+  hypothesis.
+- **Owner gates.** Slot A, `--set-active`, every flash, and every
   bootloader/radio/`devinfo`/`persist`/`efs*`/`modem*`/`vbmeta` write stay
   per-step human gates (AGENTS.md §1). This session's authorization covers
   reboots, slot-B `push`, the firmware path under
   `/usr/lib/firmware/updates/` and the private vendor chroot.
-- **Stop the modem before every reboot** (`systemctl stop omamobile-modem`),
-  and **announce the screen** before a reboot or a display change.
+- **Stop the modem before every reboot**, and **announce the screen** before a
+  reboot or a display change.
 - **Containment.** Every userspace call is bounded by `timeout`; the chroot's
   `/dev`, `/proc` and `/sys` are bind-mounted and `/dev/edgetpu -> janeiro`.
 
-## 1. Target and the stacks
+## 1. The stack
 
 ```
 model (TFLite delegate / stock HAL / DBA runtime)
         |  create device, map buffers, register graph, invoke
         v
-mainline drivers/edgetpu (janeiro.ko) -- loads the firmware; no setup send
-        |  /dev/janeiro (505:0), /dev/edgetpu link
+mainline drivers/edgetpu (janeiro.ko) -- loads the firmware; sends no setup
+        |  /dev/janeiro, /dev/edgetpu link
         v
 GSA / Trusty loads the A32; firmware edgetpu-janeiro.fw
         v
@@ -68,18 +78,18 @@ Janeiro TPU (gs201), one power-up per boot
 | Stack | What it does now |
 | --- | --- |
 | CP3A HAL `libdarwinn_hal.so` | creates a group, finalizes, sends the runtime's type-5 sync, gets the gate |
-| DBA runtime `libdarwinn_dba_hal_runtime.so` | loads, waits for a client; its `VirtualDevice::Setup` is the same sync |
+| DBA runtime `libdarwinn_dba_hal_runtime.so` | same per-cluster sync |
 | TFLite delegate (system binder, `TPU_LP=$SYS_LP`) | gets the fd through the patched app service, sends the same sync, gets the gate |
 | Tachyon / GXP | chain up; the cheetah A17 core's `createSession` is a stub (U443) |
-| `edgetpu-run` (ours) | the only producer that can send arbitrary elements and payloads |
+| `edgetpu-run` (ours) | the only producer that can send arbitrary elements and payloads (`seq` mode) |
 
 ## 2. Verified facts
 
-### 2.1 Transport (proven)
+### 2.1 Transport
 
 - The CP3A firmware loads through GSA/Trusty and powers up on our kernel:
-  `power-up ok`, `loaded prod firmware (1.0 925724637)`, KCI 11 → 0,
-  `fw_info=b7dc1f6a…` (U407).
+  `power-up ok: … GSA state=2`, `loaded prod firmware (1.0 925724637)`,
+  KCI 11 → 0, `fw_info=b7dc1f6a…` (U407, U464).
 - `EDGETPU_CREATE_GROUP` (`0x4014ed06`), event registration (`0x4008ed05`) and
   finalize (`0xed08`) return 0; `OPEN_DEVICE ret 0`, `mailbox_attached 1`
   (U404, U408, U428).
@@ -88,32 +98,31 @@ Janeiro TPU (gs201), one power-up per boot
 - The real OPEN_DEVICE is sent correctly (`mailbox_map 0x2 priv 1 vcid 1
   first 1 state_ret 0`) and does not open the gate (U456).
 
-### 2.2 The gate (proven)
+### 2.2 The gate
 
-- Every VII command is refused before dispatch with
+- Every ordinary VII command is refused before dispatch with
   `Setup is not done yet received a command of type 0` (KCI 9 /
-  `FAILED_PRECONDITION`), for our elements, the HAL's, the delegate's and the
-  DBA's.
+  `FAILED_PRECONDITION`): ours, the HAL's, the delegate's and the DBA's.
 - The gate reads the payload first: an unmapped payload iova is a firmware
   Data Abort and reload (U455), so an unmapped iova is never a probe.
-- The `%d` is **not** the payload's union type: the HAL's own genuine type-5
-  command prints 0 (U462), and the element's `+12` word does not change it
-  (U461/U460: the `+12=1` element still gated).
-- The response's `retval` is 0 for the gate. The `0x14140000` rev 83 read as a
-  new status is bytes 12-15 of `struct edgetpu_vii_response_element`, i.e. the
-  six `reserved` bytes; `0xf000009` was the low half of a stale/garbage
-  padding word, not a status. Do not read padding as a status again.
+- The `%d` is **not** the payload's union type. U464 sent six payloads in one
+  power-up — `hal-sync.bin` (the HAL's genuine type-5 command) and our scratch
+  payload in types 0, 1, 3 and 5 in the HAL's layout, plus the rev-83 control —
+  and the firmware logged `type 0` for all six, each answering `code 9`,
+  `retval 0`. The element's `+12` word does not change it either (U460/U461).
+- The response's `retval` is 0 for the gate. `0x14140000` is bytes 12-15 of
+  `struct edgetpu_vii_response_element`, i.e. the six `reserved` bytes;
+  `0xf000009` was a stale padding word. Never read padding as a status.
 
-### 2.3 The setup payload (U462, verified against the firmware)
+### 2.3 The setup payload
 
 `tools/tpu-setup-payload.py` writes the A17 HAL builder's layout: root table,
 13-slot setup table, field 2 a vector of 16-byte `{addr, size}` scratch
 entries, field 3 a vector of 64-byte resources. `out/tpu/setup-t1-vec.bin`
-(sha256 `43fd05ec…`) has the length at 156 and the entries at 160.
-
-The three ranges are **exactly** the firmware image's `ImageConfig` mappings.
-`mobile-firmware.h` fixes the header at `0x400` and the config at `0x560`,
-`CONFIG_TO_SIZE(a) = (1 << (a & 0xFFF)) << 12`:
+(sha256 `43fd05ec…`) has the length at 156 and the entries at 160. The three
+ranges are **exactly** the firmware image's `ImageConfig` mappings
+(`mobile-firmware.h`: header `0x400`, config `0x560`,
+`CONFIG_TO_SIZE(a) = (1 << (a & 0xFFF)) << 12`):
 
 | TPU address | host phys | config word | size |
 | --- | --- | --- | --- |
@@ -121,137 +130,146 @@ The three ranges are **exactly** the firmware image's `ImageConfig` mappings.
 | `0x11000000` | `0x18290000` | `0x18290004` | 64 KB |
 | `0x11010000` | `0x1cc00000` | `0x1cc00004` | 64 KB |
 
-So the payload names the right regions with the right sizes. The builder also
-has `--hal-layout`, which puts the union type where the real HAL does (a u8 at
-table `+7`, the vector uoffset at `+8`, the union at `+12`).
+`--hal-layout` puts the union type where the real HAL does (a u8 at table
+`+7`, the vector uoffset at `+8`, the union at `+12`); the HAL's own 128-byte
+command decodes as root 20, vtable 10, fields `[8, 7, 12]` (U462).
 
-### 2.4 The HAL's real command (U462)
+### 2.4 The setup handler and its state machine (U465, offline)
 
-The driver's payload dump of the A17 HAL's 128-byte type-5 sync decodes as a
-valid FlatBuffer:
+All addresses are the firmware's link addresses (image base `0x10000000`,
+header `0x1000`).
 
-```
-root uoffset 20; vtable 10: size 10, object 18, fields [8, 7, 12]
-  field 0 @+8  uoffset 48 -> 76  (empty vector)
-  field 1 @+7  u8 = 5           (the union type, in the padding)
-  field 2 @+12 uoffset 12 -> 44 (table: one vector of {0xfff00000, 0x100000})
-```
+| Address | What it is |
+| --- | --- |
+| `0x100c16c0` | **the setup handler's entry** (`push.w {r4-r8,sb,sl,fp,lr}`; `mov r4, r0` at `0x100c16d6`). The vtable's `0x100c16f1` is an interior pointer, 0x31 bytes in. |
+| `0x100c1d12` | **the only setter**: `strb r2, [r3]` with `r2 = 1`, `r3 = this + 0x159` |
+| `0x100c1c8a` | if `+0x158` (setup mode): production check, then `bl 0x100be104` (the work), `0x100bd45c`, `0x100baa30`, `0x100c15d0`, then `vtable[0xb0](this, 1)` |
+| `0x100c1ce2` | if `+0x3c > 1`: notify `[this+0x1f0]` `vtable+0x24` with `r1 = 0x16`, arg `{0x100bccd9, this}`; if it returns 0, set `+0x159` |
+| `0x100bd9b8` | the gate consumer: `+0x159 == 0` → log `Setup is not done yet … type %d` and return 9; else clear `+0x159` and run the scratch install |
+| `0x100bd614` | the setup completion: `+0x158 = 0`; if `+0xd0 == 3` → `+0xd0 = 0` and return; if `+0x159` → the scratch path (list at `[this+0x214]+0x148`, a virtual `+0xc` must return 14..16, then a virtual `+0x14` maps it) |
+| `0x100bccd4` | the three-step executor: lock `this+0xd4`; if `+0x158 != 0` and `+0xd0 != 3` → `vtable+0xc0`, then `0x100bbd88`, `0x100bc268`, `0x100bc304`, each `(this, +0xd0)` |
+| `0x100b9c20` | the object's constructor: `memset(this, 0, 0x2f8)` |
 
-This is the schema to copy for any new command, and it shows that a 4-byte
-slot layout (`--type-field 1`) puts the type byte at `+8`, where the firmware
-looks for the vector. It does not explain the gate (the real command gated
-too), but it removes "our flatbuffer is malformed" as a class of hypothesis.
+Readings, all from the disassembly:
 
-### 2.5 The setup handler (U462, offline)
-
-- The consumer `FUN_100bd9b8` returns 9 while `*(char *)(this + 0x159)` is
-  clear; when set it consumes the global scratch list at
-  `*(this + 0x214) + 0x148` and accepts a size class of `0xe..0x10` (U455).
-- The **real entry is `0x100c16f0`**: its Thumb pointer `0x100c16f1` is in two
-  vtables at `0xe5410` and `0xe54e4`, among ~56 handler pointers. Ghidra
-  decompiled `0x100c16c0`, which is 0x30 bytes early and does not decompile;
-  that is why no caller or table was ever found.
-- The only literal-offset store to `+0x158` in the whole image is the
-  constructor at `0x100ba2b8`, `strh.w r7, [r4, #0x158]` with `r7 = 0`, next
-  to `str.w r7, [r4, #0x15c]`: it **clears** the word. No `movw rX, #0x159`
-  or `#0x158` store exists. The setter therefore uses a computed offset or a
-  struct copy, and a byte-pattern scan cannot find it.
+- `+0x158` is **setup mode** ("a setup batch is in progress"), `+0xd0` is the
+  **step index** (0..2; 3 means done and is reset to 0), `+0x3c` is the step
+  count, and `+0x159` is **setup complete**. The object is 0x2f8 bytes.
+- The strings sit at `0x100efefc` (`Setup is not done yet received a command of
+  type %d.`), `0x100f00ac` (`Global scratch is too small to for fallback array
+  allocator, %u bytes needed.`), `0x100f00fc` (`Setup is already done, yet
+  received another setup command.`), `0x100f0138` (`No global scratches were
+  provided in setup command.`). The last three are only reachable from a
+  command that reaches the handler, so they are the pass signal to look for.
+- The handler compares three vtable slots against fixed addresses
+  (`0x100b882d`, `0x100b883d`, `0x100b884d`) and skips the call when they are
+  equal. The pattern at `0x100b9c7a` is `cmp`/`bne`/`bx r2` with `r1 = 0`: the
+  three addresses are the **default (no-op) implementations**, and the code
+  calls the override only when it differs. That is the ordinary optional-hook
+  idiom, not a test double.
+- No `bl` in the image targets `0x100c16c0`, `0x100bd614`, `0x100bccd4` or
+  `0x100b9c20`: the entire path is reached through vtables only. The command
+  type is therefore delivered by a table index, and the index has to be read
+  out of the dispatcher (§5 N1b), not guessed.
 
 ## 3. Refuted (do not repeat)
 
-- **The element `+12` is the command type (rev 83).** Refuted: the `+12=1`
-  element printed the same gate line, and a real type-5 command prints type 0
-  (U461/U462). `+12` is a reserved word; 1..200 just changes garbage in the
-  response padding.
-- **`0x14140000` is a setup error (rev 83).** It is response padding; `retval`
-  is 0.
+- **The element `+12` is the command type.** U461/U462/U464: the `+12=1`
+  element and the HAL's genuine command both gate as `type 0`.
+- **`0x14140000` is a setup error.** It is response padding; `retval` is 0.
 - **KCI 6 is the setup channel.** Zero, 16/4096-byte, descriptor and
   class-14/15/16 payloads answer 14 (`UNAVAILABLE`) (U441, U457).
-- **The KCI OPEN_DEVICE sets the setup flag.** It is sent with
-  `first_open=1` and accepted; the gate stays (U456).
+- **The KCI OPEN_DEVICE sets the setup flag.** `first_open=1` accepted; the
+  gate stays (U456).
 - **The DBA service or the runtime's `Setup` sends the setup.** Both send the
   same per-cluster sync (U440, U451).
 - **The A17 Tachyon core produces it.** `createSession` is a stub (U443).
 - **The app-service permission blocks the delegate.** Patched; the delegate
   reaches the firmware and gates (U453).
 - **The element `+10` byte, the element code, or the flatbuffer shape selects
-  setup.** All swept (U273-U277, U375-U380, U455).
-- **`adopt_running_fw` keeps a pre-Linux setup.** GSA reports state 0
-  (INACTIVE) at probe; there is nothing to adopt (U236/U237).
-- **A KCI code sweep will find it.** KCI 0-14, 15/16, 17-31 measured; only
-  25/26/27 are `FAILED_PRECONDITION`, and all are gated consumers (U454).
+  setup.** All swept; U464 closes the payload-type class of hypotheses.
+- **`adopt_running_fw` keeps a pre-Linux setup.** GSA reports state 0 at probe
+  (U236/U237).
+- **The setter does not exist.** Wrong (rev 84): it is `0x100c1d12`.
+- **The handler starts at `0x100c16f0`.** Wrong (rev 84): it starts at
+  `0x100c16c0`; `0x100c16f0` is inside the body.
 
-## 4. Program
+## 4. The open question, and the two ways to answer it
+
+The gate refuses ordinary commands while `+0x159` is 0. The handler that sets
+`+0x159` is `0x100c16c0` and no `bl` reaches it, so it is dispatched by a
+vtable slot. The missing datum is the mapping **command type → that slot**.
+
+- **N1b (offline, cheap): read the dispatcher.** Find the code that indexes the
+  table containing `0x100c16f1` (the tables at `0x100e5398` and `0x100e54bc`).
+  Concretely: scan the image for literal-pool words equal to the table bases
+  (`0x100e5388`..`0x100e5580`), disassemble the functions that load them, and
+  read the index arithmetic and the comparison constant. The gate's own log
+  format takes the type as an argument, so the same dispatcher is likely to
+  compare it against a small constant — that constant is the answer.
+- **N5 (owner-gated): the stock oracle.** Capture the exact bytes stock's HAL
+  sends first (TPU-STOCK-ORACLE.md). This settles it without inference and is
+  still the fallback if N1b does not converge.
+
+N3 (the kernel's parsed `ImageConfig`) stays worth one boot: if the parse is
+shifted, the firmware's mappings are wrong even though its code runs, and the
+scratch install would fail after the gate opens. It is now second in line.
+
+## 5. Program
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
-| N1 | Offline: decompile `0x100c16f0` and the vtables at `0xe5398`/`0xe54bc` | the handler's inputs, and the vtable index that dispatches setup |
-| N2 | One boot: `edgetpu-run-seq` with four payloads | a firmware line other than the gate |
-| N2a | One boot: the four-payload `seq` sweep on a unit-free boot (U463 preconditions) | each element's response and the firmware line per payload |
-| N3 | Offline+one boot: dump the kernel's parsed `ImageConfig` | the three mappings present, with the header's sizes |
-| N4 | One boot: the winner from N1/N2, alone | setup accepted; then G1 |
+| N1a | Offline: the handler, the setter, the state machine | **done, U465**: entry `0x100c16c0`, setter `0x100c1d12`, flags and step index named |
+| N1b | Offline: the dispatcher's table index and type constant | the numeric command type that reaches `0x100c16c0` |
+| N2 | One boot: send that type, alone, with the scratch payload | one of the three handler lines in §2.4, not the gate |
+| N3 | Offline build + one boot: the kernel's parsed `ImageConfig` | the three mappings present with the header's sizes |
+| N4 | One boot: the setup followed by the HAL's sync | no gate line; VII accepted |
 | N5 | Owner-gated stock oracle | the exact setup bytes stock sends |
-| G1 | After setup: sync/register a graph | no gate line; VII accepted |
+| G1 | After setup: register a graph and invoke | no gate; VII accepted |
 | G2 | First inference | model output matches the CPU reference |
 | G3 | Product path | `omamobile-tpu --selftest` exits 0; package ships |
 
-### N1: the handler and its dispatch (offline, next)
+### N1b: the dispatcher (offline, next)
 
-1. Ghidra: `DumpSetupHandler.java` already marks Thumb at `0x100c16c0` and
-   decompiles; change the entry to **`0x100c16f0`** and the range to
-   `0x100c16f0..0x100c1988`.
-2. Decompile the functions that read the vtables at `0xe5388`..`0xe5578`; the
-   vtable containing `0x100c16f1` is the dispatch object. Its index in the
-   table is the command number.
-3. Find the `+0x159` setter through the decompiler (a store whose address is
-   `this + 0x158/0x159` from a register), not by byte scan.
-4. **Pass:** the setup trigger (a KCI/VII code, a boot step, or a field copy)
-   and the exact object fields. **Stop:** if the image builds the table at
-   load, record the relocation and fall back to N2/N3.
+1. Scan for `ldr rX, [pc, #N]` literal words in `0x100e5300..0x100e5700`; the
+   hit's address tells which function references a table.
+2. Disassemble those functions and find the index: the table load is usually
+   `ldr r3, [base, rIdx, lsl #2]`, with `rIdx` bounded by a count and compared
+   against a small constant.
+3. Cross-check with the gate: `0x100bd9b8` is called with the type in `r1`
+   (`0x100d4d78(…, type, …)`), so its caller has the type in a register — the
+   same caller indexes the table.
+4. **Pass:** a numeric type. **Stop:** if the table is built at load from a
+   descriptor, record the descriptor's address and go to N5.
 
-### N2: the four-payload sweep (one boot)
+### N2: the first typed setup attempt (one boot)
 
-`tools/edgetpu-run.c`'s new `seq` mode sends one element per payload file, in
-one group and one power-up, and stays alive so the driver's dump can read the
-mappings. Payloads on the phone in `/vendor/etc/`:
-
-| file | what it is | what a change would mean |
-| --- | --- | --- |
-| `hal-sync.bin` | the A17 HAL's own 128-byte type-5 command | if the gate's `%d` becomes 5, the `%d` is the payload type |
-| `setup-hal-t1.bin` | our scratch payload in the HAL's exact layout, type 1 | a different line means the layout, not the type, was wrong |
-| `setup-t1-vec.bin` | the rev 83 payload (control) | the gate, as before |
-| `setup-hal-t5.bin` | our scratch payload, type 5, HAL layout | the gate, unless 5 is the setup type |
-
-**Pass:** any firmware line other than `Setup is not done yet`. **Stop:** a
-reset, a Data Abort, or the door stops answering. **Rollback:** reboot.
+Use §6 R2, then send the N1b type with `setup-hal-t1.bin` (the payload whose
+scratch ranges are verified). **Pass:** the firmware prints
+`Setup is already done…`, `No global scratches…` or `Global scratch is too
+small…`, or no gate line at all. **Stop:** a Data Abort, a reset, or the door
+stopping. **Rollback:** reboot; the island re-powers at the next first open.
+Then N4: the same boot, the HAL's sync after the setup, expecting VII to be
+accepted instead of `FAILED_PRECONDITION`.
 
 ### N3: the kernel's `ImageConfig`
 
-Add a read-only debugfs file that prints `privilege_level`,
-`num_iommu_mapping` and each `{tpu_addr, size, phys}` the driver parsed, and
-compare it with §2.3. If the parse is shifted, the firmware's global scratch
-may be unmapped even though its code runs; that would make the gate a symptom
-of a bad load, not a missing command. This is one kernel build, no phone
-change until the module is replaced and the phone rebooted.
+A read-only debugfs file that prints `privilege_level`, `num_iommu_mapping`
+and each `{tpu_addr, size, phys}` the driver parsed (`CONFIG_TO_SIZE`), compared
+with §2.3. One kernel build; the phone only sees a new module and a reboot.
 
-### N4/N5: after N1-N3
+### N5 and G1-G3
 
-N4 runs the single winning step alone. N5 (`TPU-STOCK-ORACLE.md`) stays last:
-it needs a debuggable stock build or a second phone, and the 2026-11-14
-attempt was a `user` build with no adb root. Do not ask for slot A without
-one.
-
-### G1-G3
-
-G1: with setup accepted, the delegate's sync must stop gating; register a
-small graph and read `viiq`. G2: a real TPU-compiled model through the
-delegate, compared with the CPU reference; only then writes
+N5 is the owner-gated oracle (TPU-STOCK-ORACLE.md): it needs a debuggable stock
+build or a second phone, and the 2026-11-14 attempt was a `user` build with no
+adb root. G1: with the setup accepted, the delegate's sync must stop gating;
+register a small graph and read `viiq`. G2: a real TPU-compiled model through
+the delegate, compared with the CPU reference; only then write
 `/var/lib/omamobile/tpu-setup-proven`. G3: `omamobile-tpu --selftest`, the
-package test, `TPU-STATUS.md`/`TPU-HISTORY.md`/`prompt.md`, the package
-version and `docs/DEVICES.md`; run `tools/pr-check`; no identifiers or vendor
-blobs.
+package test, `TPU-STATUS.md`/`TPU-HISTORY.md`/`prompt.md`, the package version
+and `docs/DEVICES.md`; `tools/pr-check`; no identifiers or vendor blobs.
 
-## 5. Runbooks
+## 6. Runbooks
 
 ### R0: read-only baseline
 
@@ -275,10 +293,9 @@ tools/phone-ssh 'sync; systemctl reboot'
 
 ### R2: the experiment precondition (U463 — read this before any boot test)
 
-`omamobile-tpu.service` is the **only** loader of `janeiro` (the module is
-blacklisted in `vendor/modprobe.d/omamobile-tpu.conf`) and its `tpu-hold` owns
-the boot's single power-up. A manual client must therefore be the first
-opener:
+`omamobile-tpu.service` is the **only** loader of `janeiro` (blacklisted in
+`vendor/modprobe.d/omamobile-tpu.conf`) and its `tpu-hold` owns the boot's
+single power-up. A manual client must therefore be the first opener:
 
 ```sh
 tools/phone-ssh 'systemctl stop omamobile-tpu; systemctl mask omamobile-tpu'
@@ -290,41 +307,48 @@ tools/phone-ssh 'R=/var/lib/omamobile-tpu/chroot; mountpoint -q $R/dev || mount 
 ```
 
 After the experiment: `systemctl unmask omamobile-tpu; systemctl start
-omamobile-tpu`. A hand `mknod /dev/janeiro c 505 0` without `modprobe` gives a
-node with no driver: the open returns a fd, then `wakelock` and
-`create_group` return -1 (U463). Do not read that as a firmware failure.
+omamobile-tpu`. A hand `mknod` without `modprobe` gives a node with no driver:
+the open returns a fd, then `wakelock` and `create_group` return -1 (U463).
+Do not read that as a firmware failure.
 
-### R3: the `seq` sweep (one boot, R2 done)
+### R3: the `seq` sweep (one boot, R2 done) — as executed in U464
 
 ```sh
 R=/var/lib/omamobile-tpu/chroot; export R   # tpu-exec.py reads R
-TPU_TIMEOUT=30 \
+TPU_TIMEOUT=40 \
 PRELOAD="/system/lib64/libnosid.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so" \
 TPU_UID=0 TPU_GID=0 \
   /root/tpu-exec.py run /vendor/bin/edgetpu-run-seq seq \
-  /vendor/etc/hal-sync.bin /vendor/etc/setup-hal-t1.bin \
-  /vendor/etc/setup-t1-vec.bin /vendor/etc/setup-hal-t5.bin
+  /vendor/etc/hal-sync.bin /vendor/etc/setup-hal-t0.bin \
+  /vendor/etc/setup-hal-t1.bin /vendor/etc/setup-hal-t3.bin \
+  /vendor/etc/setup-hal-t5.bin /vendor/etc/setup-t1-vec.bin
 dmesg | grep -aE 'vii-elem|vii-payload iova|Setup is not done|No global|too small|already done' | tail -40
 ```
 
+Observed (U464): `fd 3`, `wakelock -> 0`, `create_group -> 0`, `finalize -> 0`,
+six `map_buffer -> 0`, six elements, six responses `code 9`, `retval 0`, six
+gate lines `type 0`, one `power-up ok`. The `vii-elem` dumps come from a
+kworker and can appear after the responses; read the response lines for the
+result and the dump lines for the mapping.
+
 `tpu-exec.py` takes the mode word and then the files: `... edgetpu-run-seq seq
-FILE...`. Without `seq` the binary falls through to its HAL path, which opens
-`/dev/edgetpu` and reports `status: 13` (U463). `tpu-exec.py` also builds a
-clean environment and passes only its own knob list, so `SEQ_CODE`,
-`SEQ_T10`, `TYPE12` and `SEQ_HOLD` do not reach the target yet; the defaults
-(code 1, `+10` 0x0b, `+12` 0, hold 3 s) are what runs. Add them to its list
-before relying on them.
+FILE...`. Without `seq` the binary falls through to its HAL path and reports
+`create device status: 13` (U463). `tpu-exec.py` rebuilds the environment from
+its own knob list, so `SEQ_CODE`, `SEQ_T10`, `TYPE12` and `SEQ_HOLD` do not
+reach the target; the defaults (code 1, `+10` 0x0b, `+12` 0, hold 3 s) are what
+runs. Add them to its list before relying on them.
 
 ### R4: Ghidra (laptop)
 
 ```sh
 /opt/ghidra/support/analyzeHeadless /tmp/ghidra-tpu proj \
   -import logs/tpu/fw/edgetpu-janeiro.fw -processor ARM:LE:32:v7 \
-  -scriptPath logs/tpu/ghidra -postScript DumpSetupHandler.java
+  -scriptPath logs/tpu/ghidra -postScript DumpSetupHandler2.java
 ```
 
-Set the entry to `0x100c16f0` first (§N1). The raw image is base
-`0x10000000`, header 0x1000, vector table at file 0x1000.
+Use **`0x100c16c0`** as the entry and `0x100c16c0..0x100c1d50` as the range.
+Capstone is faster for the "which instruction touches offset X" questions and
+is what found the setter.
 
 ### R5: build the runner (laptop)
 
@@ -340,20 +364,22 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
   < out/tpu-client/edgetpu-run-seq
 ```
 
-`-nostdlib` needs the vendor chroot's bionic and the two vendor libs; without
-them the link fails on `syscall`, `write`, `dlsym` and `Darwinn*`.
+## 7. Decisions and do-not-repeat
 
-## 6. Decisions and do-not-repeat
-
-- **Do not read a VII response's `reserved` bytes as a status.** Use
-  `seq`, `code` and `retval` from `struct edgetpu_vii_response_element`.
-- **Do not call `+12` the setup type.** It is reserved; the gate's `%d` is
-  firmware state, not the payload's union type.
-- **Do not decompile `0x100c16c0`.** The handler entry is `0x100c16f0`.
-- **Do not run a manual client while `omamobile-tpu.service` is active.** It
-  owns the boot's power-up; mask it, reboot, `modprobe janeiro` (U463).
-- **Do not `mknod` the TPU node instead of loading the module.** A node with
-  no driver opens but fails the wakelock and the group (U463).
+- **Do not read a VII response's `reserved` bytes as a status.** Use `seq`,
+  `code` and `retval`.
+- **Do not call `+12` the setup type**, and do not re-run a payload-type
+  sweep: U464 closed it with six payloads in one power-up.
+- **Do not decompile `0x100c16f0` as an entry.** The function is
+  `0x100c16c0`.
+- **Do not scan instruction text for `#0x159` to find the setter.** It is
+  `strb r2, [r3]` with the address built by `addw`. Scan for the `addw` and
+  read the next few instructions.
+- **Do not run a manual client while `omamobile-tpu.service` is active**; mask,
+  reboot, `modprobe janeiro` (U463).
+- **Do not `mknod` the TPU node instead of loading the module** (U463).
+- **Do not hardcode the node's major.** It was 505 on one boot and 501 on
+  another (U464).
 - **Do not pass the payload files without the mode word.** `... seq FILE...`.
 - **Do not retry** the element-code sweep, the KCI 6 class sweep, KCI 15/16,
   the `first_open` hypothesis, or the DBA/HAL/Tachyon setup producers.
@@ -365,7 +391,7 @@ them the link fails on `syscall`, `write`, `dlsym` and `Darwinn*`.
   module and reboot.
 - **Document every negative.** A refuted hypothesis is progress.
 
-## 7. References
+## 8. References
 
 - [TPU-STATUS.md](TPU-STATUS.md): the live status, newest first.
 - [TPU-HISTORY.md](TPU-HISTORY.md): the full U-log (evidence, not
@@ -376,6 +402,7 @@ them the link fails on `syscall`, `write`, `dlsym` and `Darwinn*`.
   (`--hal-layout`), `tools/tpu-fwsetup.sh`, `tools/tpu-exec.py`.
 - `tools/tpu-hal-harness.c`, the in-process DBA harness; `tools/tpu-tachyon-run`,
   `tools/tpu-chain-exec.sh`, the vendor chain.
-- `logs/tpu/fw/edgetpu-janeiro.fw` (private), `logs/tpu/ghidra/`.
+- `logs/tpu/fw/edgetpu-janeiro.fw` (private), `logs/tpu/handler_asm.txt`,
+  `logs/tpu/ghidra/`.
 - `~/omamobile-kernel/wt-tpu-stable`, `out-tpu-stable`: the kernel and builds.
 - `/var/lib/omamobile-tpu/chroot`: the CP3A vendor chroot (private).
