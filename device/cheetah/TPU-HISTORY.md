@@ -42,6 +42,49 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-15 (U476: the GXP and KCI surfaces are measured shut; the tachyon session is the route)
+
+Rev 92 re-evaluated the blocker with measurements rather than another sweep.
+
+1. **The GXP route is not missing a driver.** The kernel tree carries our
+   1,892-line `drivers/gxp/gxp.c` bring-up (AUR/CMU/SSMT, firmware parse, GSA
+   authentication, core 0 PSM and start, debugfs), and separately a full port
+   of the stock A17 driver (`~/omamobile-kernel/gxp-stock`, 33 files / 19.6k
+   lines) that completed `GXP_ALLOCATE_VIRTUAL_DEVICE`,
+   `GXP_MAP_TPU_MBX_QUEUE` and the wake (U185, U228). "Needs the vendor gxp
+   driver and does not run on mainline" was stale.
+2. **The stock GXP's TPU interop is allocate/free only.**
+   `gxp-common-platform.c` calls `edgetpu_ext_driver_cmd` with
+   `ALLOCATE_EXTERNAL_MAILBOX` and `FREE_EXTERNAL_MAILBOX` (lines 686, 713,
+   736) and never with `START_OFFLOAD`. `START_OFFLOAD`/`GET_IIF_MANAGER` are
+   unimplemented in our driver and unused by stock, so they are not the gap.
+3. **The `after_map_tpu_mbx_queue` hook is dead code.** It is declared
+   (`gxp-internal.h:268`), called (`gxp-common-platform.c:791`) and never
+   assigned anywhere in the stock source tree, so it is NULL in the stock
+   build.
+4. **KCI parity.** The vendor `janeiro.ko` exports 21 `edgetpu_kci_*` ops
+   (open/close device, join/leave group, `fw_info`, map log/trace buffer,
+   throttling, bus-speed control, tracing level, usage, rkci ack, shutdown),
+   and our driver implements the same set. There is no KCI op to port; the
+   KCI door is closed by symbol comparison.
+5. **The tachyon inventory.** `libedgetpu_tachyon.google.so` exports
+   `TachyonComputeService_create/createSession`,
+   `TachyonComputeSessionConfig_create/setPrivileged`,
+   `TachyonComputeSession_setupCommandQueue/setupResponseQueue/sendCommand`,
+   and `IComputeService::fromBinder`. The service registers
+   `com.google.edgetpu.tachyon.IComputeService/default` (user `system`,
+   oneshot, disabled, class `hal`), and `tools/tpu-binder-client.c` and
+   `tools/tpu-core-session.c` are the existing clients.
+
+**Rev 92's limit, recorded so it is not repeated:** a naive linear Capstone
+`bl` sweep of the firmware finds no caller of the handler and mis-decodes the
+gate's call site at `0x100bd9b8` (it is the `log(-1, file, 0x51e, …)` call,
+not a function entry). Use the Ghidra project in `logs/tpu/ghidra/` with
+entry `0x100c16f0`, not a fresh sweep.
+
+A2 on the live phone (no TPU power-up, no reboot): service binary present, binderfs mounted, servicemanager started; registration: no. No registration line in `/tmp/ts.log`; record the last lines above and do not claim the service. Diagnose before A3 (the chroot binder node, the service's user, or `/dev/gxp`).
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
