@@ -266,6 +266,19 @@ chain and the client) is the next measurement, and it spends the boot's one
 power-up deliberately.
 
 
+## 2026-11-15 (U484: the A4 boot — map held, session result)
+
+Fresh boot, `omamobile-tpu` masked, modem up, battery 50 %. The experiment
+itself loaded `janeiro` (first opener), started `/root/tpu-hold`, loaded
+`gxp-stable.ko`, and ran `gxp-tpu-connect 1 300 nowake`, then the system-domain
+chain (patched app service `authok`) and the restored client as uid 10123.
+
+The queue map was not taken even on the fresh boot, so the session test did not get its precondition; the connect log above is the next thing to explain.
+
+The exact connect and client lines are in the run above; nothing here is
+claimed beyond them. The boot's one power-up was spent by `tpu-hold` as planned.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
