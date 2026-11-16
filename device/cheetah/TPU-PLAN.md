@@ -322,7 +322,7 @@ measured.
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
-| C1 | Offline: inventory `com.google.edgetpu.dba-service`'s `IDevice`, `ICompilation`, `IDeviceSession` AIDL (method codes, config layouts) and the model files in the chroot | a call plan with exact codes and parcel layouts |
+| C1 | Offline: inventory the DBA service's AIDL and models (**done, U487**: five interfaces, `model.tflite` 4.75 MB; `Bp` methods stripped, codes next) | the `onTransact` code table |
 | C2 | One boot: start the DBA service and drive its compile path (`prepareModel`/`createExecution`) with `/vendor/etc/model.tflite`, TPU powered and the map held | `Hal::CreatePredictor` runs; dmesg shows the setup KCI, not gate 9 |
 | C3 | Replay/capture: record the 48-byte setup element and its payload, then run the model | a correct output from a real model |
 

@@ -40,6 +40,31 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U487: C1 inventory — the DBA service and the model)
+
+`core/cheetah/TPU-PLAN.md` route C starts from the vendor component that can
+perform the firmware setup, `libdarwinn_dba_hal_runtime.so` (`Hal::CreatePredictor`),
+driven by `com.google.edgetpu.dba-service` (86,120 B). The AIDL surface the
+service links is visible in its dynamic symbols: `IDevice`, `IDeviceSession`,
+`ICompilation`, `IFencedExecutionCallback` and `IRepeatedExecutionCallback`
+(the `Bn*` classes and `hash` constants for each). `Bp*` method symbols are not
+exported, so the transaction codes have to come from the server's vtable and
+`onTransact`, not from the dynsym table.
+
+Strings in the binary that name method-like operations:
+`close`
+
+Other DBA-related strings (bounded, to show what the service talks about):
+`EdgeTpuCompilation::CreateRepeatedExecution`, `EdgeTpuDeviceSession::ImportHardwareBuffer`, `EdgeTpuDeviceSession::createCompilation`, `EdgeTpuDeviceSession::createCompilationFromFile`, `ExecutionCallback::close`
+
+Model files in the chroot (`/vendor/etc`): `model.tflite` (4,749,998 B),
+`mini-fc-u8.tflite`, `ssd_edgetpu.tflite`, `detect.tflite`,
+`earcheek_classifier.tflite`. C2's first call target is the service's compile
+path with `model.tflite`; the next offline step is to recover the
+`onTransact` code table (the vtable slot order) so a raw-binder client can
+address it, as `tools/tpu-binder-client.c` did for the tachyon service.
+
+
 ## 2026-11-15 (U486: route A is closed — the vendor core's session constructor returns UNIMPLEMENTED)
 
 The A4 boot from U485 held every part of the map (`tpu-hold`, `gxp-stable.ko`,
