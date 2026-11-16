@@ -1,12 +1,14 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 88): **the transport, the firmware load and the whole
+Status (2026-11-15, rev 90): **the transport, the firmware load and the whole
 userspace chain work; the firmware's one-time setup gate is closed and no model
-has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. The
-setup handler starts at **`0x100c16c0`**, not `0x100c16f0`: the vtable entry
-`0x100c16f1` points 0x31 bytes into the body, which is why Ghidra reported
-"could not decompile" a function whose entry it never had. And `+0x159` **is**
+has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. Rev 90 restores it: the handler starts at **`0x100c16f0`**, exactly where the
+vtable entry `0x100c16f1` points (`0x100c16f0 | 1`). `0x100c16f0` opens with
+`push.w {r4-r8, sb, sl, fp, lr}` and `vpush {d8}`, and the bytes at
+`0x100c16c0` are the previous function's tail — which is why Ghidra "could not
+decompile" the entry it was given, and why rev 85 invented an interior pointer
+where there is none. And `+0x159` **is**
 set by firmware code — `0x100c1d12 strb r2, [r3]` with `r2 = 1`,
 `r3 = this + 0x159`, at the end of that handler. The rev-84 "no store exists"
 conclusion came from scanning instruction text for `#0x159`; the store is
@@ -37,6 +39,40 @@ dispatcher and is finished. Patching the firmware is closed: the header's
 `BodyHash` at 0x420 is present and `mobile_firmware_setup_buffer()`
 authenticates whenever `gsa_dev` exists, so the unauthenticated NS branch is
 unreachable. `+9` is closed in both directions (U458/U460).
+
+Rev 89 proves the address mapping and restates the blocker. `0x100eedcc` is a
+real pointer word and resolves to `vii_handler_layer.cc` at file 0xefdcc, so
+`VA = 0x10000000 + file - 0x1000`; the setup-string addresses printed in
+rev 87/88 were 0x1000 high (`0x100efefc` reads `' %lu.'`). The 213 pointer
+words in `0x100ee000..0x100f0400` also show that values in
+`0x100e5xxx..0x100e9xxx` are usually **interior string pointers**
+(`0x100e8139` → `'sub_grap'`), not code, so no code-run detector may accept
+that range without decoding its target. The 26-entry tables stand: their
+targets decode as Thumb and reference `low_level_driver_impl` strings.
+
+The captured producer's element is **byte-identical to ours**: `seq` 0, code 0
+at `+8`, priority `0x0b` at `+10`, iova `0xffdff000`, size `0x80` (U220). No
+element sweep can separate us from the producer, and none is worth a boot. The
+payload is the obsolete pre-Tachyon `RequestAllocation` (root 0x14, vtable
+size 10/18) that the firmware refuses; U188 sent exactly that blob through
+KCI 6 and got `3` (`INVALID_ARGUMENT`); U187 sampled `+32..+47` too. The
+producer that builds the message the firmware wants is the **Tachyon core**,
+whose actor needs the vendor `gxp` driver and does not run on mainline
+(U79-U81, U225). So the remaining work is the handler's payload schema (N6),
+not another AP-side probe.
+
+Rev 90 fixes the handler's address and records one honest limit. The handler the
+vtable enters is **`0x100c16f0`** (a real `push.w {r4-r8,sb,sl,fp,lr}` prologue,
+and `0x100c16f1` is that address with the Thumb bit); `0x100c16c0` is the
+previous function's tail, so rev 85's "interior pointer" was wrong. §2.4, §3 and
+§7 are corrected. The limit: the four setup strings demonstrably print at
+runtime, yet no 4-byte word, no `movw`/`movt` pair under any condition code, and
+no `adr`/`addw` into their page builds their address — while the handler's own
+message (`0x100f008c`, `Only single scalar core context is supported`) *is*
+built by `movw`/`movt`. So the four strings are referenced by a mechanism this
+project has not found; they are **referenced, not unreferenced**, and the search
+is incomplete rather than negative. Everything the AP can send is measured; N6a
+is the only open offline lead.
 
 **Rev 86 adds three measured negatives and one measured fact.** The flatbuffer
 union type does not select the command: types 1-48 all answer `code 9` (U466).
@@ -166,7 +202,7 @@ header `0x1000`).
 
 | Address | What it is |
 | --- | --- |
-| `0x100c16c0` | **the setup handler's entry** (`push.w {r4-r8,sb,sl,fp,lr}`; `mov r4, r0` at `0x100c16d6`). The vtable's `0x100c16f1` is an interior pointer, 0x31 bytes in. |
+| `0x100c16f0` | **the setup handler's entry** (`push.w {r4-r8,sb,sl,fp,lr}` then `vpush {d8}`; the vtable's `0x100c16f1` is this address with the Thumb bit). Readings below use this entry. |
 | `0x100c1d12` | **the only setter**: `strb r2, [r3]` with `r2 = 1`, `r3 = this + 0x159` |
 | `0x100c1c8a` | if `+0x158` (setup mode): production check, then `bl 0x100be104` (the work), `0x100bd45c`, `0x100baa30`, `0x100c15d0`, then `vtable[0xb0](this, 1)` |
 | `0x100c1ce2` | if `+0x3c > 1`: notify `[this+0x1f0]` `vtable+0x24` with `r1 = 0x16`, arg `{0x100bccd9, this}`; if it returns 0, set `+0x159` |
@@ -295,6 +331,44 @@ N3 (the kernel's parsed `ImageConfig`) stays worth one boot: if the parse is
 shifted, the firmware's mappings are wrong even though its code runs, and the
 scratch install would fail after the gate opens. It is now second in line.
 
+## 4b. The producer, restated (rev 89)
+
+Everything AP-side has been compared with the real producer, byte for byte:
+
+| Fact | Evidence |
+| --- | --- |
+| the producer's element is code 0, prio `0x0b`, iova `0xffdff000`, size `0x80` — identical to `seq`'s element | U220, `vii-elem: … 000b0000 … ffdff000 … 00000080` |
+| its payload is a 128-byte `RequestAllocation` (root `0x14`, vtable 10, table 18, fields 48/5/6) | U186/U187 |
+| the firmware refuses it: `error_code=9`, no handler line | U187, U188 |
+| the same 128 bytes through KCI 6 answer `3` (`INVALID_ARGUMENT`) | U188 |
+| the A17 HAL's `SetupFirmware` and the delegate both send that obsolete message | U79, U80 |
+| the Tachyon core's actor, which builds the message the firmware wants, needs the vendor `gxp` driver | U65, U79-U81 |
+| with the vendor `gxp` loaded and core 0 alive, the gate still holds | U225 |
+
+So two routes exist, and only one is open offline:
+
+- **A (tried, blocked):** the vendor GXP path. The U186/U187 runbooks took it as
+  far as `Core 0 is alive!` and `OPEN_DEVICE ret 0`, and the gate still held;
+  one run reset the phone (U219). It stays recorded, not recommended.
+- **B (open, offline): N6, the handler's payload schema.** The handler
+  `0x100c16c0` is a `LowLevelDriverImpl` method and it does parse the payload:
+  its pass lines are about the scratch list, and the completion at `0x100bd614`
+  walks a scratch list at `[this+0x214]+0x148`, requires a virtual `+0xc` to
+  return 14..16, then maps it with `+0x14`. Recover that schema from the code
+  and build the message by hand.
+
+**N6a (offline).** Disassemble `0x100c16c0` and follow the payload pointer: the
+load of the element's iova, the flatbuffer verification, each field offset it
+reads, the vector length check and the size check behind `Global scratch is too
+small to for fallback array allocator, %u bytes needed.`. Record the schema as a
+field table (offset, type, meaning, required). Pass: a builder that reproduces
+the handler's expected message. Stop: if the parse is in a callee that the
+image does not contain, record which and stop.
+
+**N6b (one boot).** Send that message with the producer's exact element (code
+0, priority 11). Pass: one of the three handler lines, or no gate line. Then N4
+(the HAL's sync in the same boot) and G1.
+
 ## 5. Program
 
 | # | Step | Signal that it passed |
@@ -305,7 +379,9 @@ scratch install would fail after the gate opens. It is now second in line.
 | N3 | Offline build + one boot: the kernel's parsed `ImageConfig` | **done, U468**: three secure maps match; one 18 MB NS map found |
 | N3b | One boot: the scratch vector naming `0x12000000`/18 MB | a handler line rather than the gate, once N1b's type is known |
 | N4 | One boot: the setup followed by the HAL's sync | no gate line; VII accepted |
-| N5 | Owner-gated stock oracle | the exact setup bytes stock sends |
+| N5 | Owner-gated stock oracle | the exact setup bytes stock sends (**fallback**; U220 makes it less necessary) |
+| N6a | Offline: the handler's payload schema | a field table the builder reproduces |
+| N6b | One boot: the schema-built message with the producer's element | a handler pass line, not the gate |
 | G1 | After setup: register a graph and invoke | no gate; VII accepted |
 | G2 | First inference | model output matches the CPU reference |
 | G3 | Product path | `omamobile-tpu --selftest` exits 0; package ships |
@@ -487,8 +563,9 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
   `~/.cache/omamobile/toolchain/clang-r596125/bin/clang-22` is x86-64; the
   arm64 image cannot exec it. Build natively: `PATH=$CL/bin make ARCH=arm64
   LLVM=1 O=$KOUT M=drivers/edgetpu modules` (U468).
-- **Do not decompile `0x100c16f0` as an entry.** The function is
-  `0x100c16c0`.
+- **Do not take `0x100c16c0` as the handler's entry.** It is the previous
+  function's tail; the entry is `0x100c16f0`, which the vtable's `0x100c16f1`
+  names exactly (rev 85 was wrong, rev 90 restores it).
 - **Do not scan instruction text for `#0x159` to find the setter.** It is
   `strb r2, [r3]` with the address built by `addw`. Scan for the `addw` and
   read the next few instructions.
@@ -516,6 +593,23 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
   setup string occurs as a 4-byte word, no `movw`/`movt` pair builds one, and
   the image is relocated by GSA. U471/U472 closed this; the scans are wasted
   work.
+- **Do not sweep element headers again.** The real producer's element is code 0,
+  priority `0x0b`, iova `0xffdff000`, size `0x80` — byte-identical to ours
+  (U220). Nothing in the 48 bytes separates us from it.
+- **Do not expect the A17 HAL or the delegate to send the right setup.** Both
+  send the obsolete 128-byte `RequestAllocation` (U79/U80), and KCI 6 with that
+  blob answers `3` (U188).
+- **Do not treat `0x100e5xxx..0x100e9xxx` words as code pointers.** They are
+  mostly interior string pointers (`0x100e8139` → `'sub_grap'`); the mapping is
+  `VA = 0x10000000 + file - 0x1000`, proven by `0x100eedcc` →
+  `'vii_handler_layer.cc'` at file 0xefdcc.
+- **Do not re-run the GXP-only boot expecting setup.** With the vendor `gxp`
+  loaded and `Core 0 is alive!`, the gate held (U225), and one such run reset
+  the phone (U219).
+- **Do not call the four setup strings unreferenced.** They print at runtime.
+  No word, `movw`/`movt` pair (any condition) or `adr`/`addw` builds their
+  address, while the handler's own message is built by `movw`/`movt`, so the
+  mechanism is unknown, not absent. The search is incomplete; say so.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **50 % charge limit stays; stop the modem before every reboot.**

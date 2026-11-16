@@ -40,6 +40,33 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U474: the handler entry is 0x100c16f0, and the message-pointer mechanism is unknown)
+
+Disassembling from the vtable's own target settles the entry: `0x100c16f0` opens
+with `push.w {r4-r8, sb, sl, fp, lr}` and `vpush {d8}`, and `0x100c16f1` is
+exactly that address with the Thumb bit. The bytes at `0x100c16c0` are the
+previous function's tail (`bl 0x100d3e80; b 0x100c15e6; ...`). So rev 85's
+"the handler starts at 0x100c16c0, the vtable points 0x31 bytes in" was the
+error, rev 84's address was right, and Ghidra's "could not decompile" was just
+the wrong entry. The plan's section 2.4, section 3 and its do-not-repeat bullet
+are corrected.
+
+The handler's body reads `[this+0x3c]` (step count), `[this+0xd0]` (step index,
+`3` = batch done), `[this+0x214]+0x150` (scratch context), a cluster-id provider
+at `[this+0x10]` whose virtual `+0xc` returns a count compared against 0xf, 0xd
+and 0x10 to pick masks 6, 0xf and 0x3f, and a per-command array at `[this+0x2c]`
+bit-tested against that bitset. It calls `0x100bd104`, `0x100c1508` and
+`0x100c15c8`, each returning a u16 status tested with `uxth`/`cmp #0`.
+
+Its log call is `log(-1, file, line, message)`: file from a literal pool
+(`0x100efdcc`, `low_level_driver_impl.cc`), message built by `movw`/`movt`
+(`0x100f008c`, "Only single scalar core context is supported"). **But no word,
+no `movw`/`movt` pair under any condition code, and no `adr`/`addw` builds any of
+the four setup strings' addresses** (`0x100eeefc`, `0x100ef0ac`, `0x100ef0fc`,
+`0x100ef138`), and those strings demonstrably print at runtime. That is an
+incomplete search, not a negative: the gate cannot yet be located by its
+message, and the record says so.
+
 ## 2026-11-15 (U472: the class is LowLevelDriverImpl; xref scans and firmware patching are closed)
 
 Every one of the 26 slots' string references resolves to

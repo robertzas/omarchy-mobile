@@ -1,6 +1,6 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 88.** Read this first in a new context, then `AGENTS.md` and
+**2026-11-15, rev 90.** Read this first in a new context, then `AGENTS.md` and
 `device/cheetah/TPU-PLAN.md` (the plan of record, rev 88). The live status is
 `device/cheetah/TPU-STATUS.md` (newest first); the evidence is
 `device/cheetah/TPU-HISTORY.md`.
@@ -94,6 +94,42 @@ one fact that changes the next experiment.
    48-byte element that the driver does not expose. Every AP-side sweep is
    measured. No setup, no model, no inference.
 
+## 0d. What changed in rev 89
+
+1. **The producer's element is ours.** U220's capture decodes as `seq` 0, code 0
+   at `+8`, priority `0x0b` at `+10`, iova `0xffdff000`, size `0x80` — byte for
+   byte what `make_elem(elem, 0, 11, …)` sends. The 48-byte header is not the
+   discriminator, and no element sweep is worth a boot (U473).
+2. **The mapping is proven.** `0x100eedcc` → `vii_handler_layer.cc` at file
+   0xefdcc, so `VA = 0x10000000 + file - 0x1000`. The setup-string addresses in
+   rev 87/88 were 0x1000 high. Words in `0x100e5xxx..0x100e9xxx` are usually
+   interior string pointers (`0x100e8139` → `'sub_grap'`), not code.
+3. **The producer is Tachyon, not the AP.** The A17 HAL's `SetupFirmware` and
+   the delegate both send the obsolete `RequestAllocation` (U79/U80); the
+   firmware refuses it, and KCI 6 with that blob answers `3` (U188). The real
+   message comes from the Tachyon core, whose actor needs the vendor `gxp`
+   driver. Loading it and starting core 0 still left the gate closed (U225).
+4. **So the open work is N6a, offline:** recover the payload schema that
+   `0x100c16c0` parses (its scratch list, the size check behind the
+   `Global scratch is too small…` line, the completion at `0x100bd614`), then
+   build that message and send it with the producer's own element (N6b).
+5. **Every easy route is recorded as closed:** element header, payload type,
+   KCI 6/15/16, `first_open`, firmware patching, static xrefs, and the GXP-only
+   boot. Read `TPU-PLAN.md` §3 and §7 before proposing an experiment.
+6. **The handler's entry is `0x100c16f0`,** not `0x100c16c0`: it opens with
+   `push.w`/`vpush`, and the vtable's `0x100c16f1` is exactly that address with
+   the Thumb bit. `0x100c16c0` is the previous function's tail, so rev 85's
+   "interior pointer" was wrong. Readings: `[this+0x3c]` step count,
+   `[this+0xd0]` step index, `[this+0x214]+0x150` scratch context, cluster masks
+   6/0xf/0x3f from a virtual `+0xc`, validators `0x100bd104`, `0x100c1508`,
+   `0x100c15c8`.
+7. **An honest limit, not a negative:** the four setup strings print at runtime
+   but no word, `movw`/`movt` pair or `adr` builds their address, while the
+   handler's own message *is* built by `movw`/`movt`. The mechanism that
+   references them is unknown; never write "unreferenced".
+8. **Verified:** `tools/pr-check` all-ok; runner builds; no setup, no model, no
+   inference.
+
 ## 1. Current state (2026-11-15 ~19:30)
 
 - Phone on **slot B**, Arch Linux ARM, root over USB SSH; slot marked (U416).
@@ -162,8 +198,10 @@ Every AP-side element field is now measured: `+8` code 0..24, `+9` (U460, and
 nonzero rejected by the reserved-field check), `+10` priority (U469), `+12`
 (U470), the union type 1..48 (U466), the payload (U455), the flatbuffer shape
 (U464). Firmware patching is blocked by GSA authentication. So the next step is
-not another sweep: it is **N5**, the stock oracle, which needs a debuggable
-stock build or a second phone, and is the owner's call.
+not another sweep. The producer is the Tachyon core, whose element is identical
+to ours and whose payload the firmware refuses; the open work is **N6a**: the
+payload schema `0x100c16c0` parses, recovered offline, then sent once (N6b).
+**N5** (the stock oracle) stays as the fallback and needs the owner's go.
 
 ### N3b (one boot): the scratch vector at `0x12000000`
 

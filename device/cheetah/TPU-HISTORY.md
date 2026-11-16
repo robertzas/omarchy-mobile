@@ -18062,6 +18062,89 @@ the worktree at `drivers/edgetpu/janeiro.ko`. The original module file was
 restored on disk after the read (the running kernel keeps the test module until
 the next boot).
 
+### U474: the handler entry is 0x100c16f0 (rev 85 was wrong), and its field map
+
+Offline. Disassembling from the vtable's own target settles the entry:
+`0x100c16f0` opens with `push.w {r4-r8, sb, sl, fp, lr}` and `vpush {d8}`, and
+`0x100c16f1` is that address with the Thumb bit. The bytes at `0x100c16c0`
+belong to the function before it (`bl 0x100d3e80; b 0x100c15e6; …`). So rev 85's
+"the handler starts at 0x100c16c0, the vtable points 0x31 bytes in" was the
+error, rev 84's `0x100c16f0` was right, and the "could not decompile" Ghidra
+reported was simply the wrong entry. This corrects the plan's §2.4 table, its
+status paragraph and its do-not-repeat bullet.
+
+The handler's field map, read from the prologue's body:
+
+| Offset | Use |
+| --- | --- |
+| `[this+0x3c]` | step count; `<= 1` takes the log path |
+| `[this+0xd0]` | step index; `3` means the three-step batch is done, else `0x100bae24(this, 2, 4)` then a virtual `+0xa0` |
+| `[this+0x214]` | the scratch context; `+0x150` is added to a `ldrd` from `[this+0xc]` and passed to virtual `+0x20`, which returns the **cluster bitset** (`sl`) |
+| `[this+0x10]` | the cluster-id provider; its virtual `+0xc` returns a count compared against 0xf, 0xd and 0x10 to pick masks 6, 0xf and 0x3f |
+| `[this+0x2c]`, `[this+0x38]` | the command array and its per-command words, bit-tested with `lsrs r0, r3` |
+| `[this+0xc]`, `[this+0x18]` | a second provider pair used by the completion at `0x100bd614` |
+| `[this+0x218]`, `[this+0x21c]` | the two objects whose virtual `+0x20` returns values the completion compares (`0x1000b7b9`, `0x1000c469`, `0x1000c491`) |
+
+That structure — a count, a cluster bitset, a per-command array and bit tests —
+is the `Firmware setup failed for commands[%d], cluster_id_bitset in hex: %x`
+path U79 found in the HAL, now with the firmware side of it named. The three
+validators the handler calls are `0x100bd104`, `0x100c1508` and `0x100c15c8`,
+each returning a `u16` status that is tested with `uxth`/`cmp #0`.
+
+The log call's shape is now known. At `0x100c1832` the handler runs
+`movw r3, #0x8c; movt r3, #0x100f; movw r2, #0x2c7; ldr r1, [pc, #0x198];
+mvn r0, #1; bl 0x100d3d78` — that is `log(r0 = -1, r1 = file, r2 = line,
+r3 = message)`, with the file from the literal pool (`0x100efdcc`,
+`low_level_driver_impl.cc`) and the message materialised by `movw`/`movt`
+(`0x100f008c`, `Only single scalar core context is supported`). So the
+materialisation pattern is real for messages.
+
+But scanning every `movw`/`movt` pair for the four **setup** addresses
+(`0x100eeefc`, `0x100ef0ac`, `0x100ef0fc`, `0x100ef138`) returns **zero hits**,
+under every condition code, and neither `adr`/`addw` nor a 4-byte word builds
+one either. Those strings demonstrably print at runtime, so they are referenced
+— the mechanism is unknown. Record it as an incomplete search, never as
+"unreferenced": the gate cannot yet be located by its message, and the next
+offline idea has to be a different one (e.g. finding the gate by the element
+field it prints as `type`, not by its string).
+
+### U473: the mapping is proven, the producer's element is ours, and the producer is Tachyon
+
+Offline. The address mapping was proved with a word that is a real pointer:
+`0x100eedcc` resolves to `vii_handler_layer.cc` at file 0xefdcc, so
+`VA = 0x10000000 + file - 0x1000`. That makes the four setup-string addresses in
+the rev-87/88 notes **0x1000 high**: `0x100efefc` reads `' %lu.'`, while
+`0x100eeefc` is `Setup is not done yet received a command of type %d.`
+
+A census of the image explains the earlier confusion. 3,732 words point into
+`0x100c0000..0x10100000`, and 213 into `0x100ee000..0x100f0400`, so pointer
+words are common and the norm is direct. But values in `0x100e5xxx..0x100e9xxx`
+are mostly **interior string pointers**, not code: `0x100e8139` points at the
+bytes `sub_grap` inside a longer string. Any run-detector that treats that range
+as code (as U471's first pass did) will manufacture tables. The 26-entry tables
+at `0x100e4408`/`0x100e44dc` survive that test because every target decodes as
+Thumb and references `low_level_driver_impl` strings.
+
+**The producer's element is byte-identical to ours.** U220's capture:
+
+```
+vii-elem: 00000000 00000000 000b0000 00000000 ffdff000 00000000 00000080
+```
+
+is `seq` 0, code 0 at `+8`, priority `0x0b` at `+10`, iova `0xffdff000` (the
+driver's coherent VII queue), size `0x80` — exactly what `make_elem(elem, 0, 11,
+…)` produces. So the 48-byte header never was the discriminator, and no further
+element sweep can move the gate. U187's `+32..+47` sample and U188's KCI 6 send
+of the same blob (`-> 3`, INVALID_ARGUMENT) close the payload as well.
+
+The producer is the **Tachyon core** (U79/U80: the A17 HAL's `SetupFirmware`
+and the delegate both send the obsolete pre-Tachyon `RequestAllocation`, root
+0x14, vtable 10/18), and its actor needs the vendor `gxp` driver, which mainline
+lacks. U225 already tried the closest thing: with the stock `gxp` module loaded
+and `Core 0 is alive!`, the gate still held. So the open work is the handler's
+payload schema, N6a: what `0x100c16c0` actually parses before it would install
+the scratch list.
+
 ### U472: the class is LowLevelDriverImpl, nothing references the tables, and +9 is untested
 
 Offline. Every one of the 26 slots' own string references resolves to
