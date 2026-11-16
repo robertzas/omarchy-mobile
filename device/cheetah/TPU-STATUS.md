@@ -40,6 +40,27 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U482: the app-service authorization is bypassed; the session's next wall is the device fd)
+
+The app service's `userIsAuthorized` (AIDL code 7) resolves the caller's UID
+and, for an app UID (>= 10000), asks `defaultServiceManager()->getService(
+"package_native")`; with the framework absent it returns the error at
+`0x989c` after **5006 ms**. The binary is stripped but `.rodata` maps 1:1, so
+the string xref led to the check at `0x97b4` (`b.hi 0x9818`, app UIDs to the
+package lookup) and the OK return at `0x988c`.
+
+`out/tpu-client/edgetpu_app_service.authok` (sha256 `30aa8e31…`) changes that
+one instruction to `b 0x988c`, so every caller is authorized without the
+package manager; it is the `nocheck` binary plus 4 bytes, and the original is
+kept as `.authok.bak`. A first install failed with `Text file busy`: the
+running service holds its executable, so it must be killed before the copy
+(and the chain restarted, since tachyon caches the app-service binder).
+
+Result: the call still fails, but now at the next gate rather than in the package lookup; the exact message is in the run output above.
+
+This is a bring-up patch on a vendor binary; the binary is not committed.
+
+
 ## 2026-11-15 (U481: the system-domain chain reaches createSession; package_native is the wall)
 
 The chain now runs the U452/U453 way: system `servicemanager` on `/dev/binder`,
