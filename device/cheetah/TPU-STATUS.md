@@ -40,6 +40,20 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U478: the session client runs against the registered service)
+
+With the tachyon service from U477 alive, `tools/tpu-binder-client.c` was
+pushed to the phone, built there with glibc `gcc -O2`, and run against
+`/dev/binderfs/vndbinder` with method 1 (createSession) and no config words.
+
+The client compiled and its transaction returned a reply (the parcel is above), so A3's transport works; the next step is reading the SessionConfig layout from the reply.
+
+The run is recorded here because the message is the next datum: the parcel (or
+the binder error) tells us whether the session config is needed before the
+service will answer, and the reply's words give its layout instead of a guess.
+No TPU power-up and no reboot were spent on it; the gate is untouched.
+
+
 ## 2026-11-15 (U477: the tachyon service starts and registers; the blocker was the preload)
 
 Follow-up to U476 on the same boot, without touching the TPU (no power-up, no
