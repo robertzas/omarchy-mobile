@@ -40,6 +40,48 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U491: the DBA's own setup is refused; route C is closed for execution)
+
+The DBA compilation path was driven to the setup on a live boot (hold up, chain
+up, `tools/tpu-dba-client compile`). Three results.
+
+1. **The DBA service is a setup producer, and its setup is refused.**
+   `createSession` makes `libdarwinn_dba_hal_runtime` send the per-cluster sync:
+   the chain log has `Sync VII command failed: error_code=9; Firmware setup
+   failed for commands[0], cluster_id_bitset in hex: 0`, the firmware answers
+   `ERR vii_handler_layer.cc:247 - Setup is not done yet received a command of
+   type 0` (KCI 9, 10, 9), and the HAL logs `Non-ok status from HAL: 13`
+   (`EdgeTpuDbaHalService`). Two runs reproduced it. The runtime's `Setup` is
+   therefore the same failed producer as the HAL's and the delegate's: the
+   firmware wants the one-time setup that sets `+0x159`, not this sync. U440's
+   "the DBA sends the same per-cluster sync" now has the firmware's answer.
+2. **The session binder is readable, but the V1 client lib is older than the
+   service.** The 80-byte reply is: status header (exception 0, message length
+   1), then `CreateSessionReturn` {length 72, binder, 4x int64, bool, int32}.
+   `AParcel_readStatusHeader` leaves the message-length word in the parcel and
+   `CreateSessionReturn::readFromParcel` (0x13600) expects a different prefix,
+   so the client skips the word itself and reads the binder at offset 12.
+   `session binder 0` after that. The layout is in `tools/tpu-dba-client.c`.
+3. **The compile request never reached the service.** `createCompilation`
+   (Bp 0x14910, transaction 3: int32 1, `AHardwareBuffer_writeToParcel`,
+   int32 1, empty `CompilationConfig` length 4) needs
+   `android.hardware.graphics.allocator.IAllocator/default`, which the chain
+   did not start: `AHardwareBuffer_allocate` loops forever on the lookup.
+   Starting the stock `android.hardware.graphics.allocator-V2-service` with
+   `/vendor/lib64/hw` on `TPU_LP` registers it, but then the DBA service's
+   `createSession` itself hangs (>180 s) after the earlier failed setups and
+   HAL abort 13; the service is wedged, not a new protocol error. No
+   `ICompilation`, no model, no inference.
+
+**Route C is closed for execution.** The runtime's own setup path is refused
+by the firmware before any compilation can be tied to a working device, and
+the service does not survive repeated failed sessions. The remaining producer
+is route B (a stock kernel's first VII element and payload), which is
+owner-gated and needs a debuggable stock build or a second phone; the
+alternative is a new AP-side producer for the `+0x159`/`+0x158` set, which
+offline RE has not found. Do not run another DBA compile on this boot: the
+service is wedged until a reboot, and a reboot costs the boot's TPU power-up.
+
 ## 2026-11-15 (U490: the tachyon service loads the vendor core; U486's closure stands)
 
 The last open doubt about route A was a system copy of `libtachyon_core.so`

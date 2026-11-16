@@ -1,18 +1,41 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 92.** Read this first, then `AGENTS.md` and
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 92). The live status is
+**2026-11-15, rev 94.** Read this first, then `AGENTS.md` and
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 94). The live status is
 `device/cheetah/TPU-STATUS.md` (newest first); the evidence is
 `device/cheetah/TPU-HISTORY.md`.
 
 **The goal is not met: no model has run on the TPU and no inference is
 claimed.** The transport, the firmware load, the kernel driver and the
 userspace chain are verified. The firmware's one-time setup gate is still
-closed for every AP-side command we can produce. Rev 92 closes four more
-routes with measurements and re-centres the work on the Tachyon compute
-session, which is the one producer never driven.
+closed for every AP-side command we can produce. Rev 92 closed four routes and centred the work on the Tachyon compute
+session; rev 93 closed that too (U486), and rev 94 closes the DBA compilation
+route (U491): the runtime's own setup is refused by the firmware. The only
+remaining producer is a stock kernel's first VII element (route B), which is
+owner-gated.
 
-## 0. What changed in rev 92 (U476/U477)
+## 0. What changed in rev 94 (U491)
+
+1. **The DBA runtime is a setup producer, and its setup is refused.**
+   `createSession` makes `libdarwinn_dba_hal_runtime` send the per-cluster
+   sync. The firmware answers `Setup is not done yet ... type 0`, the HAL
+   logs `error_code=9` and then `Non-ok status from HAL: 13`. Two runs
+   reproduced it. This is the same gate 9 as the HAL's and the delegate's.
+2. **The session binder parses.** The 80-byte reply is a status header
+   (message length 1), then `CreateSessionReturn` {length 72, binder at 12,
+   4x int64, bool, int32}. `tools/tpu-dba-client.c` skips the message word
+   and reads the binder itself; the V1 client lib is older than the service.
+3. **The compile never ran.** `createCompilation` (transaction 3) needs
+   `android.hardware.graphics.allocator.IAllocator/default`; without it
+   `AHardwareBuffer_allocate` waits forever. Started with
+   `/vendor/lib64/hw` on `TPU_LP`, the allocator registers, but the DBA
+   service's next `createSession` hangs: the service wedges after repeated
+   failed setups. No `ICompilation`, no model, no inference.
+4. **This boot is spent.** The chain is up and the DBA service is wedged;
+   do not start the unit or open the TPU again. A reboot restores the
+   normal state; the next attempt needs a new boot and route B's owner.
+
+## 0a. What changed in rev 92 (U476/U477)
 
 1. **The GXP route is not "missing a driver".** The tree carries a 1,892-line
    `drivers/gxp/gxp.c` bring-up (firmware parse, GSA auth, core 0 start), and
@@ -131,7 +154,7 @@ below are the record; do not spend another boot on it. U490 checked the
 system-vs-vendor library question: only `/vendor/lib64/libtachyon_core.so`
 exists and the service maps it, so the 12 is the vendor core's answer.
 
-### C (primary): the DBA compiler path
+### C (closed, U491): the DBA compiler path
 
 `com.google.edgetpu.dba-service` links `libdarwinn_dba_hal_runtime.so`, the
 only vendor code that performs the firmware's one-time setup
@@ -186,12 +209,11 @@ HardwareBuffer (`FromFile` is unimplemented) and `createRepeatedExecution`.
 
 R6 is stable: the runner's default `tpu-hold` powers the TPU, the DBA service
 starts, and both a privileged and a normal `createSession` return OK
-(`OPEN_DEVICE` KCI 9/10, no `Powering down`, no setup). The DBA path is now the
-live one. The next work is the compilation client: parse the
-`IDeviceSession` binder from the 80-byte `CreateSessionReturn`, build a
-HardwareBuffer holding `model.tflite` (the service's `FromFile` form is
-unimplemented), parcel `CompilationConfig`, call `createCompilation`, then
-`createRepeatedExecution`, where `Hal::CreatePredictor` runs. The tachyon
+(`OPEN_DEVICE` KCI 9/10, no `Powering down`). The compilation client exists
+(`tools/tpu-dba-client.c compile`) and its session parse is fixed, but U491
+closes the route: the runtime's own setup is refused by the firmware
+(`error_code=9`, HAL status 13), and the service wedges after repeated failed
+sessions before the compile request can run. No `ICompilation`, no model. The tachyon
 library's callback is session-level (no config setter), so it was never the
 create-time gate; the vendor service is only the compiler; on stock U263 saw
 no `/dev/edgetpu` fd in the vendor or app service.

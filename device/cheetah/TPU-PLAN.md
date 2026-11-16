@@ -244,7 +244,11 @@ because the firmware's global scratch is likely that region.
 - **The KCI OPEN_DEVICE sets the setup flag.** `first_open=1` accepted; the
   gate stays (U456).
 - **The DBA service or the runtime's `Setup` sends the setup.** Both send the
-  same per-cluster sync (U440, U451).
+  same per-cluster sync (U440, U451); the firmware refuses the DBA's too
+  (`error_code=9`, `Setup is not done yet`, HAL status 13) (U491).
+- **A DBA compile can run without the graphics allocator.** `AHardwareBuffer_allocate`
+  waits forever without `android.hardware.graphics.allocator.IAllocator/default`,
+  and the service wedges after repeated failed sessions (U491).
 - **The A17 Tachyon core's `createSession` produces it.** It is a stub (U443);
   the *service* behind it is a different path (route A).
 - **The app-service permission blocks the delegate.** Patched; the delegate
@@ -309,23 +313,24 @@ Owner-gated; slot A is the way back, and stock rewrites `efs`/`persist`/
 | Route | State | Reopen / next |
 | --- | --- | --- |
 | A tachyon session | **closed, U486**: the service calls the core's `CreateClientSession`, which returns 12 (`UNIMPLEMENTED`; the `InternalCreateClientSession` stub), with the map held and the app-service gates patched | only a vendor library that implements it |
-| C DBA compiler | **createSession OK, with and without privilege, under the hold (U488/U489)**: the runtime's device create is real and stays powered; no setup on create | C2c: `createCompilation` with a HardwareBuffer, then `createRepeatedExecution` |
+| C DBA compiler | **closed, U491**: `createSession` is OK under the hold, but the runtime's own sync is refused by the firmware (`error_code=9`, `Setup is not done yet`, HAL status 13), and the service wedges after repeated failed sessions; the compile request needs the graphics allocator and never reached it | only a stock/AP setup producer (route B) |
 | B stock oracle | owner-gated, one failed attempt on a `user` build | owner's go; capture element + payload |
 | GXP map / DCI / KCI / ext-cmd | closed by §2.6 | only with a new artifact or caller |
 | Firmware static analysis | closed for xrefs; schema work possible offline | N6a only after A fails |
 
 ## 5. Program
 
-**Rev 93 (U486): route A is closed by the vendor's own stub.** The program's
-primary is C, the DBA compiler path; A stays here as the record of what was
-measured.
+**Rev 94 (U491): route C is closed; B is the only remaining producer.** The DBA
+runtime's own `Hal::CreatePredictor` sync is refused by the firmware exactly as
+the HAL's and the delegate's are, so no userspace path on this boot can perform
+the one-time setup. A stays here as the record; B is owner-gated.
 
 | # | Step | Signal that it passed |
 | --- | --- | --- |
 | C1 | Offline: inventory the DBA service's AIDL and models (**done, U487**: five interfaces, `model.tflite` 4.75 MB; `Bp` methods stripped, codes next) | the `onTransact` code table |
 | C2 | One boot: `tpu-hold` first, then the chain, then `createSession` (**done, U488**: OK, but the runtime's device is wakelock 0 and powers down; no setup) | the session survives and a compilation can be created |
-| C2b | One boot: `createCompilation` with a HardwareBuffer of `model.tflite` (`createCompilationFromFile` is unimplemented), then `createRepeatedExecution` | `Hal::CreatePredictor` runs; dmesg shows the setup, not gate 9 |
-| C2c | Parse the returned `IDeviceSession` binder (the reply is session parcelable + 5×int64 + bool + int32), parcel a HardwareBuffer and `CompilationConfig`, call transaction `createCompilation`, then read `ICompilation`; run it under the hold | an `ICompilation` binder or a named failure, and a dmesg line that is not gate 9 |
+| C2b | **closed, U491**: the runtime's own `createSession` setup is refused (`error_code=9`, HAL status 13), and the service wedges after repeated failed sessions; the compile request never ran | no `ICompilation` |
+| C2c | **done, U491**: parse the 80-byte reply (status header message length 1, then length 72, binder at 12, 4×int64, bool, int32) and build the `createCompilation` request (transaction 3: int32 1, `AHardwareBuffer_writeToParcel`, int32 1, empty `CompilationConfig` length 4) | a compiled model; **not reached** (allocator missing, then service wedged) |
 | C3 | Replay/capture: record the 48-byte setup element and its payload, then run the model | a correct output from a real model |
 
 
