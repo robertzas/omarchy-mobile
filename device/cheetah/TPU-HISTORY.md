@@ -19069,3 +19069,32 @@ not a magic the firmware checks before dispatch, and reproducing it cannot
 open the gate; drop it as a lead. The probe also confirms `+12` and `+8` are
 not read on the gated path at all, which leaves the ioctl surface as the only
 host-visible producer left to test.
+
+
+
+### U514: the scratch's physical address is 0x9205c000, and it is refused
+
+The pool print `scratch tpu [0x1015c000] phys [0x9205c000]` gives the exact
+mapping rev 101 lacked. An element with `in.addr 0x9205c000` answers
+`rsp 0x0 0x0 0xad 0x0`: `0xad` is the below-`0x11000000` rejection, so the
+firmware validates the element's buffer address before reading it and the
+scratch cannot carry a payload.
+
+### U515: the "no gate line" run never submitted an element
+
+`setup5-20261116.log` shows `kci_send code 0` (`KCI_CODE_ACK`) and then
+`typesweep: cannot open the payload`, rc 1. No element reached the firmware,
+so the missing "Setup is not done yet" line was missing traffic.
+
+### U516: kci_lowmem exists and has never run
+
+`edgetpu_kci_lowmem_set` (`edgetpu-fs.c:1135`) allocates `ZONE_DMA32`, copies
+`kci_payload` and prints the physical address; the running `janeiro.ko` has it
+(debugfs lists `kci_lowmem`). No log under `logs/tpu/` contains a `kci_lowmem`
+line. The low-DRAM delivery is staged, not tested.
+
+### U517: hal-sync.bin is a valid FlatBuffer with field 1 = 5
+
+Root 20, vtable at 10 (`0a 00 12 00 08 00 07 00 0c 00`), table at 20, byte 27
+= 0x05. It is the payload the setup handler wants; what it has lacked is a
+delivery the firmware reads.

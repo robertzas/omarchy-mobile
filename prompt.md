@@ -1,13 +1,13 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 101.** Read `AGENTS.md`, then
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 101). Live status:
+**2026-11-16, rev 103.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 103). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
 `device/cheetah/TPU-HISTORY.md` (U-log; U500-U504 are this session's).
 
 **The goal is not met: no model has run and no inference is claimed.** The
 transport, firmware load, driver and userspace channel work. The firmware
-refuses every command with status 9 (`0xf000009`) and the gate's own line says
+refuses the HAL's sync with status 9 (`0xf000009`) and the gate's own line says
 "Setup is not done yet received a command of type 0".
 
 Rev 98 did not open the gate, but it moved the question from **what userspace
@@ -198,3 +198,24 @@ vtable's constructor — plan R-c.
 - Next (R-e): print `shared_mem_paddr`, `POOL_MEM_OFFSET` and the scratch's
   `tpu_addr` from the driver, rebuild only `janeiro`, push, and redo the
   marker test at the exact physical address.
+
+
+
+## 11. Rev 103: rev 102 was wrong, and the real next step
+
+- **No setup command has ever been accepted.** rev 102 read acceptance into an
+  absent log line. The run behind it (`setup5-20261116.log`) sent `kci_send 0`
+  = `KCI_CODE_ACK`, then failed with `typesweep: cannot open the payload`, so
+  no element reached the firmware.
+- **Every element answers code 9.** `0xf000009`'s low 16 bits are
+  `KCI_ERROR_FAILED_PRECONDITION`; words 3+ are padding (`0x100165cd`).
+- **The scratch maps `0x1015c000` -> phys `0x9205c000`**, and submitting that
+  physical address answers `0xad` (below the firmware's `0x11000000` window):
+  address validation happens before any parse.
+- **`kci_lowmem` is built and installed but has never run** (no `kci_lowmem`
+  line in any log). Order: write the payload to `kci_payload`, then a size to
+  `kci_lowmem`; it prints `phys`.
+- **`hal-sync.bin` is the right setup payload**: root 20, vtable 10, table 20,
+  byte 27 = 5. Submit it at the low page's physical address (`TSWEEP_ADDR`).
+- Chroot prep after every reboot: `/proc`, `/dev/dma_heap`, `/dev/janeiro`
+  (dynamic major) 0666, `/root/tpu-exec.py`, `/vendor/bin/tpu-typesweep`.

@@ -477,11 +477,12 @@ int main(int argc, char **argv) {
       for (k = 0; k < 0x40000; k += 0x1000) {
         unsigned long ent = 0;
         unsigned long vo = reg + k;
+        ((volatile unsigned char *)vo)[0] = 0;   /* fault the page in */
         if (syscall(67, pm, &ent, 8, (vo / 0x1000) * 8) != 8) continue;
         pa = (ent & 0x7fffffffffffffUL) * 0x1000 + (vo & 0xfff);
-        if (pa >= 0x11000000UL && pa <= 0xffffffffUL) {
+        if (pa >= 0x11000000UL && pa < 0x93000000UL) {
           unsigned long j;
-          for (j = 0; j < 0x1000; j++) ((unsigned char *)vo)[j] = 0xff;
+          for (j = 0; j < plen && j < 0x1000; j++) ((unsigned char *)vo)[j] = page[j];
           put("typesweep: page phys ");
           puthex(pa);
           put("\n");

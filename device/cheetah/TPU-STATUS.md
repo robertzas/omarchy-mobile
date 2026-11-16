@@ -1,6 +1,21 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 103: rev 102's setup claim was wrong, corrected here)
+
+- **No setup was accepted.** The run rev 102 rested on sent `kci_send 0`
+  (`KCI_CODE_ACK`) and then failed at `typesweep: cannot open the payload`;
+  no element reached the firmware.
+- **Every element answers code 9.** `0xf000009`'s low 16 bits are
+  `KCI_ERROR_FAILED_PRECONDITION` (U467); `0x100165cd` is padding.
+- **`kci_lowmem` was built, not run.** It is in `edgetpu-fs.c` and the running
+  `janeiro.ko`; no run log carries a `kci_lowmem` line.
+- **The scratch's physical address is `0x9205c000`**, and submitting it
+  answers `0xad`, the below-window rejection, not a parse.
+- **The HAL path stands where it was:** virtual device, 1 MiB buffer, KCI
+  9/10/21, `Sync VII command failed: error_code=9`.
+
+
 ## 2026-11-16 (rev 101: the type moved; the scratch is not where the constants said)
 
 - **First non-zero type from a synthesized element.** At in.addr
