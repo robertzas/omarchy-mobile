@@ -8,6 +8,103 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### U535: `retval` is a code address, not padding
+
+The VII response is 24 B: `seq` (8), `code` (u16 at word2 low), 6 reserved,
+`retval` (u64, words 3-5). Every refused command returns `code 9` and
+`retval 0x100165cd`. Under the corrected mapping that is code, not a string or
+a struct: it is the firmware's internal return site, so it is not a datum to
+decode. Read the status as `word2 & 0xffff` and ignore `retval` except as an
+echo of which firmware path answered.
+
+### U534: the Buffer is accepted at a mapped address; the publisher still returns 9
+
+On a fresh boot, `hal-sync.bin` with the scratch base rewritten at **56** to
+`0xffe00000` (size 0x100000 at 64) and a 1 MiB host mapping at exactly
+`0xffe00000`:
+
+```
+typesweep: scratch map -> 0 dev 0xffe00000 size 1048576
+v=5 rsp 0x2 0x0 0xf000009 0x100165cd  used 0x0->0x0
+```
+
+No `buffer.h:28` line, no gate line, status 9. So the Buffer constructor
+accepted the address and size, and the failure moved *after* it, inside the
+publisher `0x100b2704`, which prints nothing on that path. This is the new,
+narrow blocker.
+
+The two previous runs pin the layout: base at 52 made the handler read
+`address 0x10000000000000 and size 0`; base at 60 made it read
+`address 0xffe00000fff00000 and size 0`. Base is the u64 at 56, size the u64
+at 64, and the u32 at 52 is the count.
+
+### U533: the setup handler is reached; the first setup log line on Linux
+
+With the payload's scratch fields patched into the wrong words (base at 52,
+size at 60), the firmware logged its first setup-path message from our port:
+
+```
+edgetpu janeiro: ERR buffer.h:28 - Cannot create a valid buffer with address 0x10000000000000 and size 0
+```
+
+That proves the gate dispatched field 1 = 5 to the setup handler and the
+handler parsed our payload's field 2. The gate at **0x10003360** calls
+`[ctx->vtable+0x68]`; the vtable at `0x100e41a4` has `0x100b2a21` there. The
+handler `0x100b2a20` reads the payload's field 2 target as a table: vtable
+size ≥ 6, field 0 uoffset, then count at 52 and `{u64 base @56, u64 size @64}`,
+and calls the publisher `0x100b2704(this, base, size)`.
+
+### U532: `TSWEEP_SCRATCH` is hex, and the allocator reserves the top page
+
+Two wasted boots, both tool or arithmetic errors, not new firmware behaviour:
+
+- `TSWEEP_SCRATCH=1048576` is parsed by `envhex`, i.e. `0x1048576` = 17 MB; the
+  driver mapped it at `0xfe000000` and the tool refused to submit. Use
+  `TSWEEP_SCRATCH=0x100000`.
+- A 1 MiB mapping after the 4 KiB dummy lands at `0xffe00000`, not
+  `0xfff00000`: the allocator's top page is reserved, so a 1 MiB block cannot
+  end at 0x100000000. The stock payload's `0xfff00000` is therefore
+  unmappable here; patch the payload to the iova the tool prints.
+
+### U531: a failed client open spends the boot's power-up
+
+On a boot whose TPU had already been opened, the next open logged
+`K1: power-up 2 refused; the TPU cannot come back in this boot` and
+`finalize group: power on failed: -16`, and the tool exited at `finalize`
+before any submission. So a run that aborts after `open()` costs the whole
+boot: validate the knobs on the laptop before rebooting. A module probe's
+power cycle (seen at boot as `Powering up`/`Powering down` 70 ms apart) does
+not spend it.
+
+### U530: the object's vtable is `0x100e41a4`, not the LowLevelDriver tables
+
+`[ctx]` points at a vtable whose first two words are zero and whose Thumb
+pointers start at `+0x08`. Its `+0x58` (`0x100b1ae1`) is the call the gate's
+caller makes first; `+0x68` is `0x100b2a21`, the setup handler. The two
+26-entry tables at `0x100e4408`/`0x100e44dc` are a different object's (the
+low-level driver's), and their `+0x68` (`0x0ff03205`, pre-relocation) is not
+the setup handler. Searching the image for the handler's address found it in
+two tables (`0x100e3040`, `0x100e421c`), and `0x100e421c - 0x68 = 0x100e41b4`
+led to the real base after accounting for the two leading nulls.
+
+### U529: the address convention was off by 0x1000 in every earlier revision
+
+The firmware file begins with a 4 KiB TPUF header that is not mapped. The body
+(file offset 0x1000) is loaded at 0x10000000, so **runtime VA = file offset +
+0x0FFFF000**. Checked three ways: the literal `0x100eedcc` is
+"vii_handler_layer.cc" (file 0xefdcc), the `movw/movt` pair `0x100eeefc` is
+"Setup is not done yet received a command of type %d." (file 0xefefc), and the
+gate's jump-table entries (`0x0ff02ff7` …) are `runtime − 0x100000`, landing at
+0x10002fxx.
+
+Every earlier address such as "gate 0x10004360" or "string 0x100f00fc" is a
+file offset plus 0x10000000, i.e. a runtime address 0x1000 too high. The
+commands themselves were always right (the bytes are the same); only the
+labels were wrong, which is why the string xrefs kept missing and a rev was
+spent analysing the wrong function.
+
+---
+
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Abrolhos / Janeiro) on cheetah (gs201)
 
