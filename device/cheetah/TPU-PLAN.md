@@ -308,7 +308,7 @@ Owner-gated; slot A is the way back, and stock rewrites `efs`/`persist`/
 
 | Route | State | Reopen / next |
 | --- | --- | --- |
-| A tachyon session | C API drives the service; needs the app service (U480) | start `IEdgeTpuAppService/default`, A3 |
+| A tachyon session | C API + app-service gates patched; queue map needs A4 (U483) | A4 boot, then A3 |
 | B stock oracle | owner-gated, one failed attempt on a `user` build | owner's go; capture element + payload |
 | GXP map / DCI / KCI / ext-cmd | closed by §2.6 | only with a new artifact or caller |
 | Firmware static analysis | closed for xrefs; schema work possible offline | N6a only after A fails |

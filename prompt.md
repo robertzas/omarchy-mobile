@@ -73,6 +73,15 @@ session, which is the one producer never driven.
   `/system/bin/servicemanager` (pid 1518) is running from an earlier chain.
   A2 mounts binderfs fresh; do not assume the old service is usable.
 - The phone is on the charger at the owner's 50 % limit.
+- **U480-U483 (this run):** the tachyon C API resolves the service
+  (`tools/tpu-tachyon-client.c`), root and system UIDs are refused by the HAL
+  ("The client is not an app"), and the chain must run in the **system domain**
+  (`/dev/binder`, `SYS_LP`) for the app service to be visible. The app service
+  is patched twice in the chroot: `nocheck` (getEdgeTpuFd, U453) and `authok`
+  (userIsAuthorized, sha `30aa8e31…`, U483). With both, a privileged session
+  returns 12 while the TPU queue map is not held; the A4 boot is next. The
+  restored `tools/tpu-tachyon-client.c` is 1,536 lines and drives
+  createSession plus both queue setups; do not replace it (U480's mistake).
 
 ## 2. The one-power-up rule (U463, unchanged)
 

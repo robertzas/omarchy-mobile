@@ -40,6 +40,35 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U483: the app-service gates are patched; the session still needs the queue map)
+
+- `userIsAuthorized` is bypassed by `out/tpu-client/edgetpu_app_service.authok`
+  (the `nocheck` binary with one instruction at `0x97b4` changed to the OK
+  return at `0x988c`; sha256 `30aa8e31…`, original kept as `.authok.bak`). The
+  5 s wait and the `Failed to connect to package_native.` error are gone.
+- With the patch and the system-domain chain, a privileged session from uid
+  10123 returns **12** (`Non-ok status from HAL.`) at once, with no
+  `package_native` line in either log.
+- `/dev/gxp` was absent on this boot, so `/root/gxp-stable.ko` was loaded late:
+  the probe finished on the running kernel, `/dev/gxp` appeared (499:0), the
+  Aurora version and cores 0-3 read, the known `Unable to acquire firmware
+  secure data reserved memory` warning and a missing `gxp-cooling` node
+  appeared.
+- `gxp-tpu-connect 1 240 nowake` then reached only part of the sequence:
+  `tpu fd 4`, `tpu wakelock -> -1 (Device or resource busy)`,
+  `create_group 24/12/48/24 -> 0`, `finalize -> -1 (busy)`,
+  `allocate_vd cores 1 -> 0 vdid 1`, `map_tpu_mbx_queue fd 4 -> -1 (Invalid
+  argument)`. The unit's `tpu-hold` already owns this boot's power-up and its
+  group (spent since U475), so the map cannot be taken now. U417 got every
+  step 0 only with `tpu-hold` started by the experiment after a mask+reboot.
+
+So 12 is **not yet attributed to the `InternalCreateClientSession` stub**: the
+queue map was not held. The A4 boot (unit masked, `modprobe janeiro`,
+`tpu-hold`, `insmod gxp-stable.ko`, `gxp-tpu-connect 1 300 nowake`, then the
+chain and the client) is the next measurement, and it spends the boot's one
+power-up deliberately.
+
+
 ## 2026-11-15 (U482: the app-service authorization is bypassed; the session's next wall is the device fd)
 
 The app service's `userIsAuthorized` (AIDL code 7) resolves the caller's UID
