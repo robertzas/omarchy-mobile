@@ -96,6 +96,24 @@ static unsigned getu(const char *s) {
   return v;
 }
 
+static unsigned long envhex(const char *name, unsigned long dflt) {
+  const char *s = getenv(name);
+  unsigned long v = 0;
+  int any = 0;
+  if (!s) return dflt;
+  if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+  for (; *s; s++) {
+    int d;
+    if (*s >= '0' && *s <= '9') d = *s - '0';
+    else if (*s >= 'a' && *s <= 'f') d = *s - 'a' + 10;
+    else if (*s >= 'A' && *s <= 'F') d = *s - 'A' + 10;
+    else break;
+    v = v * 16 + (unsigned long)d;
+    any = 1;
+  }
+  return any ? v : dflt;
+}
+
 static unsigned envu(const char *name, unsigned dflt) {
   const char *s = getenv(name);
   return s && *s ? getu(s) : dflt;
@@ -172,6 +190,11 @@ static void make_elem(unsigned char *e, unsigned code, unsigned prio,
   *(unsigned long *)(e + 16) = dma;
   *(unsigned *)(e + 24) = (unsigned)size;
   *(unsigned *)(e + 28) = 0;
+  /* The element has two descriptors. The firmware may parse the second one;
+   * pointing both at the payload tests that without guessing. */
+  *(unsigned long *)(e + 32) = dma;
+  *(unsigned *)(e + 40) = (unsigned)size;
+  *(unsigned *)(e + 44) = 0;
 }
 
 static void submit_elem(const unsigned char *elem) {
@@ -200,6 +223,7 @@ int main(int argc, char **argv) {
   const char *file;
   unsigned off, first = 0, last = 255, code, prio, plen = 0;
   unsigned codes;
+  unsigned long dev_addr, dev_size;
   int ebyte;
   unsigned prev, v;
   int ev[2] = {0, -1};
@@ -258,6 +282,17 @@ int main(int argc, char **argv) {
     }
     plen = (unsigned)n;
   }
+  {
+    unsigned fill = envu("TSWEEP_FILL", 0x1000);
+    if (fill <= 0xff) {
+      unsigned k;
+      for (k = 0; k < 0x1000; k++) page[k] = (unsigned char)fill;
+      plen = 0x1000;
+      put("typesweep: filled page with ");
+      puthex(fill);
+      put("\n");
+    }
+  }
   put("typesweep: payload bytes ");
   putdec(plen);
   put(", sweeping byte ");
@@ -289,6 +324,21 @@ int main(int argc, char **argv) {
     }
   }
 
+  {
+    unsigned nd = envu("TSWEEP_DUMMY", 1);
+    unsigned i2;
+    for (i2 = 1; i2 < nd; i2++) {
+      unsigned char *d = mmap(0, 0x1000, 3, 0x22, -1, 0);
+      unsigned long dm[4];
+      if ((long)d < 0) break;
+      dm[0] = (unsigned long)d;
+      dm[1] = 0x1000;
+      dm[2] = 0;
+      dm[3] = 0;
+      if (syscall(29, fd, 0xc020ed00, dm) != 0) break;
+    }
+  }
+
   map[0] = (unsigned long)page;
   map[1] = 0x1000;
   map[2] = 0;
@@ -306,6 +356,16 @@ int main(int argc, char **argv) {
   put("\n");
   if (r) return 1;
 
+  dev_addr = envhex("TSWEEP_ADDR", 0);
+  dev_size = envu("TSWEEP_SIZE", 0);
+  if (!dev_addr) dev_addr = map[2];
+  if (!dev_size) dev_size = plen;
+  put("typesweep: element buffer ");
+  puthex(dev_addr);
+  put(" size ");
+  putdec(dev_size);
+  put("\n");
+
   g_csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
   g_cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
   g_rq = mmap(0, 12 * 1024, 3, 1, fd, 0x1a00000);
@@ -319,8 +379,8 @@ int main(int argc, char **argv) {
     unsigned now;
 
     if (codes)
-      code = v;
-    make_elem(elem, code, prio, map[2], plen);
+      code = v << envu("TSWEEP_CSHIFT", 0);
+    make_elem(elem, code, prio, dev_addr, dev_size);
     if (!codes) {
       if (ebyte >= 0 && ebyte < 48)
         elem[ebyte] = (unsigned char)v;

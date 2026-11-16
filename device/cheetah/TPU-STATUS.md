@@ -1,6 +1,35 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 98: adopt closed, vtable located, the gate narrowed to how the firmware reaches the buffer)
+
+Five boots and one offline sweep after rev 97. No inference; the gate still
+answers `0xf000009` and prints `type 0`.
+
+- **P3' closed.** `modprobe janeiro adopt_running_fw=1` after a clean boot
+  logged `GSA state before power-up: 0` (INACTIVE) and powered up its own
+  firmware (state 2); there is no bootloader/Trusty image to adopt. U500.
+- **P2' partially answered.** The setup handler's vtable is `0x100e5408`
+  (copy `0x100e54dc`), handler at slot 2. There is **no** static reference to
+  it: no literal word, no `adrp`+`add`, no `movz`/`movk`. The constructor is
+  out of reach of linear scans. Plan §0 rows 4-5.
+- **The wire is not the problem, again.** A filled `0xFF` page (`size 0x1000`)
+  at `0xffffe000` and at `0xffed3000` still parsed as type 0; the driver's
+  `vii-payload` dump reads the same page back as `ffffffff`, so the mapping
+  and the bytes are real. U501/U503.
+- **The code field is `command << 16`.** The delegate's element carries
+  `0x000b0000`; a sweep `v << 16` for 0..32 produced 33 fresh lines, all 0.
+  Every earlier byte/raw-code sweep named command 0. U502.
+- **New lever.** The debugfs device files are under
+  `/sys/kernel/debug/edgetpu/janeiro/`; the KCI scratch there is an iremap page
+  at `0x101xxxxx` that the firmware demonstrably reads. The next experiment
+  points the VII element at it (`TSWEEP_ADDR`), which decides between a mapping
+  bug and a firmware-side buffer in one boot.
+
+The plan is at rev 98: three mechanisms left (PASID/VCID mapping, a
+firmware-side saved buffer, the remaining element words), with R-a/R-b/R-c and
+the runbook for the scratch test.
+
 As of 2026-11-15 (rev 44), kernel
 `7.3.0-rc6-omamobile-push1-g7e980b090d87` (`kernel-2026.11.13` plus the TPU
 series), slot B, with the CP3A Edge TPU firmware and HAL. **No model has run

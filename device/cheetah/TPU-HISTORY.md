@@ -42,6 +42,78 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U504: the debugfs path, and the scratch experiment staged)
+
+The device debugfs files are under `/sys/kernel/debug/edgetpu/janeiro/`
+(`kci_scratch`, `kci_dma`, `kci_payload`, `kci_send`, `kci_result`, `viiq`,
+`mappings`, `image_config`, `statusregs`), not at
+`/sys/kernel/debug/edgetpu/`, which holds `cooling/`, `power/` and the
+`edgetpu-soc` symlink. The first scratch attempt wrote to the parent path and
+did nothing; the writes are now known to be `echo N > .../janeiro/kci_scratch`.
+
+The experiment staged for the next boot: allocate the scratch (4096), set
+`kci_dma=1`, load the 128-byte payload into `kci_payload`, send KCI 0 (which
+copies it into the persistent scratch), read the logged `tpu_addr`, then submit
+the VII element with `TSWEEP_ADDR=<that>`/`TSWEEP_SIZE=4096`. The same boot did
+not run it again because the first opener had already spent the island.
+
+`tpu-typesweep` grew `TSWEEP_ADDR`/`TSWEEP_SIZE`/`TSWEEP_FILL`/`TSWEEP_DUMMY`/
+`TSWEEP_CSHIFT` and `tpu-exec.py`'s whitelist grew to match.
+
+## 2026-11-16 (U503: the wire is separately verified, and the filled-page test closes the cache theory)
+
+Two results that together move the fault off the payload path itself.
+
+First, the driver's own `vii-payload` dump reads the mapped page back through
+`iommu_iova_to_phys` at submission time. With `TSWEEP_FILL=255` it printed
+`ffffffff` for the whole page, so the mapping is real, the iova is valid in
+the default domain, and the bytes the CPU wrote are visible to a reader in
+that domain. The element dump at the same time carried the same iova and
+`size 0x1000`.
+
+Second, a full `0xFF` page with `size 0x1000` still produced "received a
+command of type 0". A page the firmware reads at all cannot parse to 0: the
+0-vs-255 history came from 0xFF pages. So either the firmware reads a
+different buffer, or its reader rejects our page before parsing. That is a
+new, narrower question than "the payload is stale".
+
+## 2026-11-16 (U502: the VII code field is `command << 16`, and codes 0..32 shifted still print 0)
+
+The delegate's element from `chain-delegate2.log` carries word 2 as
+`0x000b0000`, not 0: the VII code field is `command << 16`, so every code
+sweep this project ran (raw 0..20) named command 0 and never a real command.
+That is why all synthetic commands fell into the same gate path.
+
+Re-ran the sweep as `code = v << 16` for v = 0..32, with a filled 0xFF page,
+the stock payload's byte 27 = 5, and the response `used` counter checked: 33
+submissions, 33 fresh firmware lines, all `type 0`. So a recognised command
+code is not what makes the firmware read the buffer either.
+
+(One tool trap recorded: `/tmp` on the phone is a tmpfs and is empty after a
+reboot; run scripts go in `/root`.)
+
+## 2026-11-16 (U501: a filled 0xFF page still parses as type 0)
+
+Filled the whole mapped page with 0xFF, set the descriptor to the whole page
+(`size 0x1000`), and submitted. The firmware printed "received a command of
+type 0". A 0xFF page is exactly what produced the 255s in the older delegate
+runs, so this run separates "the firmware read zeros" from "the firmware did
+not read this buffer". The latter is the better fit.
+
+First run was silent because `tpu-exec.py` drops env vars outside its
+whitelist; `TSWEEP_FILL` is now on it.
+
+## 2026-11-16 (U500: `adopt_running_fw` has nothing to adopt — the bootloader leaves GSA INACTIVE)
+
+Masked the unit, rebooted, then `modprobe janeiro adopt_running_fw=1`. The
+driver logged `GSA state before power-up: 0` (INACTIVE), so it took the normal
+path: `Powering up`, `power-up ok … GSA state=2`, no `adopting` line. There
+is no bootloader- or Trusty-started TPU image on this phone to keep, so the
+pre-Linux setup handoff does not exist here. A single submission after the
+power-up still returned `rsp 0x2 0x0 0xf000009 0x100165cd`.
+
+P3' is closed.
+
 ## 2026-11-16 (U499: the wire is verified and every command returns 9 — VII cannot set up this firmware)
 
 With the response word printed per submission, a code sweep 0..20 (payload
