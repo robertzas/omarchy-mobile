@@ -42,6 +42,66 @@ is refused too (U174-U177, U187-U188, U222), and a running GXP core does not set
 it up (U223-U225). L1, a real model inference, is therefore still open, and no
 model output exists. The plan of record for the rest of the work follows.
 
+## 2026-11-16 (U494: the address convention settled by bytes; the gate site's argument)
+
+File `0xc16f0` of `edgetpu-janeiro.fw` is `03 68 5b 69 98 47 d4 f8`, the
+setup handler's prologue, so the plan's addresses are *file offset +
+0x10000000* and the true link address is 0x1000 lower (the body starts after
+the 4 KiB header). File `0x457a` is `4e f6 fc 63 00 90 f7 22 0b 49 c1 f2 0e
+03 6f f0 01 00 d0 f1 74 fe`: `movw r3,#0xeefc; str r0,[sp]; movs r2,#0xf7;
+ldr r1,[pc]; movt r3,#0x100e; mvn r0,#1; bl log`. The three instructions
+before it read the printed type: `ldrh r0,[r3,#6]; cbz r0, +8; ldrb r0,[r8,r0]`
+— `type = table[r8 + u16[obj+6]]`, index 0 giving 0.
+
+A re-slice of the image from an arbitrary offset produced a memcpy window and
+a false "this is not the gate" reading; the byte check settled it. That is the
+same failure mode as U472's xref sweep: linear Capstone over this image must
+start on a verified instruction boundary, or Ghidra must give the function
+entry.
+
+## 2026-11-16 (U493: tools/tpu-typesweep.c built; the sweep staged, not run)
+
+New bionic client, built with `clang-r596125` against
+`out/vendor-chroot-edgetpu/root` (`-llog -lc`, `_start` via `__libc_init`, the
+`tpu-capi-probe.c` pattern). It opens `/dev/edgetpu` once, takes the wakelock,
+creates and finalizes one group, maps one page, and for v in FIRST..LAST sets
+one payload byte, submits the stock HAL's element shape (code/prio default
+0/11) and prints **only the ring bytes written since the previous
+submission**, so the firmware's own message is attached to the submission that
+caused it. `TSWEEP_CODE`/`TSWEEP_PRIO` were planned as element knobs; they are
+not implemented yet (the tool takes PAYLOAD BYTE FIRST LAST only) — use
+`edgetpu-run`'s `mapped CODE 0 FILE TYPE12 1` for element fields until they
+are.
+
+Staged to the chroot's `/vendor/bin/tpu-typesweep`, never executed: the reboot
+that preceded the run did not return on USB.
+
+## 2026-11-16 (U492: rev 95 re-evaluation; the `%d` is not a constant)
+
+Three measurements and two re-reads.
+
+1. **`grep -rhoE "command of type [0-9]+" logs/` gives 1526× `0` and 80×
+   `255`.** The 255s sit in `chain-delegate{2,3,5}.log`, `gate2-20261115.log`
+   and `e12sweep-20261115.log`, i.e. runs of the stock CP3A HAL/delegate. The
+   `gate2`/`e12sweep` 255s are stale ring entries from those same runs earlier
+   in the boot (the ring is per boot, and `ring_type` returns the whole
+   boot's last line) — which is exactly why the sweep tool now prints only
+   new bytes.
+2. **`/vendor/etc/hal-sync.bin` decodes cleanly** (root 20, vtable 10, fields
+   at table+8/+7/+12, union type 5, one 1 MB resource at `0xfff00000`), so a
+   valid payload reaches the firmware and reads as 255. Together with (1),
+   U475's "constant" is refuted: the firmware reads something out of the
+   payload.
+3. **`libdarwinn_hal.cp3a.so` carries the firmware build `925724637`**, so the
+   HAL and firmware are one build; the 0-vs-5 difference is not a version
+   mismatch.
+4. **Re-read the consumer** (Ghidra): `FUN_100bd9b8` returns 9 when `+0x159`
+   is clear and otherwise clears it while publishing the global scratches;
+   `+0x158` is the "in setup" marker and `+0x159` the latch. The old "setup
+   done flag" wording in the plan is corrected.
+5. **The A17 vendor `edgetpu-kci.h` is the same enum as ours** (0-14, 19, 21,
+   256; 6 skipped) — no KCI setup op exists to port.
+
 ## 2026-11-15 (U476: the GXP and KCI surfaces are measured shut; the tachyon session is the route)
 
 Rev 92 re-evaluated the blocker with measurements rather than another sweep.

@@ -40,6 +40,54 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-16 (rev 95, U492-U494: the gate's `type` is not a constant; a valid payload parses as 255; the gate site and the consumer are decoded; the phone is off the bus)
+
+Rev 95 overturned the conclusion the plan had carried since U475.
+
+1. **The gate line's `%d` varies.** Across `logs/`, 1526 lines read `type 0`
+   and **80 read `type 255`**; every 255 belongs to a run of the *stock*
+   CP3A HAL or the delegate (`chain-delegate{2,3,5}.log`, `gate2`,
+   `e12sweep`). U475's "the `%d` is a constant" is refuted.
+2. **The stock HAL's command is a well-formed FlatBuffer and still refused.**
+   `/vendor/etc/hal-sync.bin` (128 B, pulled to `out/tpu-live/hal-sync.bin`):
+   root 20, vtable 10 (len 10, object 18), field 0 at table+8 (empty vector),
+   field 1 at table+7 = **5** (the union type), field 2 at table+12 → union
+   table → one `{0xfff00000, 0x100000}` resource. So the firmware parsed a
+   real Command and answered 255, while every synthetic payload answers 0.
+3. **HAL and firmware are the same build:** `libdarwinn_hal.cp3a.so` carries
+   `925724637` four times, the firmware's own build number. Not a version
+   mismatch.
+4. **The gate site is `vii_handler_layer.cc:247`, at file `0x457a`**, and its
+   `%d` argument is computed as `*(u8 *)(r8 + *(u16 *)(r3 + 6))` — a byte
+   from a table indexed by a 16-bit field, with index 0 short-circuited to 0.
+   Found by scanning for `movw rX,#0xeefc` + `movt rX,#0x100e` (the message
+   pointer is built by immediates; the four setup messages have no literal
+   pool entry, while every `.cc` file-name string does — `vii_handler_layer.cc`
+   has 18). A whole-image Capstone sweep desyncs in the data, and a re-slice
+   from an arbitrary offset desyncs the window; the bytes were checked
+   directly (`4e f6 fc 63 00 90 f7 22 …` at file `0x457a`).
+5. **The consumer decompiled** (Ghidra, `logs/tpu/ghidra95.log`):
+   `FUN_100bd9b8` takes `+0xd4`, returns status **9** when `+0x159` is clear,
+   and otherwise *clears* `+0x159` and publishes the global scratch list at
+   `[this+0x214]+0x148` when `+0x158` is set and `+0xd0 != 3`, after the
+   14..16 size-class check. So `+0x159` is a **pending-publish latch**, not a
+   done flag; the handler (`0x100c16f0`) sets `+0x158 = 1` when `+0x159` is
+   clear and sets `+0x159` only at `0x100c1d12`.
+6. **The A17 vendor KCI enum is identical to ours** (`edgetpu-janeiro`),
+   closing any "vendor KCI setup op" idea for good.
+7. **New tool:** `tools/tpu-typesweep.c`, built for bionic with the R5
+   toolchain, sweeps one payload byte and prints only the ring bytes written
+   since the previous submission, so a duplicate-suppressed `type 0` can no
+   longer be confused with a new message. It is staged but **not run**: the
+   reboot for the first sweep took the phone off USB.
+
+**Phone state:** rebooted 2026-11-16 ~06:31 UTC for the sweep, SSH answered at
+uptime 31 s, then the phone left the bus — no `lsusb` gadget, no ping, SSH
+timeout. `omamobile-tpu.service` is **masked** and the module is not loaded on
+that boot. Nothing was run: no power-up, no sweep, no inference. Recovery is a
+human power cycle (Power ~30 s, then Power; Volume Down + Power ~20 s for
+fastboot). Per AGENTS.md, no further commands are sent until it answers.
+
 ## 2026-11-15 (U491: the DBA's own setup is refused; route C is closed for execution)
 
 The DBA compilation path was driven to the setup on a live boot (hold up, chain
