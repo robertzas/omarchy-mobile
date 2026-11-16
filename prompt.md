@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 86.** Read this first in a new context, then `AGENTS.md` and
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 86). The live status is
+**2026-11-15, rev 87.** Read this first in a new context, then `AGENTS.md` and
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 87). The live status is
 `device/cheetah/TPU-STATUS.md` (newest first); the evidence is
 `device/cheetah/TPU-HISTORY.md`.
 
@@ -38,6 +38,33 @@ one fact that changes the next experiment.
    `PATH=$CL/bin make ARCH=arm64 LLVM=1 O=$KOUT M=drivers/edgetpu modules`.
    The fresh module lands in the **worktree** at `drivers/edgetpu/janeiro.ko`,
    not in `$KOUT` — installing from `$KOUT` picks up a stale one.
+
+## 0b. What changed in rev 87
+
+1. **`+10` is the request priority, not a type** (U469). The firmware's own log
+   says `ERR vii_tracker.h:493 - Invalid priority: 16 for request: 0x11.` for
+   every `+10` from 16 to 199, and only 201 answers differently (`code 3`,
+   `INVALID_ARGUMENT`, the tracker's check before the gate). Valid priorities
+   are 0-15. Do not sweep it again.
+2. **Stock's `+12 = 0x35614856` is inert** (U470). Six probes (0, both stock
+   words, 1, and code 1 / priority 0 variants), all `code 9`. Reproducing the
+   captured stock element's word changes nothing. The header has no type left.
+3. **The setup handler is slot 2 of two identical 26-entry tables of Thumb code
+   pointers** (U471): bases `0x100e4408` and `0x100e44dc` (linked), handler
+   `0x100c16f1` = `0x100c16c0|1`. Neither base occurs as a word and no
+   `movw`/`movt` pair builds it, so the constructor is PC-relative. N1c.
+4. **The firmware's two address spaces, which the notes kept mixing:** linked at
+   `0x10000000` (code, data, vtables — Ghidra's view) and mapped at physical
+   `0x93000000`. `file = physical - 0x93000000 + 0x1000`. `0x100xxxxx` is
+   linked, `0x93xxxxxx` is physical.
+5. **The KCI surface is closed** (U177/U188/U350): code 6 is a power/thermal
+   mitigation request answering `14 UNAVAILABLE`, 15/16 are not setup, and the
+   captured HAL blob was tried through it. A `kcisend` mode was written this
+   round and reverted **unshipped** because this file's own do-not-repeat list
+   already covered it — that list earned its keep; keep reading it first.
+6. **Verified state:** `tools/pr-check` prints all-ok on the docs and
+   `tools/edgetpu-run.c`; the runner still builds and keeps `t10sweep` and
+   `magic`. No setup, no model, no inference.
 
 ## 1. Current state (2026-11-15 ~19:30)
 

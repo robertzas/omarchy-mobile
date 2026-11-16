@@ -18061,3 +18061,72 @@ first attempt installed a stale `janeiro.ko` from `$KOUT`; the fresh one is in
 the worktree at `drivers/edgetpu/janeiro.ko`. The original module file was
 restored on disk after the read (the running kernel keeps the test module until
 the next boot).
+
+### U471: the setup handler is slot 2 of two identical vtables (2026-11-15)
+
+Offline, no boot. The firmware image `logs/tpu/fw/edgetpu-janeiro.fw` was
+scanned for the 4-byte values in the Ghidra project: `0x100c16f1` occurs
+exactly twice, at file `0xe5410` and `0xe54e4`, each inside a run of
+consecutive code pointers. Widening each run gives **two identical 26-entry
+tables**, `0xd4` apart:
+
+```
+A file 0xe5408  linked 0x100e4408  phys 0x930e4408
+B file 0xe54dc  linked 0x100e44dc  phys 0x930e44dc
+[0] 0x100b8f45 [1] 0x100c1465 [2] 0x100c16f1 (setup) [3] 0x100c0c35
+[4] 0x100bc9b9 [5] 0x100b880d ... [25] 0x100b8835
+```
+
+**Slot 2 is the setup handler** whose entry rev 85 corrected to `0x100c16c0`;
+the stored `0x100c16f1` is that address with the Thumb bit, which also explains
+why Ghidra's "function at 0x100c16f1" began 0x31 bytes into the body: there is
+no function there, only a pointer into the real entry. Two tables with
+everything identical look like two instances of one class (or a class and a
+clone), so the object that owns the gate is constructed twice in the image.
+
+**No literal references either table.** Neither `0x100e4408` nor `0x100e44dc`
+occurs as a 4-byte word anywhere in the image, so the table address is
+materialised in instructions (`movw`/`movt` pair, or `add rX, pc, #imm`), and
+the constructor is the code that builds one of these two addresses. A
+`movw`/`movt` pair scan over both ARM words and Thumb halfwords (642 and 599
+sites; same register, within 64 bytes) found **no pair** for either base or for
+their `0x93` physical forms, and the base occurs as a 4-byte word zero times:
+the constructor materialises it PC-relatively (`adr` / `add rX, pc, #imm`). The
+plan's N1c is that scan.
+
+**The address-space rule, written down because it has confused the notes
+repeatedly:** the firmware is linked at `0x10000000` (code, data, tables —
+Ghidra's view) and mapped at physical `0x93000000`; `file = physical -
+0x93000000 + 0x1000`. So the strings "at 0x930eebdc" and the gate "at
+0x100bd9b8" are the same image in its two views. Any address with `0x100` in
+the top bits is linked; any with `0x93` is physical.
+
+### U469: +10 is priority, and the one "hit" was the tracker (2026-11-15)
+
+`t10sweep` sent the A17 HAL's 128-byte type-5 command 256 times in one group
+and one power-up, stepping the element's u8 at `+10` from 0 to 255. Every value
+from 0 to 199 answered `code 9` except none; 200 answered `code 9` as well, and
+**201 was the only different response: `code 3`, `w2=0x37000003`,
+`w3=0x62613938`**. The firmware's log settles what the field is: the in-boot
+ring (which was not empty this boot, unlike U467's) and dmesg both carry
+`ERR vii_tracker.h:493 - Invalid priority: 16 for request: 0x11.`, the 16 being
+the `+10` byte and `0x11` the request's seq. The line repeats for every request
+with a priority from 16 to 199, and the requests still answer `code 9`, so the
+gate precedes the tracker's priority check; at 201 the tracker's check comes
+first and returns `INVALID_ARGUMENT`. Valid priorities are 0-15, which includes
+the stock runtime's 11. So `+10` is not a command type, the sweep found no
+setup handler, and the response word's reserved bytes (`0x3700`, `89ab`) are
+firmware padding, not text. No setup, no model, no inference.
+
+### U470: stock's +12 word is reproduced and inert (2026-11-15)
+
+The one captured stock-runtime element carried `+12 = 0x35614856`, a value no
+element of ours had ever had (U467 swept only 1-200, and `make_elem` zeroes
+it). `magic` sends six elements in one group and one power-up, all with the
+same verified payload at `0xfffff000`: `+12` = 0, `0x35614856`, `0x35614857`,
+1, and `0x35614856` with code 1 and with priority 0. **All six answered
+`code 9`, `w3=0x14140000`**, and dmesg carried one gate line. So the word is
+not a magic the firmware checks before dispatch, and reproducing it cannot
+open the gate; drop it as a lead. The probe also confirms `+12` and `+8` are
+not read on the gated path at all, which leaves the ioctl surface as the only
+host-visible producer left to test.

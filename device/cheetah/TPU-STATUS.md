@@ -40,6 +40,59 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U471: the setup handler's vtable, slot 2, and the address spaces)
+
+The firmware image carries **two identical 26-entry tables of code pointers**,
+and the setup handler `0x100c16c0` is **slot 2** in both:
+
+```
+table A  file 0xe5408  linked 0x100e4408  phys 0x930e4408
+table B  file 0xe54dc  linked 0x100e44dc  phys 0x930e44dc   (+0xd4, same 26 entries)
+  [0] 0x100b8f45  [1] 0x100c1465  [2] 0x100c16f1  <== setup handler (Thumb bit)
+  [3] 0x100c0c35  [4] 0x100bc9b9  [5] 0x100b880d  ... [25] 0x100b8835
+```
+
+Every entry has bit 0 set: the firmware's code is Thumb. Rev 85's "vtable
+entry `0x100c16f1`" is this slot, and the entry is `0x100c16c0 | 1`, so the
+rev-85 correction stands and is now explained. **Neither table's base appears
+as a 4-byte word anywhere in the image**, which is why U57's literal and string
+scans found nothing: the constructor materialises the table address in
+instructions (a `movw`/`movt` pair or `add rX, pc, #imm`), not from a literal
+pool. The producer therefore lives in the code that installs one of these two
+addresses; finding that site is the offline step N1c.
+
+**Address-space rule (new, and it has been a recurring source of confusion):**
+the firmware is *linked* at `0x10000000` — code, data and these tables all use
+`0x100xxxxx`, which is what Ghidra reports — and it is *mapped* at physical
+`0x93000000`. `file offset = physical - 0x93000000 + 0x1000`, so linked
+`0x100e4408` is file `0xe5408` and physical `0x930e4408`. The ImageConfig's
+`firmware_base 0x93000000` is the mapping, not the link address. Every earlier
+note that mixed the two ("the strings are at VA 0x930eebdc" beside "the gate is
+at 0x100bd9b8") refers to the same bytes in the two views.
+
+## 2026-11-15 (U469-U470: +10 is priority, and stock's +12 word is not consulted)
+
+U469 swept the element's u8 at `+10` from 0 to 255 with the A17 HAL's own
+128-byte type-5 command. One value, 201, changed the response: `code 3`,
+`w2=0x37000003`, `w3=0x62613938`; every other value answered `code 9`. The
+firmware's own log, which the in-boot ring did carry this boot, names the
+field: `ERR vii_tracker.h:493 - Invalid priority: 16 for request: 0x11.`, once
+for every request from 16 to 199 and repeated in dmesg. So **`+10` is the
+request's priority, not a type** (0-15 are valid; the stock runtime's 11 is
+inside that), and the one "hit" is the tracker's validation answering
+`INVALID_ARGUMENT`, not a setup handler: 201 is the only value whose priority
+the tracker refuses before the gate. U466's union type and U467's `+12` sweep
+therefore covered no header field that carries a type at all. The last header
+word whose stock value had never been reproduced was `+12`.
+
+U470 reproduced it. `magic` sends six elements in one group and one power-up
+with the same verified payload: `+12` = 0, `0x35614856` (the value the one
+captured stock-runtime element carried), `0x35614857` and 1, plus code 1 and
+priority 0 variants. **All six answered `code 9` with `w3=0x14140000`**, and
+dmesg printed the same gate line for the first. Stock's `+12` word is not a
+magic the firmware consults before dispatch, so reproducing it is neither
+necessary nor sufficient to open the gate. No setup, no model, no inference.
+
 ## 2026-11-15 (U466-U468: type and +12 refuses, and the image config names an 18 MB NS region)
 
 U466 swept the flatbuffer union type: 48 payloads, types 1-48, in the HAL's

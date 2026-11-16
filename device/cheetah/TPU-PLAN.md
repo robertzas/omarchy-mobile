@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 86): **the transport, the firmware load and the whole
+Status (2026-11-15, rev 87): **the transport, the firmware load and the whole
 userspace chain work; the firmware's one-time setup gate is closed and no model
 has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. The
 setup handler starts at **`0x100c16c0`**, not `0x100c16f0`: the vtable entry
@@ -19,11 +19,13 @@ and 5 plus the rev-83 control — sent in **one group and one power-up**, all
 answered `code 9`, and the firmware logged `type 0` six times. The gate is
 firmware state; the payload's bytes do not select it.
 
-That leaves exactly one unknown: **which command type reaches the setup
-handler**. The gate only guards ordinary VII commands; a handler that sets
-`+0x159` exists, and it runs a three-step sequence. So the setup is a command
-the firmware knows and the AP has not yet produced, and the work is to find its
-type (§4) and send it (§5).
+Rev 87 retires that framing: **there is no command type to find.** The element's
+`+10` is the request priority and `+12` is inert (U469/U470), so the header has
+no type field left; the setup handler is slot 2 of a two-instance vtable of
+Thumb code pointers (U471). The producer is therefore not an AP-side VII
+command element at all — it is whatever invokes that slot, and the two identical
+tables suggest an object built twice (its own init, or the other client
+context). That is N1c, and it is offline work.
 
 **Rev 86 adds three measured negatives and one measured fact.** The flatbuffer
 union type does not select the command: types 1-48 all answer `code 9` (U466).
@@ -286,6 +288,33 @@ scratch install would fail after the gate opens. It is now second in line.
 4. **Pass:** a numeric type. **Stop:** if the table is built at load from a
    descriptor, record the descriptor's address and go to N5.
 
+### N1c: who invokes slot 2 (offline, next)
+
+U471 found the table. Its base is materialised **PC-relatively**: neither base
+(`0x100e4408`, `0x100e44dc`) nor their `0x93` physical forms occurs as a 4-byte
+word anywhere in the image, and a decode of every `movw`/`movt` site (642 and
+599) found no pair for either. So the constructor is `adr` / `add rX, pc, #imm`,
+or the pointer arrives in a register from a caller.
+
+1. Scan for Thumb `add rX, pc, #imm` (`0xA000..0xA7FF`, target = `(pc & ~3) + 4
+   + imm*4`) and ARM `add rX, pc, #imm` (`0xE28F0xxx`) whose target lands in
+   `0x100e4408..0x100e44f0`. Each hit's function is a constructor candidate.
+2. In Ghidra, take the data xrefs to `0x100e4408 + 8` (slot 2) and to
+   `0x100e44dc + 8`: the code that stores either base into an object is the
+   constructor, and its callers are the producers.
+3. **Pass:** a code address that installs one of the two bases. The object it
+   builds is the one whose `+0x159` byte gates commands (rev 85); its caller is
+   the setup initiator. **Stop:** if the only reference is a loader copy, record
+   the copy source and treat it as N5.
+
+**H1 (to check, not assumed):** a class with exactly two instances and an
+identical 26-slot layout looks like one object per client context. If so, the
+setup may arrive on the *other* context than the one our client uses, which
+would make the AP-side search hopeless by construction and would point at the
+secure/NS split in `image_config` (`privilege=1`, `ns[0]` at `0x12000000`). Test
+it by checking which vtable instance is installed for a client created with a
+non-secure mailbox, if the driver can create one.
+
 ### N2: the first typed setup attempt (one boot)
 
 Use §6 R2, then send the N1b type with `setup-hal-t1.bin` (the payload whose
@@ -436,6 +465,11 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
 - **Do not pass the payload files without the mode word.** `... seq FILE...`.
 - **Do not retry** the element-code sweep, the KCI 6 class sweep, KCI 15/16,
   the `first_open` hypothesis, or the DBA/HAL/Tachyon setup producers.
+- **Do not sweep the element's `+10` or `+12`.** U469: `+10` is the request's
+  **priority** (valid 0-15; the firmware logs `Invalid priority` for 16-199 and
+  accepts 201 as `INVALID_ARGUMENT` before the gate), not a type. U470: stock's
+  `+12 = 0x35614856` is inert before dispatch; all six variants answer `code 9`.
+  The header has no type field left to try.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **50 % charge limit stays; stop the modem before every reboot.**

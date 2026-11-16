@@ -1803,6 +1803,221 @@ static void e12sweep_mode(const char *file) {
   fwlog_scan_g(g_log);
 }
 
+// "magic FILE": probe the element's u32 at +12. The one captured stock-runtime
+// element had +12 = 0x35614856, and every element this project has sent had 0
+// there, so this reproduces stock's word and two neighbours. The firmware logs
+// "Invalid priority" for +10, so +10 is priority; +12 is the last header field
+// whose stock value has never been reproduced. Six elements, one power-up.
+static void magic_mode(const char *file) {
+  unsigned attr[5] = {24, 12, 48, 24, 0x58};
+  int ev[2] = {0, -1};
+  static unsigned char base[0x1000];
+  unsigned char elem[48];
+  unsigned char *page;
+  unsigned long map[4];
+  unsigned plen = 0;
+  int fd, efd, i, k;
+  long r;
+  static const struct { unsigned code, prio, t12; } probes[] = {
+    {0, 11, 0x00000000u}, {0, 11, 0x35614856u}, {0, 11, 0x35614857u},
+    {1, 11, 0x35614856u}, {0, 0, 0x35614856u}, {0, 11, 1u},
+  };
+
+  fd = open("/dev/edgetpu", 2);
+  if (fd < 0)
+    return;
+  syscall(29, fd, 0xed1a, 0);
+  efd = (int)syscall(19, 0, 0);
+  ev[1] = efd;
+  ioctl(fd, 0x4008ed05, ev);
+  r = ioctl(fd, 0x4014ed06, attr);
+  put("magic: create_group -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  r = ioctl(fd, 0xed08, 0);
+  put("magic: finalize -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  page = mmap(0, 0x1000, 3, 0x22, -1, 0);
+  if ((long)page < 0)
+    return;
+  for (i = 0; i < 0x1000; i++)
+    page[i] = 0;
+  if (file) {
+    long fsz;
+    int ffd = (int)syscall(56, -100, file, 0, 0);
+
+    if (ffd >= 0) {
+      fsz = syscall(62, ffd, 0, 2);
+      syscall(62, ffd, 0, 0);
+      if (fsz > 0 && fsz <= 0x1000 && syscall(63, ffd, page, fsz) == fsz) {
+        plen = (unsigned)fsz;
+        for (i = 0; i < (int)plen; i++)
+          base[i] = page[i];
+      }
+      syscall(57, ffd);
+    }
+  }
+  if (!plen)
+    plen = 0x80;
+  map[0] = (unsigned long)page;
+  map[1] = 0x1000;
+  map[2] = 0;
+  map[3] = 0;
+  r = ioctl(fd, 0xc020ed00, map);
+  put("magic: map_buffer -> ");
+  putdec(r);
+  put(" dev ");
+  puthex(map[2]);
+  put("\n");
+  if (r || !map[2])
+    return;
+  g_csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
+  g_cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
+  g_rq = mmap(0, 12 * 1024, 3, 1, fd, 0x1a00000);
+  g_log = mmap(0, 0x10000, 3, 1, fd, 0x1B00000);
+  if ((long)g_csr < 0 || (long)g_cq < 0 || (long)g_rq < 0)
+    return;
+  for (i = 0; i < (int)plen; i++)
+    page[i] = base[i];
+  for (k = 0; k < (int)(sizeof(probes) / sizeof(probes[0])); k++) {
+    unsigned *rp;
+
+    make_elem(elem, probes[k].code, probes[k].prio, map[2], plen);
+    *(unsigned *)(elem + 12) = probes[k].t12;
+    submit_elem(elem);
+    rp = (unsigned *)(g_rq + ((g_idx - 1) % 512) * 24);
+    put("magic: probe ");
+    putdec(k);
+    put(" code=");
+    putdec(probes[k].code);
+    put(" prio=");
+    putdec(probes[k].prio);
+    put(" t12=");
+    puthex(probes[k].t12);
+    put(" -> code ");
+    puthex(rp[2] & 0xffff);
+    put(" w3 ");
+    puthex(rp[3]);
+    put(" retval ");
+    puthex(rp[4]);
+    put("\n");
+  }
+  fwlog_scan_g(g_log);
+}
+
+// "t10sweep FILE": sweep the element's u8 at +10 from 0 to 255 with one
+// payload, in one group and one power-up. The raw-mode capture found the stock
+// runtime leaves +8 zero and writes a per-command type at +10, so the code
+// stays 0 here and only +10 varies. A response whose low 16 bits are not 9 is
+// the signal: print it and stop there, so the log lines that follow belong to
+// that one command.
+static void t10sweep_mode(const char *file) {
+  unsigned attr[5] = {24, 12, 48, 24, 0x58};
+  int ev[2] = {0, -1};
+  static unsigned char base[0x1000];
+  unsigned char elem[48];
+  unsigned char *page;
+  unsigned long map[4];
+  unsigned plen = 0;
+  int fd, efd, i, v, hits = 0;
+  long r;
+
+  fd = open("/dev/edgetpu", 2);
+  if (fd < 0)
+    return;
+  syscall(29, fd, 0xed1a, 0);
+  efd = (int)syscall(19, 0, 0);
+  ev[1] = efd;
+  ioctl(fd, 0x4008ed05, ev);
+  r = ioctl(fd, 0x4014ed06, attr);
+  put("t10sweep: create_group -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  r = ioctl(fd, 0xed08, 0);
+  put("t10sweep: finalize -> ");
+  putdec(r);
+  put("\n");
+  if (r)
+    return;
+  page = mmap(0, 0x1000, 3, 0x22, -1, 0);
+  if ((long)page < 0)
+    return;
+  for (i = 0; i < 0x1000; i++)
+    page[i] = 0;
+  if (file) {
+    long fsz;
+    int ffd = (int)syscall(56, -100, file, 0, 0);
+
+    if (ffd >= 0) {
+      fsz = syscall(62, ffd, 0, 2);
+      syscall(62, ffd, 0, 0);
+      if (fsz > 0 && fsz <= 0x1000 && syscall(63, ffd, page, fsz) == fsz) {
+        plen = (unsigned)fsz;
+        for (i = 0; i < (int)plen; i++)
+          base[i] = page[i];
+      }
+      syscall(57, ffd);
+    }
+  }
+  if (!plen)
+    plen = 0x80;
+  map[0] = (unsigned long)page;
+  map[1] = 0x1000;
+  map[2] = 0;
+  map[3] = 0;
+  r = ioctl(fd, 0xc020ed00, map);
+  put("t10sweep: map_buffer -> ");
+  putdec(r);
+  put(" dev ");
+  puthex(map[2]);
+  put("\n");
+  if (r || !map[2])
+    return;
+  g_csr = mmap(0, 0x1000, 3, 1, fd, 0x1800000);
+  g_cq = mmap(0, 24 * 1024, 3, 1, fd, 0x1900000);
+  g_rq = mmap(0, 12 * 1024, 3, 1, fd, 0x1a00000);
+  g_log = mmap(0, 0x10000, 3, 1, fd, 0x1B00000);
+  if ((long)g_csr < 0 || (long)g_cq < 0 || (long)g_rq < 0)
+    return;
+  for (i = 0; i < (int)plen; i++)
+    page[i] = base[i];
+  for (v = 0; v <= 255 && g_idx < 300; v++) {
+    unsigned *rp;
+
+    make_elem(elem, 0, (unsigned)v, map[2], plen);
+    submit_elem(elem);
+    rp = (unsigned *)(g_rq + ((g_idx - 1) % 512) * 24);
+    if ((rp[2] & 0xffff) != 0x9) {
+      hits++;
+      put("t10sweep: HIT t10=");
+      putdec(v);
+      put(" w2=");
+      puthex(rp[2]);
+      put(" w3=");
+      puthex(rp[3]);
+      put(" w4=");
+      puthex(rp[4]);
+      put(" w5=");
+      puthex(rp[5]);
+      put("\n");
+      break;
+    }
+  }
+  put("t10sweep: done, submissions ");
+  putdec(g_idx);
+  put(", hits ");
+  putdec(hits);
+  put("\n");
+  fwlog_scan_g(g_log);
+}
+
 // "gate2 [payload]": one boot, one device create, four phases against the
 // VII setup gate:
 //  A baseline: captured payload on a host MAP_BUFFER page, code 0 prio 11
@@ -2915,6 +3130,14 @@ int main(int argc, char **argv) {
   }
   if (argc > 2 && streq(argv[1], "e12sweep")) {
     e12sweep_mode(argv[2]);
+    return 0;
+  }
+  if (argc > 2 && streq(argv[1], "t10sweep")) {
+    t10sweep_mode(argv[2]);
+    return 0;
+  }
+  if (argc > 2 && streq(argv[1], "magic")) {
+    magic_mode(argv[2]);
     return 0;
   }
   if (argc > 2 && streq(argv[1], "gate2")) {
