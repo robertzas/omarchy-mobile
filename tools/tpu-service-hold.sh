@@ -24,7 +24,7 @@ R=${R:-/usr/lib/omamobile-vendor/edgetpu/root}
 N=$R/dev/binderfs/vndbinder
 HOLD=${1:-300}
 SVC="/system/lib64/libsegvshim.so /system/lib64/libnosid.so \
-/system/lib64/libpersist.so /system/lib64/liblazysvc.so \
+/system/lib64/liblazysvc.so \
 /system/lib64/libpermissionshim.so /system/lib64/libabortshim.so \
 /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so \
 /system/lib64/libpropsshim.so"

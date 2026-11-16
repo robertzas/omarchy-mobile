@@ -40,6 +40,31 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U477: the tachyon service starts and registers; the blocker was the preload)
+
+Follow-up to U476 on the same boot, without touching the TPU (no power-up, no
+reboot).
+
+- `/dev/binderfs` and the chroot's `dev/binderfs` did not exist. Both were
+  created, binderfs mounted, bind-mounted into the chroot, and `binder` /
+  `vndbinder` linked to the real nodes (a symlinked private copy is the U235
+  trap). `servicemanager /dev/vndbinder` ran (pid 18511).
+- The tachyon service died with `library "/system/lib64/libpersist.so" not
+  found: needed by main executable`. That message is about **LD_PRELOAD**, not
+  `DT_NEEDED`: `readelf -d` lists 16 NEEDED entries and none is
+  `libpersist.so`; the file is simply absent from this chroot and the chain's
+  preload list named it. With the preload reduced to the eight shims that
+  exist, the service starts and stays up (`com.google.edgetpu.tachyon-service`
+  alive; its own log carries the `EdgetpuTachyonHalService` startup).
+
+That is route A's A2 step, on a live boot with the TPU untouched. A3 (create a
+session with `tpu-binder-client`) is next; A4 needs a boot with the TPU
+powered, `gxp-stock.ko` loaded and `gxp-tpu-connect` holding the map.
+
+`tools/tpu-chain-exec.sh`, `tools/tpu-service-hold.sh`, the plan's A2 and
+`prompt.md` no longer preload the missing file.
+
+
 ## 2026-11-15 (U476: the GXP and KCI surfaces are measured shut; the tachyon session is the route)
 
 Rev 92 re-evaluated the blocker with measurements rather than another sweep.

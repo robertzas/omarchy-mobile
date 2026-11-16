@@ -181,7 +181,7 @@ tools/phone-ssh "mountpoint -q /dev/binderfs || mount -t binder binder /dev/bind
   chmod 666 /dev/binderfs/binder /dev/binderfs/vndbinder; \
   PRELOAD='/system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so' \
     TPU_UID=0 TPU_GID=0 LOG=/tmp/sm.log /root/tpu-exec.py daemon sm /system/bin/servicemanager /dev/vndbinder; \
-  PRELOAD='/system/lib64/libsegvshim.so /system/lib64/libnosid.so /system/lib64/libpersist.so /system/lib64/liblazysvc.so /system/lib64/libpermissionshim.so /system/lib64/libabortshim.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so' \
+  PRELOAD='/system/lib64/libsegvshim.so /system/lib64/libnosid.so /system/lib64/liblazysvc.so /system/lib64/libpermissionshim.so /system/lib64/libabortshim.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so' \
     TPU_UID=1000 TPU_GID=1000 LOG=/tmp/ts.log /root/tpu-exec.py daemon tachyon /vendor/bin/hw/com.google.edgetpu.tachyon-service; \
   sleep 2; grep -a 'IComputeService\|register' /tmp/ts.log"
 
