@@ -126,9 +126,10 @@ app/HAL ──fd──> IComputeService/default ──> libtachyon_core ──> 
 
 - A2 (no TPU needed): `binderfs` + `servicemanager` + the tachyon service.
   Pass: `IComputeService/default` registered in `/tmp/ts.log`.
-- A3: `tools/tpu-binder-client.c` against `/dev/binderfs/vndbinder`, printing
-  the reply parcel; read the `SessionConfig` layout from the service's own
-  answer, never guess it.
+- A3: `tools/tpu-tachyon-client.c` (bionic, `libedgetpu_tachyon.google.so`)
+  as an **app UID** (10123): root is refused ("The client is not an app"), and
+  a privileged session then needs `com.google.edgetpu.IEdgeTpuAppService/default`
+  started on `/dev/vndbinder`. U480.
 - A4: with the TPU powered, `gxp-stock.ko` loaded and `gxp-tpu-connect`
   holding the map (U228), run A3 and read the cmdq. Pass: an element we did
   not write (record its 48 bytes and payload) or a handler line.

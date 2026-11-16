@@ -308,7 +308,7 @@ Owner-gated; slot A is the way back, and stock rewrites `efs`/`persist`/
 
 | Route | State | Reopen / next |
 | --- | --- | --- |
-| A tachyon session | API inventoried (rev 92), never driven | §5 A2-A5, one boot |
+| A tachyon session | C API drives the service; needs the app service (U480) | start `IEdgeTpuAppService/default`, A3 |
 | B stock oracle | owner-gated, one failed attempt on a `user` build | owner's go; capture element + payload |
 | GXP map / DCI / KCI / ext-cmd | closed by §2.6 | only with a new artifact or caller |
 | Firmware static analysis | closed for xrefs; schema work possible offline | N6a only after A fails |
@@ -350,13 +350,24 @@ which means the chroot node is not a real binderfs device (U235) — bind-mount
 
 ### A3: the session client
 
-`tools/tpu-binder-client.c` is the raw-binder client (503 lines; built with
-gcc on the phone, glibc, because `libedgetpu_tachyon.google.so` is bionic).
-Its usage is `tpu-binder-client [NODE] [METHOD] [WORD...]`; it prints the reply
-parcel words and offsets so the `SessionConfig` layout is read from the
-service's answer, not guessed. Run it against the registered service
-(`/dev/binderfs/vndbinder`), then A4 in the same boot: TPU powered,
-`gxp-stock.ko` loaded, `gxp-tpu-connect` holding the map (§6 RA).
+A2 is done (U477): the service registers, and `tools/tpu-tachyon-client.c`
+(a bionic C-API client) resolves it through the vendor library in 5-8 ms. The
+direct `libtachyon_core` constructor is the service-side stub and is closed
+(U480).
+
+```sh
+# A2 running (sm on /dev/vndbinder, tachyon service registered), then:
+R=/var/lib/omamobile-tpu/chroot; export R
+TPU_UID=10123 TPU_GID=10123 PRELOAD="..." \
+  /root/tpu-exec.py run /vendor/bin/tpu-tachyon-client
+```
+
+The HAL refuses a root caller ("The client is not an app. UID: 0"), so run it
+as an app UID; privileged sessions then need
+`com.google.edgetpu.IEdgeTpuAppService/default`, which must be started first.
+Pass: `createSession -> status` with a non-zero `ret[0]`; a "Failed to connect
+to the EdgeTPU service" answer means that service is missing, not that the
+config is wrong.
 
 ### A4/A5: capture the producer and replay it
 

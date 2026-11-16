@@ -156,6 +156,47 @@ supply them.
 No TPU power-up and no reboot were spent on any of this; the gate is untouched.
 
 
+## 2026-11-15 (U480: the tachyon C API is the client; the HAL needs the app service)
+
+The direct `libtachyon_core` route is closed by its own code: its
+`TachyonCore_CreateClientSession` is the **service-side** constructor copy (it
+`memcpy`s at most `0x58` bytes of config into a stack buffer and calls an
+internal that logs `InternalCreateClientSession is not implemented.`), and the
+call from our process returned 12 with no session. `TachyonCore_Start` takes
+an argument (it `str x0` then calls a nop), so calling it with none is not a
+setup step.
+
+The client entry is `libedgetpu_tachyon.google.so`, whose ABI was read from
+its own disassembly and is now in `tools/tpu-tachyon-client.c`:
+
+```
+AStatus *TachyonComputeService_create(const Config *cfg, void **out);
+   cfg = { void *cookie; void (*onUnlinked)(void *); void *death_cookie; }
+void *TachyonComputeSessionConfig_create(void);            // 0x28 bytes
+void TachyonComputeSessionConfig_setPrivileged(void *, int);
+AStatus *TachyonComputeService_createSession(void *svc, void *cfg, void *ret);
+```
+
+Results in the chroot, with `servicemanager` on `/dev/vndbinder` and the
+tachyon service registered (U477/U479):
+
+- `TachyonComputeService_create` **finds the service in 5-8 ms** and returns an
+  object, so the vendor C API resolves `IComputeService/default` from our
+  userspace.
+- As root, `createSession` is refused: the HAL logs
+  `[EdgetpuTachyonHalService] The client is not an app. UID: 0` and answers
+  "Non-ok status from HAL." The gate is the binder caller's UID.
+- As app UID 10123 with `privileged = 1`, the UID gate passes and the HAL then
+  waits for **`com.google.edgetpu.IEdgeTpuAppService/default`** on
+  `/dev/vndbinder`, which is not running: after 5019 ms it answers
+  "Failed to connect to the EdgeTPU service". Unprivileged from the same UID
+  gives "Non-ok status from HAL."
+
+So route A's next link is a *service*, not a parcel: start the EdgeTPU app
+service and the C API's `createSession` can proceed. No TPU power-up and no
+reboot were spent on any of this.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
