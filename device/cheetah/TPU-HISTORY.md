@@ -279,6 +279,25 @@ The exact connect and client lines are in the run above; nothing here is
 claimed beyond them. The boot's one power-up was spent by `tpu-hold` as planned.
 
 
+## 2026-11-15 (U485: the A4 retry — the missing /dev/edgetpu symlink, then the map)
+
+U484's precondition failed on a trivial detail: a fresh boot has `/dev/janeiro`
+but no `/dev/edgetpu`, and nothing had created the symlink the chain script
+normally makes, so `tpu-hold` opened ENOENT (`fd -2`) and the TPU was never
+powered; `gxp-tpu-connect` then failed at `tpu fd -1`. The boot's one power-up
+was **not** spent, so the retry ran without a reboot.
+
+After `ln -sfn janeiro /dev/edgetpu` (and `-soc`, and the chroot copies) and
+`chown root:1000; chmod 660 /dev/janeiro`, the same boot ran `tpu-hold`,
+`gxp-tpu-connect 1 300 nowake` and the client against the already-running
+system-domain chain.
+
+Hold: yes; map: yes; session: no. With the map held, `createSession` still returns 12. That is now the core's own answer with its precondition satisfied, so status 12 is attributable to the core/HAL path (the `InternalCreateClientSession` stub is the leading explanation), not to a missing GXP map.
+
+The lesson for the A4 runbook: create the `/dev/edgetpu` symlinks **before**
+`tpu-hold`, not as part of the chain that starts after it.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256
