@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-15, rev 87): **the transport, the firmware load and the whole
+Status (2026-11-15, rev 88): **the transport, the firmware load and the whole
 userspace chain work; the firmware's one-time setup gate is closed and no model
 has run. No inference is claimed.** Rev 85 corrects two rev-84 claims. The
 setup handler starts at **`0x100c16c0`**, not `0x100c16f0`: the vtable entry
@@ -26,6 +26,17 @@ Thumb code pointers (U471). The producer is therefore not an AP-side VII
 command element at all — it is whatever invokes that slot, and the two identical
 tables suggest an object built twice (its own init, or the other client
 context). That is N1c, and it is offline work.
+
+Rev 88 names the class and closes the last routes that did not need the oracle.
+The two tables are `LowLevelDriverImpl`'s: all 26 slots resolve their own
+strings to `low_level_driver_impl.cc/.h` (U472). Neither table's base, and none
+of the four setup strings, occurs as a 4-byte word in the image; no `movw`/`movt`
+pair builds either base and the only `adr` into the page misses both — GSA
+relocates the image from the 4K header, so static xref work cannot find the
+dispatcher and is finished. Patching the firmware is closed: the header's
+`BodyHash` at 0x420 is present and `mobile_firmware_setup_buffer()`
+authenticates whenever `gsa_dev` exists, so the unauthenticated NS branch is
+unreachable. `+9` is closed in both directions (U458/U460).
 
 **Rev 86 adds three measured negatives and one measured fact.** The flatbuffer
 union type does not select the command: types 1-48 all answer `code 9` (U466).
@@ -169,12 +180,17 @@ Readings, all from the disassembly:
 - `+0x158` is **setup mode** ("a setup batch is in progress"), `+0xd0` is the
   **step index** (0..2; 3 means done and is reset to 0), `+0x3c` is the step
   count, and `+0x159` is **setup complete**. The object is 0x2f8 bytes.
-- The strings sit at `0x100efefc` (`Setup is not done yet received a command of
-  type %d.`), `0x100f00ac` (`Global scratch is too small to for fallback array
-  allocator, %u bytes needed.`), `0x100f00fc` (`Setup is already done, yet
-  received another setup command.`), `0x100f0138` (`No global scratches were
-  provided in setup command.`). The last three are only reachable from a
-  command that reaches the handler, so they are the pass signal to look for.
+- The strings, by their real addresses (U472): file 0xefefc is linked
+  `0x100eeefc` (`Setup is not done yet received a command of type %d.`), file
+  0xf00ac is `0x100ef0ac` (`Global scratch is too small to for fallback array
+  allocator, %u bytes needed.`), file 0xf00fc is `0x100ef0fc` (`Setup is already
+  done, yet received another setup command.`) and file 0xf0138 is `0x100ef138`
+  (`No global scratches were provided in setup command.`). The last three are
+  only reachable from a command that reaches the handler, so they are the pass
+  signal to look for. **None of the four occurs as a 4-byte word in the image,
+  in either address view** — nor does either vtable base (U471/U472). The
+  loader relocates the image, so literal, string and `adr`/`movw` xref scans
+  cannot find a reference; byte scans for this question are exhausted.
 - The handler compares three vtable slots against fixed addresses
   (`0x100b882d`, `0x100b883d`, `0x100b884d`) and skips the call when they are
   equal. The pattern at `0x100b9c7a` is `cmp`/`bne`/`bx r2` with `r1 = 0`: the
@@ -238,6 +254,20 @@ mapping. `tools/tpu-setup-payload.py` must grow a mode that names
 - **The setter does not exist.** Wrong (rev 84): it is `0x100c1d12`.
 - **The handler starts at `0x100c16f0`.** Wrong (rev 84): it starts at
   `0x100c16c0`; `0x100c16f0` is inside the body.
+- **Patching the firmware to open the gate.** `mobile_firmware_setup_buffer()`
+  calls `mobile_firmware_gsa_authenticate()` whenever `etmdev->gsa_dev` exists
+  (`mobile-firmware.c:421`), and the unauthenticated branch is the `else if
+  (privilege_level == FW_PRIV_LEVEL_NS)` — unreachable on a phone with GSA. The
+  header's `sig`/`pub`/`BodyHash` would reject an edited body too.
+  `privilege_level` sits at file 0x580 and reads 1 (TZ). Closed; do not spend a
+  boot on it.
+- **`+10` carries the command type.** `make_elem` writes the command as a
+  **u16 at +8** and the priority as a `u8` at +10 (tools/edgetpu-run.c:1382), so
+  every "element code" sweep (U273-U277, and `seq` with code 1) moved `+8` only.
+  That is not a new lead: `+9` was varied once (U460's code 256, `+9 = 1`) and a
+  nonzero `+9` is rejected earlier by the reserved-field check (U458,
+  `0x14140000`), so the header's last byte is closed in both directions. A
+  `t9sweep` was written and removed unshipped — do not re-add it.
 
 ## 4. The open question, and the two ways to answer it
 
@@ -245,13 +275,18 @@ The gate refuses ordinary commands while `+0x159` is 0. The handler that sets
 `+0x159` is `0x100c16c0` and no `bl` reaches it, so it is dispatched by a
 vtable slot. The missing datum is the mapping **command type → that slot**.
 
-- **N1b (offline, cheap): read the dispatcher.** Find the code that indexes the
-  table containing `0x100c16f1` (the tables at `0x100e5398` and `0x100e54bc`).
-  Concretely: scan the image for literal-pool words equal to the table bases
-  (`0x100e5388`..`0x100e5580`), disassemble the functions that load them, and
-  read the index arithmetic and the comparison constant. The gate's own log
-  format takes the type as an argument, so the same dispatcher is likely to
-  compare it against a small constant — that constant is the answer.
+- **N1b (offline) is closed by U471/U472.** The tables that hold
+  `0x100c16f1` are `0x100e4408` and `0x100e44dc` (not the rev-84 pairs), both 26
+  entries of Thumb code pointers, the class is `LowLevelDriverImpl`, and **no
+  static reference to either base exists** — no word, no `movw`/`movt` pair, no
+  `adr`. GSA relocates the image, so an xref scan cannot find the dispatcher;
+  this is why U57 and every later literal scan came back empty. Do not re-run
+  them.
+- **No AP-side sweep is left.** `+8` (code, 0..24), `+9` (U460, and nonzero is
+  rejected by the reserved-field check), `+10` (priority, U469), `+12` (U470),
+  the union type (U466), the payload (U455) and the flatbuffer shape (U464) are
+  all measured. The remaining ways to the gate are the stock oracle (N5) or a
+  field the driver does not expose in the 48-byte element.
 - **N5 (owner-gated): the stock oracle.** Capture the exact bytes stock's HAL
   sends first (TPU-STOCK-ORACLE.md). This settles it without inference and is
   still the fallback if N1b does not converge.
@@ -265,7 +300,7 @@ scratch install would fail after the gate opens. It is now second in line.
 | # | Step | Signal that it passed |
 | --- | --- | --- |
 | N1a | Offline: the handler, the setter, the state machine | **done, U465**: entry `0x100c16c0`, setter `0x100c1d12`, flags and step index named |
-| N1b | Offline: the dispatcher's table index and type constant | the numeric command type that reaches `0x100c16c0` |
+| N1b | Offline: the dispatcher's table index and type constant | **closed, U471/U472**: no static reference exists (GSA relocates the image) |
 | N2 | One boot: send that type, alone, with the scratch payload | one of the three handler lines in §2.4, not the gate |
 | N3 | Offline build + one boot: the kernel's parsed `ImageConfig` | **done, U468**: three secure maps match; one 18 MB NS map found |
 | N3b | One boot: the scratch vector naming `0x12000000`/18 MB | a handler line rather than the gate, once N1b's type is known |
@@ -470,6 +505,17 @@ tools/phone-ssh 'cat > /var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-seq'
   accepts 201 as `INVALID_ARGUMENT` before the gate), not a type. U470: stock's
   `+12 = 0x35614856` is inert before dispatch; all six variants answer `code 9`.
   The header has no type field left to try.
+- **Do not sweep the element's `+9`.** U460 sent code 256 (`+9 = 1`) and it
+  answered the gate; U458 showed nonzero `+9` is rejected earlier by the
+  reserved-field check (`0x14140000`). A `t9sweep` existed briefly and was
+  removed unshipped.
+- **Do not patch the firmware.** The header's `BodyHash` is present at 0x420,
+  and the driver authenticates whenever `gsa_dev` exists, so the unauthenticated
+  non-secure branch cannot be reached on this phone.
+- **Do not run another static xref scan of the firmware.** No table base and no
+  setup string occurs as a 4-byte word, no `movw`/`movt` pair builds one, and
+  the image is relocated by GSA. U471/U472 closed this; the scans are wasted
+  work.
 - **Do not claim G0 passed.** U400 is a partial capture on a `user` build.
 - **Do not use `tests/packages` as a TPU signal** (U401 is environmental).
 - **50 % charge limit stays; stop the modem before every reboot.**

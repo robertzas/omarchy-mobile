@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-15, rev 87.** Read this first in a new context, then `AGENTS.md` and
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 87). The live status is
+**2026-11-15, rev 88.** Read this first in a new context, then `AGENTS.md` and
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 88). The live status is
 `device/cheetah/TPU-STATUS.md` (newest first); the evidence is
 `device/cheetah/TPU-HISTORY.md`.
 
@@ -66,6 +66,34 @@ one fact that changes the next experiment.
    `tools/edgetpu-run.c`; the runner still builds and keeps `t10sweep` and
    `magic`. No setup, no model, no inference.
 
+## 0c. What changed in rev 88
+
+1. **The class is named: `LowLevelDriverImpl`.** Every one of the 26 slots in
+   both tables resolves its own strings to `low_level_driver_impl.cc`/`.h`, so
+   slot 2 (the setup handler) is that class's method — the first time the owner
+   of the gate has a name (U472).
+2. **Static xref work is finished, not pending.** No table base and none of the
+   four setup strings occurs as a 4-byte word; 642 `movw`/599 `movt` sites build
+   no pair for either base under any condition code; the only `adr` into the
+   page (`0x100e4a94` → `0x100e4b3c`) misses both. GSA relocates the image from
+   the 4K header, so another literal/xref scan is wasted work.
+3. **Firmware patching is closed.** The header carries a real `BodyHash` at
+   0x420, Magic `TPUF` at 0x400, ImageConfig at 0x560 with `privilege_level` 1
+   at 0x580. `mobile_firmware_setup_buffer()` authenticates whenever
+   `etmdev->gsa_dev` exists, and the unauthenticated NS branch is the `else`, so
+   it is unreachable on this phone. Do not spend a boot on it.
+4. **`+9` is closed in both directions.** U460 sent code 256 (`+9 = 1`) and got
+   the gate; U458 showed a nonzero `+9` is rejected earlier by the
+   reserved-field check (`0x14140000`). A `t9sweep` was written this round and
+   removed unshipped.
+5. **Address corrections.** The setup strings are at linked `0x100eeefc`,
+   `0x100ef0ac`, `0x100ef0fc`, `0x100ef138` (older notes were file offsets read
+   as VAs, 0x1000 high); the tables holding the handler are
+   `0x100e4408`/`0x100e44dc`, not the rev-84 pair.
+6. **What is actually left:** N5, the stock oracle, or a field outside the
+   48-byte element that the driver does not expose. Every AP-side sweep is
+   measured. No setup, no model, no inference.
+
 ## 1. Current state (2026-11-15 ~19:30)
 
 - Phone on **slot B**, Arch Linux ARM, root over USB SSH; slot marked (U416).
@@ -119,15 +147,23 @@ Global scratch is too small to for fallback array allocator, ...  (0x100f00ac)
 
 ## 4. Next steps, in order
 
-### N1b (offline): the dispatcher's table index
+### N1b/N1c: closed (rev 88)
 
-The tables holding `0x100c16f1` are at `0x100e5398` / `0x100e54bc`, and the
-absolute-pointer scan finds **no** code reference to the handler, the gate or
-the three strings — the loader's relocations or a base-register + small-offset
-scheme hides them. So byte-pattern scans are exhausted. Use Ghidra on the
-whole image with the entry `0x100c16c0`, let its vtable analysis name the
-class, and read the caller of slot `+0x80` (the handler) and `+0x8c` (the
-gate) from the **decompiler**, not from capstone. Pass: a numeric command type.
+The tables are `0x100e4408` / `0x100e44dc`, 26 entries each of Thumb code
+pointers, all belonging to `LowLevelDriverImpl`, with the setup handler at slot
+2 (`0x100c16f1` = `0x100c16c0|1`). No static reference to either base exists: no
+word in either address view, no `movw`/`movt` pair (642/599 sites decoded), and
+the only `adr` into the page misses them. The image is relocated by GSA, so the
+dispatcher cannot be found by byte scanning. The gate also has **no `bl`**: the
+whole path is virtual dispatch. That is why every earlier scan came back empty,
+and it is a closed question — do not re-run it.
+
+Every AP-side element field is now measured: `+8` code 0..24, `+9` (U460, and
+nonzero rejected by the reserved-field check), `+10` priority (U469), `+12`
+(U470), the union type 1..48 (U466), the payload (U455), the flatbuffer shape
+(U464). Firmware patching is blocked by GSA authentication. So the next step is
+not another sweep: it is **N5**, the stock oracle, which needs a debuggable
+stock build or a second phone, and is the owner's call.
 
 ### N3b (one boot): the scratch vector at `0x12000000`
 
@@ -206,7 +242,7 @@ at `/sys/kernel/debug`.
 
 ## 7. Files
 
-- `device/cheetah/TPU-PLAN.md` (rev 86): state machine, program, runbooks.
+- `device/cheetah/TPU-PLAN.md` (rev 88): state machine, program, runbooks.
 - `device/cheetah/TPU-STATUS.md`, `TPU-HISTORY.md`: status and the U-log.
 - `device/cheetah/TPU-STOCK-ORACLE.md`: the capture plan.
 - `tools/edgetpu-run.c` (`seq`, `e12sweep`, `fwlog_scan_g`),

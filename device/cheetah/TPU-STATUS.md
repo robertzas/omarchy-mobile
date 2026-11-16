@@ -40,6 +40,34 @@ Ghidra found the setup consumer `FUN_100bd9b8`: `this+0x159` clear returns 9,
 set consumes the global scratches at `this+0x214+0x148`. The producer that
 sets `+0x159`/`+0x158` is the open item. No inference.
 
+## 2026-11-15 (U472: the class is LowLevelDriverImpl; xref scans and firmware patching are closed)
+
+Every one of the 26 slots' string references resolves to
+`low_level_driver_impl.cc`/`.h`, so both tables are the vtable(s) of Darwinn's
+**`LowLevelDriverImpl`** and slot 2 — the setup handler — is that class's
+method. The owner of the gate has a name for the first time.
+
+Nothing references the tables or the strings: neither base, in linked or
+physical form, occurs as a 4-byte word; 642 `movw`/599 `movt` sites build no pair
+for either base in any condition code; the one `adr` into the page
+(`0x100e4a94` → `0x100e4b3c`) misses both; and the four setup strings occur as
+words nowhere. GSA relocates the image from the 4K header, so static xref work
+cannot find the dispatcher. **This question is closed; don't re-run the scans.**
+
+Patching the firmware is closed too. `mobile-firmware.h` puts Magic `TPUF` at
+0x400, a real `BodyHash` at 0x420, and ImageConfig at 0x560 with
+`privilege_level` = 1 (TZ) at 0x580; the file decodes exactly as the debugfs
+output. `mobile_firmware_setup_buffer()` calls
+`mobile_firmware_gsa_authenticate()` whenever `gsa_dev` exists, so the
+unauthenticated NS branch (the `else if`) is unreachable on this phone.
+
+Two address corrections: the setup strings are at linked `0x100eeefc`,
+`0x100ef0ac`, `0x100ef0fc`, `0x100ef138` (older notes used file offsets as VAs,
+0x1000 high), and the tables are `0x100e4408`/`0x100e44dc` (not the rev-84
+pair). `+9` was re-examined and closed: U460 sent code 256 (`+9 = 1`) and got
+the gate, and U458 showed nonzero `+9` is rejected earlier by the reserved-field
+check; a `t9sweep` was written and removed unshipped.
+
 ## 2026-11-15 (U471: the setup handler's vtable, slot 2, and the address spaces)
 
 The firmware image carries **two identical 26-entry tables of code pointers**,

@@ -18062,6 +18062,53 @@ the worktree at `drivers/edgetpu/janeiro.ko`. The original module file was
 restored on disk after the read (the running kernel keeps the test module until
 the next boot).
 
+### U472: the class is LowLevelDriverImpl, nothing references the tables, and +9 is untested
+
+Offline. Every one of the 26 slots' own string references resolves to
+`low_level_driver_impl.cc` or `.h`, so the two tables are the vtable(s) of
+Darwinn's `LowLevelDriverImpl` — the class that implements VII dispatch in the
+firmware. That names slot 2's owner for the first time.
+
+The tables are also referenced by nothing findable: no 4-byte word equals either
+base in linked (`0x100xxxxx`) or physical (`0x93xxxxxx`) form; a decode of every
+`movw`/`movt` site (642/599) finds no pair for either base under any condition
+code; and the one PC-relative reference into the page (`adr` at `0x100e4a94` →
+`0x100e4b3c`) lands past the tables. The same holds for the four setup strings:
+"Setup is not done yet" is at file `0xefefc` (linked `0x100eeefc`), and that
+address occurs as a word **nowhere** — as with every string in the image. The
+loader relocates the image (GSA is handed the 4K header and calls
+`gsa_load_tpu_fw_image`), so no literal, `adr` or `movw`/`movt` scan can find a
+reference. Static xref scanning is exhausted for this question: stop running it.
+
+Two structural corrections that matter:
+
+- the plan's string addresses (`0x100efefc`…) were file offsets read as linked
+  VAs, `0x1000` high; the real linked addresses are `0x100eeefc`, `0x100ef0ac`,
+  `0x100ef0fc`, `0x100ef138`;
+- the plan's table addresses `0x100e5398`/`0x100e54bc` are not the tables that
+  hold `0x100c16f1`; those are `0x100e4408`/`0x100e44dc` (U471).
+
+`mobile-firmware.h` confirms the header layout: Magic `TPUF` at 0x400,
+ImageConfig at 0x560, and the file's words decode exactly as carveout
+`0x93000000`, firmware `0x93000000`, size `0xfd000`, config_version 1 at 0x57c,
+**privilege_level at 0x580 = 1 (TZ)**, remap `0x93200000..0xe00000`, three
+mappings. Patching the firmware is closed: `mobile_firmware_setup_buffer()`
+calls `mobile_firmware_gsa_authenticate()` whenever `etmdev->gsa_dev` exists,
+and the unauthenticated NS branch is the `else if`, so it cannot be reached on a
+phone with GSA; the header's `sig`/`BodyHash` would also reject an edited body.
+Do not try it.
+
+**`+9` is not a lead: U458/U460 had already closed it.** U460 swept `code`
+0..24 with `+9 = 0` and then sent code 256, which is `+9 = 1`; both answered the
+gate. U458's element-header sweep found that a nonzero `+9` is rejected
+*earlier*, by the reserved-field check with detail `0x14140000`. So `+9` is
+closed in both directions. A `t9sweep` was written this round and removed
+**unshipped** for that reason: 0 and 1 are measured and 2..255 cannot pass the
+reserved-field check. The correction worth keeping is the layout: `make_elem`
+writes the command as a u16 at `+8`, so every "code sweep" was always a `+8`
+sweep, which is why `+9` needed its own probe in U460 and why the two records
+never contradicted each other.
+
 ### U471: the setup handler is slot 2 of two identical vtables (2026-11-15)
 
 Offline, no boot. The firmware image `logs/tpu/fw/edgetpu-janeiro.fw` was
