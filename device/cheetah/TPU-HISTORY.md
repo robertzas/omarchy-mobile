@@ -19123,3 +19123,72 @@ scratch checks. First time a setup element has been dispatched.
 `/dev/janeiro` must be mode 0666 or the client dies with `typesweep: fd -1`;
 and `%pap` prints 16 hex digits followed by more fields, so the address needs
 `sed 's/.*phys \([^ ]*\).*/\1/'`.
+
+
+### U521: the scratch vector is not the first failure
+
+`hal-sync.bin` with field 0's vector at 76 rewritten to one 18 MiB entry at
+`0x12000000` (the `image_config` `ns[0]`) answers the same
+`rsp ... 0xf000009 ...` with no handler line, as the empty vector does. The
+handler fails before it reads the vector, or the vector is not what it wants.
+
+### U522: KCI code 6 is not the setup
+
+`kci_send 6` with the setup payload never returns: `kci_last` is -110
+(ETIMEDOUT) and the write blocks until the KCI timeout. The driver's enum
+skips 6, and the firmware does not answer it. The setup is a VII element.
+
+### U523: the phone's image_config
+
+`cat /sys/kernel/debug/edgetpu/janeiro/image_config`:
+`version=1 privilege=1 mappings=3 ns_mappings=1`, carveout `0x93000000`
+firmware `0x93000000` size `0xfd000`, `map[0] virt=0x10000000
+phys=0x93000000 size=0x1000000`, `map[1] 0x11000000->0x18290000 0x10000`,
+`map[2] 0x11010000->0x1cc00000 0x10000`, `ns[0] addr=0x12000000
+size=0x1200000`. This is the firmware's address space; the identity `ns[0]` is
+why `0x12000000` was the right scratch candidate.
+
+### U524: the firmware identity trap
+
+The phone loads `/lib/firmware/updates/google/edgetpu-janeiro.fw`,
+sha256 `7ea9100f...`, 1,039,168 B, firmware version 925724637. The files in
+`out/tpu/` (`edgetpu-janeiro.fw`, `edgetpu-janeiro-a17.fw`) are the A17
+variant, sha256 `52c1ccc...`, 1,038,272 B, version 539775951. Rev 105's first
+disassembly used the A17 image and produced addresses that did not match the
+plan's CP3A facts. **Always name the image by sha256 before analysing it.**
+
+### U525: the gate's caller has no static reference either
+
+`0x10004360` is referenced by exactly one branch (`bl` at `0x100045d6`, from
+the caller `0x100045b8`), and no literal word points at either. The vtable
+entry the gate uses (`ctx->vtable[0x68]`) is built at runtime. Static xref
+resolution of the handler is closed, as it was for the rev 98 vtable.
+
+### U526: hal-sync.bin's tail is orphan bytes
+
+The 128-byte stock command decodes as root 20, vtable 10: field 0 at +8
+(uoffset 48 -> 76, a vector of length 0), field 1 at +7 (= 5), field 2 at +12
+(uoffset -> table at 44 whose field 0 is the u32 4). The `0xfff00000` /
+`0x100000` pair at 52/60 lies past the table's 8 bytes and is not reachable
+from any field: it is stale bytes in the HAL's buffer, not part of the command.
+
+### U527: the gate in the CP3A image
+
+`0x10004360` in CP3A `7ea9100f` is the same structure as the A17 image's:
+`bl 0x100041a8` to parse the buffer, then `ldrb [r8, vtable[1]]`, `cmp #5`,
+and on equality `ldr r5,[vtable,#0x68]; blx r5` with `(ctx, field2 target)`.
+The CP3A vtable `0x100e5408` has the plan's slot 2 = `0x100c16f1`, but its slot
+0x68 is `0x0ff03205`, outside the image: the gate's `ctx` is a different,
+runtime-built object.
+
+
+### U528: the client-side buffer variants change nothing
+
+Two boots. (a) `TSWEEP_DEV=1 TSWEEP_DEVSZ=1048576`: the tool's
+`allocate_device_buffer` ioctl returns -1 before any mapping, so the dmabuf
+path is unusable in this driver build (the ioctl is defined in `edgetpu.h` but
+fails). Note the trap: `TSWEEP_DEVSZ=0x100000` is parsed by `envu` as decimal
+0, so the first attempt never tested the size. (b) `TSWEEP_DUMMY=8` maps eight
+4 KiB pages (the log shows `map_buffer -> 0 dev 0xffff7000`) and then submits
+the type-5 payload from the low page: no gate line, no handler line, code 9.
+The number of mapped buffers is not the blocker.

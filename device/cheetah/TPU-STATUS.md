@@ -1,6 +1,26 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 105: the setup is dispatched, the handler refuses, and the image identity trap)
+
+- **The gate was read in the right image.** `0x10004360`: parse `in.addr`,
+  read field 1, and on 5 call `ctx->vtable[0x68](ctx, field2)`; its caller is
+  `0x100045b8`.
+- **Low-page delivery works and the setup is dispatched** (U518-U519).
+- **The handler still answers 9** with the empty and the 1-entry scratch
+  vectors (U521); KCI code 6 times out (U522).
+- **`image_config` on the phone**: carveout `0x93000000` -> `0x10000000`,
+  `ns[0] = 0x12000000`/18 MiB (U523).
+- **The firmware identity trap**: the phone loads CP3A `7ea9100f`; the
+  `out/tpu/*.fw` files are the A17 image `52c1ccc`, so an analysis of them is
+  not about this phone (U524).
+- **S1a is negative twice**: `EDGETPU_ALLOCATE_DEVICE_BUFFER` returns -1 even
+  with a 1 MiB size, and eight mapped buffers plus the type-5 setup still answer
+  9 with no handler line. Buffer count is not the blocker (U528).
+- Next: S1b (payload schema), S1c (the A17 image on the phone), S1d (the stock
+  oracle).
+
+
 ## 2026-11-16 (rev 104: a low page is read, and the setup passes the gate)
 
 - **A `ZONE_DMA32` page is read.** 0xff fill at phys `0x82f71000` logs
