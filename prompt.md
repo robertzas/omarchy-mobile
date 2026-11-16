@@ -168,6 +168,18 @@ send the setup"; the service registers (U230); and the TPU↔GXP map it needs
 completed with ret 0 (U228). The app service is not needed for A2/A3, only for
 the delegate's own fd hand-out.
 
+### C progress (U487/U488)
+
+The DBA client is `tools/tpu-dba-client.c`: system binder domain
+(`TPU_LP="$SYS_LP"`), `AIBinder_Class_define("com.google.edgetpu.dba.IDevice")`
++ `associateClass`, `AIBinder_prepareTransaction`, transaction 1, and a
+`SessionConfig` of `[1][20][f0][b0][f1][b1]`. `createSession` returns OK and
+the runtime powers the TPU up (KCI 11/2/5, `power-up ok`), but its device is
+`detachable 1 wakelock 0`, so it powers down at finalize and the next power-up
+is refused (K1). No setup line. R6 takes the power-up with `tpu-hold` first
+and then creates the session; the next step is `createCompilation` with a
+HardwareBuffer (`FromFile` is unimplemented) and `createRepeatedExecution`.
+
 ### B (fallback, owner-gated): the stock oracle
 
 `TPU-STOCK-ORACLE.md`. Capture the first VII element and payload a stock

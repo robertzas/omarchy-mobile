@@ -351,6 +351,40 @@ path with `model.tflite`; the next offline step is to recover the
 address it, as `tools/tpu-binder-client.c` did for the tachyon service.
 
 
+## 2026-11-15 (U488: the DBA client works — createSession returns OK, the runtime creates the device, no setup)
+
+The binder-NDK client for route C now reaches the service and is accepted.
+Three things were needed: the service lookup on `/dev/binder` with the
+system-first library path (the vendor `libbinder` sends it to
+`/dev/vndbinder`, where the DBA is not), an AIDL class for the transaction
+(`AIBinder_Class_define("com.google.edgetpu.dba.IDevice", ...)` plus
+`AIBinder_associateClass`, or `prepareTransaction` returns -38), and
+`AIBinder_prepareTransaction` itself (a plain `AParcel_create` parcel is
+refused: "parcel is associated with ... but called with 0x0").
+
+`createSession` is transaction 1; the input is `int32 1`, then a length-
+prefixed `SessionConfig` (`int32`, `bool`, `int32`, `bool`), read from the
+vendor's own `com.google.edgetpu.dba-V1-ndk.so` (`BpDevice::createSession`
+at `0x125a0`, `SessionConfig::writeToParcel` at `0x13540`). With all four
+fields zero the reply is `AStatus` OK and 80 bytes of return.
+
+The kernel log shows what the runtime did with it: `Powering up`, KCI 11,
+2 and 5 answered, `power-up ok: PSM0_STATUS=0x4b27091 ... GSA state=2`,
+then `finalize: detachable 1 wakelock 0`, `mailbox_attached 0`,
+`Powering down`, KCI 21 and 7, and `K1: power-up 2 refused; the TPU cannot
+come back in this boot` plus `acquire_wakelock: pm_get failed (-16)`.
+
+So the DBA service is a real client of the runtime and its device create is
+reachable, but its device carries **no wakelock**: it powers down at finalize
+and the boot cannot power the TPU again (U54). No `Sync VII`, no setup line:
+`createSession` alone is not the setup producer. The next test is R6: take
+the boot's power-up with `tpu-hold` first, then let the DBA create its
+session, then drive `createCompilation` (the `FromFile` form is
+unimplemented) and `createRepeatedExecution`, where `Hal::CreatePredictor`
+runs. The client now takes four optional config words and `_exit()`s, because
+deleting the reply parcel aborts on a truncated tagged pointer.
+
+
 ## U460 (2026-11-15): the setup type is element +12 = 1; the handler rejects the payload
 
 The element's `+12` word is the command type. Code 0, code 1 and code 256

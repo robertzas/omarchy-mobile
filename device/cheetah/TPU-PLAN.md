@@ -309,7 +309,7 @@ Owner-gated; slot A is the way back, and stock rewrites `efs`/`persist`/
 | Route | State | Reopen / next |
 | --- | --- | --- |
 | A tachyon session | **closed, U486**: the service calls the core's `CreateClientSession`, which returns 12 (`UNIMPLEMENTED`; the `InternalCreateClientSession` stub), with the map held and the app-service gates patched | only a vendor library that implements it |
-| C DBA compiler | never driven; the only vendor code that performs the setup (§2.6) | `dba.IDevice`/`ICompilation` with a model, C1-C3 |
+| C DBA compiler | **createSession OK (U488)**: the client and the runtime's device create are real; the device has no wakelock, so it powers down at finalize and no setup is sent | R6: hold the power-up, then `createCompilation`/`createRepeatedExecution` |
 | B stock oracle | owner-gated, one failed attempt on a `user` build | owner's go; capture element + payload |
 | GXP map / DCI / KCI / ext-cmd | closed by §2.6 | only with a new artifact or caller |
 | Firmware static analysis | closed for xrefs; schema work possible offline | N6a only after A fails |
@@ -323,7 +323,8 @@ measured.
 | # | Step | Signal that it passed |
 | --- | --- | --- |
 | C1 | Offline: inventory the DBA service's AIDL and models (**done, U487**: five interfaces, `model.tflite` 4.75 MB; `Bp` methods stripped, codes next) | the `onTransact` code table |
-| C2 | One boot: start the DBA service and drive its compile path (`prepareModel`/`createExecution`) with `/vendor/etc/model.tflite`, TPU powered and the map held | `Hal::CreatePredictor` runs; dmesg shows the setup KCI, not gate 9 |
+| C2 | One boot: `tpu-hold` first, then the chain, then `createSession` (**done, U488**: OK, but the runtime's device is wakelock 0 and powers down; no setup) | the session survives and a compilation can be created |
+| C2b | One boot: `createCompilation` with a HardwareBuffer of `model.tflite` (`createCompilationFromFile` is unimplemented), then `createRepeatedExecution` | `Hal::CreatePredictor` runs; dmesg shows the setup, not gate 9 |
 | C3 | Replay/capture: record the 48-byte setup element and its payload, then run the model | a correct output from a real model |
 
 
