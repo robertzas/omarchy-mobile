@@ -19098,3 +19098,28 @@ line. The low-DRAM delivery is staged, not tested.
 Root 20, vtable at 10 (`0a 00 12 00 08 00 07 00 0c 00`), table at 20, byte 27
 = 0x05. It is the payload the setup handler wants; what it has lacked is a
 delivery the firmware reads.
+
+
+### U518: the firmware reads a ZONE_DMA32 page at its physical address
+
+`kci_lowmem` (write the payload to `kci_payload`, then a size) allocated
+`0x82f71000` and copied 4096 bytes of 0xff. A `tpu-typesweep` element with
+`TSWEEP_ADDR=0x82f71000` produced the gate line "Setup is not done yet
+received a command of type 255". The low-DRAM identity window is real and
+`kci_lowmem` delivers into it.
+
+### U519: hal-sync.bin passes the gate and the handler refuses
+
+The same path with `hal-sync.bin` at `0x82ebb000` produced no gate line at all:
+the firmware parsed field 1 = 5 and dispatched the setup command. The response
+was still `rsp 0x2 0x0 0xf000009 0x100165cd` (code 9) and the setup handler
+printed none of its lines, so it refuses the payload's contents before its
+scratch checks. First time a setup element has been dispatched.
+
+### U520: three tool facts from the runs
+
+`tpu-exec.py`'s `R` is the **chroot path** (`R=1` gives
+`FileNotFoundError` at `os.chroot`); `run` executes the target as uid 1000, so
+`/dev/janeiro` must be mode 0666 or the client dies with `typesweep: fd -1`;
+and `%pap` prints 16 hex digits followed by more fields, so the address needs
+`sed 's/.*phys \([^ ]*\).*/\1/'`.

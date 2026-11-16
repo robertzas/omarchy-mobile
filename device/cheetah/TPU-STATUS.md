@@ -1,6 +1,20 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 104: a low page is read, and the setup passes the gate)
+
+- **A `ZONE_DMA32` page is read.** 0xff fill at phys `0x82f71000` logs
+  `... received a command of type 255`, so `kci_lowmem` + `TSWEEP_ADDR` is a
+  working delivery path to the firmware.
+- **`hal-sync.bin` is dispatched, not refused.** At phys `0x82ebb000` the gate
+  logs nothing: field 1 = 5 passes it.
+- **The setup handler still answers 9** and prints none of its lines, so the
+  refusal is inside the handler, before the scratch checks. That is R-g.
+- **Tool facts:** `tpu-exec.py`'s `R` is the chroot path (not a flag); `run`
+  uses uid 1000, so `/dev/janeiro` must be 0666; `%pap` output needs
+  `sed 's/.*phys \([^ ]*\).*/\1/'`.
+
+
 ## 2026-11-16 (rev 103: rev 102's setup claim was wrong, corrected here)
 
 - **No setup was accepted.** The run rev 102 rested on sent `kci_send 0`

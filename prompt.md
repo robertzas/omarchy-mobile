@@ -1,7 +1,7 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 103.** Read `AGENTS.md`, then
-`device/cheetah/TPU-PLAN.md` (the plan of record, rev 103). Live status:
+**2026-11-16, rev 104.** Read `AGENTS.md`, then
+`device/cheetah/TPU-PLAN.md` (the plan of record, rev 104). Live status:
 `device/cheetah/TPU-STATUS.md` (newest first). Evidence:
 `device/cheetah/TPU-HISTORY.md` (U-log; U500-U504 are this session's).
 
@@ -219,3 +219,16 @@ vtable's constructor — plan R-c.
   byte 27 = 5. Submit it at the low page's physical address (`TSWEEP_ADDR`).
 - Chroot prep after every reboot: `/proc`, `/dev/dma_heap`, `/dev/janeiro`
   (dynamic major) 0666, `/root/tpu-exec.py`, `/vendor/bin/tpu-typesweep`.
+
+
+## 12. Rev 104: the low page is real, the setup is dispatched
+
+- `kci_lowmem` works: 0xff at phys `0x82f71000` logs "type 255".
+  `TSWEEP_ADDR=<phys> TSWEEP_SIZE=4096` points the element there.
+- `hal-sync.bin` at a low page logs **no gate line**: field 1 = 5 passes the
+  gate and the firmware dispatches the setup. The response is still code 9 and
+  the handler prints none of its lines, so it fails before the scratch checks.
+- Next (R-g): read `0x100be104` and the command's field 2 (table at 44, with an
+  `0xfff00000`/`0x100000` pair at 52/60) to learn the scratch descriptor;
+  `0x12000000`/18 MB is the non-secure region (U468).
+- Tool facts: `R` is the chroot path; `run` is uid 1000, so `/dev/janeiro` 0666.

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 103): **the transport, the firmware load, the kernel
+Status (2026-11-16, rev 104): **the transport, the firmware load, the kernel
 driver and the userspace channel work; the firmware still refuses every
 in-range command with status 9 and no model has run. No inference is claimed.**
 
@@ -48,6 +48,17 @@ answers `0xad`, the below-`0x11000000` rejection, so the firmware validates the
 element's address before it reads. The stock HAL still reaches its virtual
 device, a 1 MiB buffer and KCI 9/10/21, then stops at `Sync VII command failed:
 error_code=9`.
+
+Rev 104 delivered the setup element from a page the firmware reads, and the
+gate let it through. A `ZONE_DMA32` page at physical `0x82f71000`, filled with
+0xff, logs `Setup is not done yet received a command of type 255`: the
+firmware reads low DRAM identity-mapped and `kci_lowmem` is a working delivery
+path. The same address carrying `hal-sync.bin` (field 1 = 5), at `0x82ebb000`,
+logs no gate line at all: the command was dispatched, not refused. The
+response is still `rsp ... 0xf000009 ...` (code 9) and the setup handler logs
+none of its own lines, so it refuses the payload's contents before its scratch
+check. The low-address class is closed; what remains is what the setup
+FlatBuffer must contain (R-g).
 ## 0. Load-bearing facts (one row per measurement)
 
 | # | Finding | Evidence |
@@ -154,21 +165,26 @@ payload tells whether the firmware reads physical memory (VA=PA) or an offset
 mapping. Build just the `janeiro` module, push it, one boot. Do not infer the
 address from `0x91e00000 + 0x100000` again (U513).
 
-### R-f (next, one boot): deliver hal-sync.bin from a low page, for real
+### R-f (done, U518-U519): deliver from a low page
 
-`hal-sync.bin` is the right payload and decodes cleanly: root 20, vtable 10,
-table 20, and byte 27 (field 1) equals 5. What has never happened is its
-delivery from an address the firmware accepts and reads. Write the file to
-`kci_payload`, then write a size to `kci_lowmem`: the handler allocates
-`ZONE_DMA32`, copies the payload and prints the physical address, which lands
-inside `[0x11000000, 0xFFFFFFFF]`. Submit it with `TSWEEP_ADDR=<that phys>`
-(the tool copies the payload into the paged-in page and points the element at
-that physical address).
+The control run (0xff at phys `0x82f71000`) logs type 255, so the firmware
+reads `ZONE_DMA32` memory at its physical address. `hal-sync.bin` at
+`0x82ebb000` logs no gate line and answers code 9 with no handler log: the gate
+passes field 1 = 5 and the setup handler refuses the contents.
 
-Pass: the gate names type 5, or the handler's own lines appear ("Setup is
-already done", "No global scratches were provided in setup command"). A fourth
-code-9 answer closes the low-address class and leaves the setup firmware-state
-bound (R-b, R-c). Do not sweep element words again.
+### R-g (next, offline first): what the setup payload must contain
+
+The handler (`0x100c16c0`) returns FAILED_PRECONDITION without one of its
+lines. Its first callee is `0x100be104` (U465). Decode the 128-byte command
+(root 20, vtable 10, field 1 = 5 at byte 27, field 2 at +12 pointing to a table
+at 44 whose field 0 is 1, with an `0xfff00000` / `0x100000` pair at 52/60)
+against what the handler reads, then name the global scratch descriptor.
+U468's non-secure region (`0x12000000`, 18 MB, 1:1) is the candidate scratch;
+`0xfff00000` is the A17 legacy address and is not mapped here.
+
+Pass: the handler's own line ("No global scratches were provided in setup
+command", "Global scratch is too small ...") or a response code other than 9.
+One boot per payload.
 
 
 ### R-b: the firmware-side saved buffer or global scratch
