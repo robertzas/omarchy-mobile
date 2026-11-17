@@ -1,6 +1,47 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 111: type 3's descriptor, and a crash that narrows it)
+
+- **Type 3 is not a raw `{base,size}`.** Pointing field 2 (uoffset at `0x20`)
+  at a `{u64 0xfe000000, u64 0x1000000}` struct at `0x60` made the firmware
+  data-abort (a read fault) and reset the A32 (U562). The parser at
+  `0x100b21c4` is called with a u32 taken from the target and the address
+  `target+4` (`0x100b2652-0x100b2664`), so the target is a nested struct or
+  table, not a raw pair.
+- **The reachability test** (`0x100b2540`) is a pure bounds check:
+  `base >= 0x11000000` and `base+size` below 2^32; the buffer must also be in
+  the firmware's memory manager. The driver's device-buffer window `0x101xxxxx`
+  (MPU region 08) is where the stock HAL puts graph memory.
+- **`VII_PATCH` is now off while the setup is provisioned**, so field 2 can be
+  rewritten for a command without breaking the setup's scratch vector.
+- **No model has run.** Next: read the type-3 call site and the vendor HAL's
+  RegisterGraph builder, then send type 3 with a matching descriptor.
+
+## 2026-11-16 (rev 110: the command types are mapped)
+
+- **Field-1 types, one per boot** (setup first, physical payload, element code
+  0): 1 crashes on a null pointer (DFAR 0, A32 reset); 2 is CopyData (12);
+  **3 registers a graph** and rejects the setup-shaped payload with
+  `vii_handler_layer.cc:308 - Graph memory cannot be reached by firmware`
+  (status 3); **4** answers `vii_handler_layer.cc:119 - Invalid registration
+  handle 0x100000004` (status 3); 5 is the setup (0); **6 returns 0**; 7 trips
+  `reference_counter.h:62 - Cannot decrement a 0 refcount` and
+  `wakelock_manager_data.h:32 ASSERTION FAILED`, then resets the A32 (status
+  10) (U561).
+- **The firmware's memory windows** (MPU, from the type-1 backtrace): code
+  `[0x0FF00000, 0x0FF06D40]`; **device buffers `[0x10100000, 0x103FFFC0]`**
+  (the driver's `0x101xxxxx` iremap window, where the stock HAL puts graph
+  memory); host `[0x11040000, 0xFFFFFFC0]` (server-side `MAP_BUFFER` iovas);
+  `[0x11000000, 0x1103FFC0]`; `[0x00B00000, 0x00B3FFC0]`. Type 3's "reached"
+  check is about the firmware's own memory manager, not just the MPU range.
+- **The gate's type table (`0x100034b4`) is not usable offline.** Its seven
+  entries are pre-relocation `0x0FF02FF7`, `0x0FF02EC9`, `0x0FF02FED`,
+  `0x0FF02FD1`, `0x0FF02F51`, `0x0FF0303D`, `0x0FF02F77`; adding `0x100000`
+  and disassembling them yields data.
+- **No model has run.** Next: type 3 with `out/tpu/ssd-exec.bin` (6,877,268 B)
+  in a device buffer (ioctl `0x4008ed13`), then type 4 with the handle.
+
 ## 2026-11-16 (rev 109: the setup is reproducible; payloads are physical, the element's code is 0)
 
 - **The regression was the payload's address and the element's code, not the

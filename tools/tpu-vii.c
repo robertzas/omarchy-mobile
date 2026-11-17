@@ -53,6 +53,9 @@
 //                address, not an iova (U551).
 //   VII_SETUP_OPTIONAL  1: after a refused setup, go on to the commands (for a
 //                firmware that answers "Setup is already done", U551).
+//   VII_PATCH    off:value[,off:value...] hex: bytes patched into every
+//                provisioned payload (4 bytes for <= 8 digits, 8 for more).
+//                The setup does not read field 0 (0x1c), so it is safe there.
 //   VII_SETUP_SWEEP  1: try setup element codes 0..7 in one run and stop at the
 //                first accepted (the firmware's "CopyData" message says code 5
 //                is a command, not the setup; U555).
@@ -63,6 +66,8 @@
 //                is field 0's u32) set to 1..7. The gate dispatches on that
 //                field, and a handler that parses its own fields logs a line
 //                that names the type (S3a, U557).
+//   VII_TYPE_FIRST / VII_TYPE_LAST  the sweep's range (default 1..7). One
+//                type per boot: a handler that crashes resets the A32.
 
 /* The driver's bring-up page: write kci_payload, allocate kci_lowmem, read the
  * physical address back (see edgetpu-fs.c, U551). */
@@ -253,6 +258,51 @@ static long page_from_file(int fd, const char *path, unsigned long *dev,
 // Put a payload on the driver's lowmem page and return the page's physical
 // address: the firmware reads a VII element's payload at a physical address,
 // and this is the only page whose address userspace can learn (U551).
+static int hexdig(int c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// VII_PATCH=off:value[,off:value...] (hex). A value of 8 digits or fewer is
+// written as 4 bytes, a longer one as 8, so a u32 field and a u64 address can
+// both be patched.
+/* VII_PATCH is for the command payloads, never for the setup: the setup's
+ * field 2 is the scratch vector, and a type-3 command's field 2 is a single
+ * {base,size} struct (U562). */
+static int g_patch_off;
+
+static void apply_patches(unsigned char *buf, long n) {
+  const char *c = getenv("VII_PATCH");
+
+  if (g_patch_off) return;
+  while (c && *c) {
+    unsigned long off = 0, val = 0;
+    int digits = 0, width, i;
+
+    while (*c && *c != ':') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      off = off * 16 + (unsigned long)d;
+      c++;
+    }
+    if (*c != ':') return;
+    c++;
+    while (*c && *c != ',') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      val = val * 16 + (unsigned long)d;
+      digits++;
+      c++;
+    }
+    if (*c == ',') c++;
+    width = digits > 8 ? 8 : 4;
+    if (off + (unsigned long)width > (unsigned long)n) continue;
+    for (i = 0; i < width; i++) buf[off + i] = (unsigned char)(val >> (8 * i));
+  }
+}
+
 static long provision_payload(const char *path, unsigned off, int val,
                               unsigned long *phys) {
   static unsigned char buf[4096];
@@ -263,6 +313,7 @@ static long provision_payload(const char *path, unsigned off, int val,
   n = slurp(path, buf, sizeof(buf));
   if (n <= 0) return -1;
   if (val >= 0 && off < (unsigned)n) buf[off] = (unsigned char)val;
+  apply_patches(buf, n);
   fd = open(KCI_PAYLOAD, 1);
   if (fd < 0) return -2;
   r = write(fd, buf, (size_t)n);
@@ -536,6 +587,8 @@ int main(int argc, char **argv) {
     put("vii: no blob mapping\n");
   }
 
+  /* The setup's payload is never patched: VII_PATCH is for the commands. */
+  g_patch_off = 1;
   /* The setup itself comes from a mapped page: its own by default, or the
    * first page (the known-good layout, U545). */
   {
@@ -665,6 +718,7 @@ int main(int argc, char **argv) {
       put("vii: setup accepted (status 0)\n");
     }
   }
+  g_patch_off = 0;
 
   /* Copy the model (and anything else) into the blob region. */
   {
@@ -723,9 +777,10 @@ int main(int argc, char **argv) {
   }
 
   if (envu("VII_TYPE_SWEEP", 0)) {
-    unsigned t;
+    unsigned t, tfirst = envu("VII_TYPE_FIRST", 1);
+    unsigned tlast = envu("VII_TYPE_LAST", 7);
 
-    for (t = 1; t <= 7; t++) {
+    for (t = tfirst; t <= tlast; t++) {
       long n2 = provision_payload(argv[1], 0x1b, (int)t, &page_dev);
       unsigned long pdev = page_dev;
 

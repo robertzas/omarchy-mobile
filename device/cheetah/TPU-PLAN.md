@@ -1,19 +1,20 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 109): **the setup is reproducible.** Two things were
-wrong, and neither was the device-side translation: a VII payload is read at
-its **physical** low-DRAM address (only `kci_lowmem`'s `ZONE_DMA32` page gives
-userspace one), and the element's code must be **0** (code 5 is the CopyData
-command, which CP3A refuses with status 12). With both, the type-5 setup
-returns status 0, and the firmware dispatches later commands to their real
-handlers: a field-1 type 1 given a setup-shaped payload read address 0 and
-reset the A32 (U560). The 16 MiB scratch at `0xfe000000` stays an **iova**
-mapped with `EDGETPU_MAP_BUFFER`; only the payload address is physical.
+Status (2026-11-16, rev 110): **the setup is reproducible and the command
+types are mapped.** A VII payload is read at its **physical** low-DRAM address
+(only `kci_lowmem`'s `ZONE_DMA32` page gives userspace one), and the element's
+code must be **0** (code 5 is CopyData, status 12). With both, the type-5 setup
+returns status 0 and later commands reach their handlers. Measured by field-1
+type (U561): 1 crashes on a null pointer, 2 is CopyData, **3 registers a
+graph** (`Graph memory cannot be reached by firmware`), **4 needs a
+registration handle**, 5 is the setup, **6 returns 0**, and 7 trips a refcount
+CHECK and resets the A32.
 
-**No model has run and no inference is claimed.** S1 and S2 are done and
-S3a (which type does what) is measured. The next stage is a valid type-1
-payload (or types 3/4/6/7, one per boot), then the graph.
+**No model has run and no inference is claimed.** The next stage is type 3
+with a compiled graph in a **driver device buffer** (the `0x101xxxxx` window,
+MPU region 08, where the stock HAL puts its graph memory), then type 4 with
+the handle type 3 returns.
 
 ## 0. What was blocking, and what it was
 
@@ -65,6 +66,8 @@ schema.
 | 23 | **The setup commits**: with a physical payload and code 0, a later type-1 command is dispatched to a handler (which then read address 0 and reset the A32). | U560 |
 | 24 | The firmware's MPU host-buffer window is **region 10, `[0x11040000, 0xFFFFFFC0]`**, which contains `0xfe000000`. Region 3 is code `[0x0FF00000, 0x0FF06D40]`; 8 is `[0x10100000, 0x103FFFC0]`. | U560 |
 | 25 | **A firmware data abort resets the A32** (`Got a restart notification`); the group dies and every later submission times out. | U560 |
+| 26 | **The type map, one boot per type:** 1 crashes on a null pointer (DFAR 0); 2 is CopyData (12); **3 registers a graph** and wants graph memory the firmware can reach (3); **4 uses a registration handle** (3); 5 is the setup (0); **6 returns 0**; 7 trips a refcount CHECK and resets (10). | U561 |
+| 27 | **The firmware's memory windows** (MPU): code `[0x0FF00000, 0x0FF06D40]`; **device buffers `[0x10100000, 0x103FFFC0]`**; host `[0x11040000, 0xFFFFFFC0]`; `[0x11000000, 0x1103FFC0]`; `[0x00B00000, 0x00B3FFC0]`. Graph memory belongs in the device-buffer window. | U561 |
 
 ## 2. How the stack fits
 
@@ -88,24 +91,33 @@ second setup logs `Setup is already done…`. Both measured (U538).
 publisher registered the 16 MiB region and allocated the app context before it
 set the flag.
 
-**S3a - the type map is measured. DONE (U560).** Field 1 is the type byte at
-`0x1b`; 5 is the setup, 2 is **CopyData** (unsupported on CP3A, status 12), and
-1 is a real handler that read address 0 and reset the A32 when given a
-setup-shaped payload. Types 3, 4, 6 and 7 were not reached (the reset killed
-the group). One type per boot now, and never a setup-shaped payload for a type
-that parses a pointer.
+**S3a - the type map is measured. DONE (U561).** Field 1 is the type byte at
+`0x1b`; one type per boot, with the setup done first:
 
-**S3b - an executable loads** (next).
-- Take the type-1 (or another) handler from the gate's jump table and
-disassemble it to learn the FlatBuffer fields it reads, then send a matching
-payload. The type-1 null read was a *data* abort at DFAR 0, PC `0x0FF02C98`
-(the abort vector); the handler is in the gate's table.
-- Or try types 3, 4, 6 and 7, one per boot, with a payload whose fields are all
-zero, and read which one logs instead of crashing.
-- **S3c: the graph.** `mini-fc-u8.tflite` compiled with the vendor's
-`libedgetpu_tflite_compiler.so` (in the chroot) and placed in the scratch at
-an offset the type's payload names; the model's buffers come from the same
-scratch, read back with `viiq`/`cmdq` and the ring.
+| Type | Status | Firmware log | Reading |
+| --- | --- | --- | --- |
+| 1 | crash | data abort, DFAR 0 | a handler that follows a pointer field (invoke?) |
+| 2 | 12 | CopyData commands (DMA) are not supported | CopyData |
+| 3 | 3 | `Graph memory cannot be reached by firmware` | **register a graph** |
+| 4 | 3 | `Invalid registration handle 0x100000004` | uses a graph handle (invoke) |
+| 5 | 0 | — | the setup |
+| 6 | 0 | — | accepted; likely deregister/no-op |
+| 7 | 10 | `Cannot decrement a 0 refcount`, wakelock CHECK, reset | lifecycle command that trips a refcount bug |
+
+**S3b - register a graph** (in progress, U562). Type 3 wants graph memory the
+firmware can reach. Its parser (`0x100b21c4`) is not the setup's
+count+vector reader: it takes a single descriptor built from the field-2
+target, and a `{u64 base, u64 size}` struct placed at that target (field 2's
+uoffset 0x40, struct at 0x60) **data-aborted** the firmware. The call site at
+`0x100b2652` loads a u32 at the target and passes `target+4` as the second
+word, so the target is a nested struct/table, not a raw pair. Next: read that
+call site's argument setup and the vendor HAL's RegisterGraph builder
+(`libedgetpu_client.google.so`), or let the HAL build the command. The graph
+memory belongs in the driver's `0x101xxxxx` device-buffer window (MPU region
+08), where the stock HAL puts it; a `MAP_BUFFER` iova is in region 10.
+
+**S3c: the model's buffers** come from the same device buffer or the scratch;
+the driver's `viiq`/`cmdq` debugfs files and the ring are the read-back.
 
 **S4 - invoke and compare.** Submit the invoke command with input and output
 buffers in the scratch; compare against `mini-fc-cpu.bin`. Pass:
@@ -209,6 +221,14 @@ tools/tpu-dis.py 0x10003360
 - **A firmware data abort resets the A32** and the group dies for the boot;
   one protocol experiment per boot, never a setup-shaped payload for a type
   that parses a pointer (U560).
+- **The gate's type table (`0x100034b4`) is not an offline map.** Its seven
+  entries are pre-relocation `0x0FF0xxxx` addresses; adding `0x100000` and
+  disassembling them yields data. Use the hardware statuses and the ring
+  (U561).
+- **Do not send the setup payload to type 7**: it trips
+  `reference_counter.h:62 - Cannot decrement a 0 refcount` and resets the A32.
+  Types 3 and 4 are safe and answer with what they want: graph memory and a
+  registration handle (U561).
 - **`tpu-exec.py` drops every `VII_*` variable not in its whitelist**, and the
   chroot needs `mount --rbind /sys` for the driver's debugfs files (U552).
 - **Do not read `retval` as data**; it is a code address.

@@ -14,9 +14,10 @@ real handlers: a field-1 type 1 given a setup-shaped payload read address 0 and
 reset the A32 (U560). The 16 MiB scratch at `0xfe000000` stays an **iova**
 mapped with `EDGETPU_MAP_BUFFER`; only the payload address is physical.
 
-**No model has run and no inference is claimed.** S1/S2 are done, S3a (which
-type does what) is measured, and the next step is a valid payload for a real
-command type.
+**No model has run and no inference is claimed.** S1/S2 are done and the type
+map is measured (U561): **3 registers a graph**, **4 uses a registration
+handle**, **6 returns 0**, 1 and 7 crash, 2 is CopyData. The next step is type
+3 with a compiled graph in a driver device buffer, then type 4.
 
 ## 1. The state in one screen
 
@@ -93,8 +94,14 @@ the setup committed.
 - **Payload**: FlatBuffer; the root table is at `0x14`, the vtable at `0x0a`,
   **field 1 (the gate's type) is the byte at `0x1b`**. The setup payload's
   field 2 is the scratch list (count at 52, `{u64 base @56, u64 size @64}`).
-- **Types**: 5 = setup; 2 = CopyData (CP3A rejects it, status 12); 1 = a real
-  handler that null-derefs on the setup payload. 3/4/6/7 unknown.
+- **Types** (U561): 1 = crashes on a null pointer; 2 = CopyData (status 12);
+  3 = **register graph** (`Graph memory cannot be reached by firmware`, status
+  3); 4 = needs a registration handle (`Invalid registration handle
+  0x100000004`, status 3); 5 = setup; 6 = returns 0; 7 = trips a refcount
+  CHECK and resets the A32.
+- **Memory windows**: the firmware's device-buffer window is `0x101xxxxx`
+  (MPU region 08), where the stock HAL puts graph memory; server-side
+  `MAP_BUFFER` iovas land in `[0x11040000, 0xFFFFFFC0]` (region 10).
 - **Responses**: 24 bytes per slot; word 0 is the seq, word 2 is the status.
   **Zero the slot before the doorbell and wait 5 ms after the seq matches**:
   the queue is not zeroed between boots and a stale slot can echo the new seq
@@ -106,19 +113,22 @@ the setup committed.
 
 ## 4. Next steps, in order
 
-1. **Type 1 with a valid payload.** Disassemble the type-1 handler from the
-   gate's jump table (`0x10003360`) and read which fields it parses. The crash
-   was a read of address 0 (DFAR 0) at the abort vector `0x0FF02C98`.
-2. **Map the remaining types**: 3, 4, 6 and 7, one per boot, with a payload
-   whose fields are zero; a handler that logs names itself, a crash names its
-   type too. Never send a setup-shaped payload to a type that parses a pointer.
-3. **The graph**: the chroot already holds `mini-fc-u8.tflite`,
-   `ssd_edgetpu.tflite`, `detect.tflite`, `libedgetpu_tflite_compiler.so` and
-   the vendor runtime. Compile a model, place it in the scratch, and have the
-   load type's payload name it.
-4. **Invoke and compare** against a CPU reference (`mini-fc-cpu.bin` if it is
-   still there), then the vendor HAL (`tools/edgetpu-run.c`, route C) and the
-   `omamobile-tpu` service.
+1. **Register the graph (type 3).** `out/tpu/ssd-exec.bin` is a DWN executable
+   from `ssd_edgetpu.tflite` (6,877,268 B). Field 2 is the graph descriptor:
+   the handler parses it with `0x100b21c4`, which is **not** a raw
+   `{base,size}` (U562: a raw pair at `0x60` data-aborted the firmware). Its
+   call site at `0x100b2652` takes a u32 from the target and passes
+   `target+4`, so read that call site and the vendor RegisterGraph builder
+   first. The memory must satisfy `base >= 0x11000000` and
+   `base+size < 2^32` and be in the firmware's memory manager; `0x101xxxxx`
+   (a driver device buffer, MPU region 08) is where the stock HAL puts it.
+2. **Invoke (type 4)** with the registration handle type 3 returns (the
+   invalid-handle message names the format, `0x1_0000_000N`); then type 6
+   (status 0) to deregister.
+3. **A smaller graph** if wanted: the chroot holds `mini-fc-u8.tflite`,
+   `libedgetpu_tflite_compiler.so` and the vendor runtime.
+4. **Invoke and compare** against a CPU reference, then the vendor HAL
+   (`tools/edgetpu-run.c`) and the `omamobile-tpu` service.
 
 ## 5. Do not repeat
 

@@ -8,6 +8,44 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### U562: type 3 wants a nested descriptor; a raw {base,size} crashes it
+
+The type-3 handler's buffer parser is at `0x100b21c4`; its call site at
+`0x100b2652` loads a u32 from the field-2 target (`ldr r1, [r2, r4]`), passes
+the target+4 as the second word and the u32 on the stack. Pointing field 2
+(uoffset at `0x20` = `0x40`) at a `{u64 base=0xfe000000, u64 size=0x1000000}`
+struct at `0x60` (`VII_PATCH=20:40,60:00000000fe000000,68:0000000001000000`)
+made the firmware data-abort and reset the A32: the target is a nested
+structure, not a raw pair. The reachability test itself (`0x100b2540`) is a
+pure bounds check: `base >= 0x11000000` and `base+size` below 2^32. The setup
+payload's field 2 is the scratch vector, so the client now keeps `VII_PATCH`
+off while the setup is provisioned and applies it to the command payloads
+only.
+
+### U561: the command types, one boot each
+
+With the setup accepted (element code 0, physical payload) and field 1 patched
+at `0x1b`, one type per boot:
+
+| Type | Status | Firmware ring | Reading |
+| --- | --- | --- | --- |
+| 1 | crash | data abort, DFAR 0, A32 reset | follows a pointer field |
+| 2 | 12 | `CopyData commands (DMA) are not supported` | CopyData |
+| 3 | 3 | `vii_handler_layer.cc:308 - Graph memory cannot be reached by firmware` | register a graph |
+| 4 | 3 | `vii_handler_layer.cc:119 - Invalid registration handle 0x100000004` | uses a graph handle |
+| 5 | 0 | — | the setup |
+| 6 | 0 | — | accepted |
+| 7 | 10 | `reference_counter.h:62 - Cannot decrement a 0 refcount`, `wakelock_manager_data.h:32 ASSERTION FAILED`, reset | lifecycle command, refcount bug |
+
+The gate's table at `0x100034b4` has seven 32-bit entries indexed by `type-1`:
+`0x0FF02FF7`, `0x0FF02EC9`, `0x0FF02FED`, `0x0FF02FD1`, `0x0FF02F51`,
+`0x0FF0303D`, `0x0FF02F77`. Adding `0x100000` (the pre-relocation delta) and
+disassembling yields data, so it is not a usable offline type map; the
+hardware statuses and the ring are. Type 6 returning 0 with a setup-shaped
+payload, and type 4 naming `0x100000004` as an invalid handle, together say
+the protocol is setup -> register (3) -> invoke (4) with a handle like
+`0x1_0000_000N` -> deregister (6).
+
 ### U560: the setup commits and a type-1 payload resets the A32
 
 With the zeroed response slot (U559), `VII_PHYS=1 VII_SETUP_CODE=0` gives the
