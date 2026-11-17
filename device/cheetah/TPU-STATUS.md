@@ -1,6 +1,27 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 107: the setup completes; the silent 9 was a 1 MiB scratch)
+
+- **The setup is accepted.** With a 16 MiB global scratch at `0xfe000000`, the
+  type-5 element returns status 0; a second setup returns 9 and the firmware
+  logs `vii_handler_layer.cc:483 - Setup is already done, yet received another
+  setup command.` The firmware's setup state (`[ctx+0x94]+0x14`) is set.
+- **The root cause was the scratch size, not the schema.** 1 MiB and the stock
+  `0xfff00000`/`0x100000` pair never cover the publisher's `[ctx+0xdc]`
+  allocation, and that failure is silent (no ring line). 16 MiB works.
+- **The response print was one slot ahead.** `submit_elem` advanced `g_idx`
+  before the caller read the ring, so every status printed before 17:10 was
+  the next slot's. Fixed: the client copies the submitted slot's 24 bytes
+  inside `submit_elem`; check word 0 equals the seq sent.
+- **Every element needs a fresh seq.** A repeat with a stale seq logs
+  `vii_tracker.h:465 - Received command.seq 0x1, expected 0x2` and returns 9.
+- **The A17 image is a dead end for this payload:** it answers 3
+  (INVALID_ARGUMENT) where CP3A answers 9, with identical scratch strings.
+  CP3A (`7ea9100f…`) is restored and the unit is unmasked.
+- **No model has run.** Next: S3, which type loads an executable, then the
+  graph and an invoke against `mini-fc-cpu.bin`.
+
 ## 2026-11-16 (rev 106: the setup handler is reached and accepts the scratch; the publisher fails silently)
 
 - **The gate's dispatch target is the setup handler.** The object's vtable is

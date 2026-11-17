@@ -8,6 +8,93 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### U539: the A17 image answers 3, not 9, and is a dead end
+
+The A17 image (`52c1cccdf0e2…`, 1,038,272 B) was installed at
+`/lib/firmware/updates/google/edgetpu-janeiro.fw` (CP3A kept as `.cp3a`) and
+the same element sent with a 1 MiB scratch at `0xffe00000`:
+
+```
+v=5 r=0 rsp 0x1 0x0 0xff0003 0x0  used 0x0->0x0
+v=5 r=1 rsp 0x1 0x0 0xff0003 0x0  used 0x0->0x69
+```
+
+Status 3 (`INVALID_ARGUMENT`), not CP3A's 9, and 0x69 bytes of ring output the
+client printed nothing readable from. The two images share every scratch,
+setup and registration string, so the A17 build is not a different schema this
+payload fits: it is a different rejection. CP3A is restored (sha256
+`7ea9100f…`) and the unit unmasked. Do not spend another A17 boot on this
+payload.
+
+### U538: the setup completes - a 16 MiB scratch was the missing piece
+
+The publisher's silent 9 was the app-context allocation from the global
+scratch (`[ctx+0xdc]` bytes through the pre-allocated allocator). A 1 MiB
+scratch never covers it and that path logs nothing; 16 MiB does. Predictable
+iova: the 4 KiB dummy takes `0xfffff000`, the allocator aligns 16 MiB downward,
+so the scratch lands at `0xfe000000`.
+
+```
+typesweep: dummy dev 0xfffff000
+typesweep: scratch map -> 0 dev 0xfe000000 size 16777216
+typesweep: element buffer 0x82eb6000 size 4096
+v=5 r=0 rsp 0x1 0x0 0xf000000 0x100165cd  used 0x0->0x0
+v=5 r=1 rsp 0x2 0x0 0xf000009 0x100165cd  used 0x0->0x0
+v=5 r=2 rsp 0x3 0x0 0xf000009 0x100165cd  used 0x0->0xd2
+  ERR vii_handler_layer.cc:483 - Setup is already done, yet received a
+kern: ERR vii_handler_layer.cc:483 - Setup is already done, yet received another setup command.
+```
+
+The first element returns **status 0**; the second and third return 9 because
+the handler's first check (`[ctx+0x94]+0x14`) now sees the setup done. That is
+the firmware's own state, and the line at `vii_handler_layer.cc:483` is the
+confirmation. `TSWEEP_SCRATCH=0x1000000` (hex) and `TSWEEP_SCADDR=0xfe000000`.
+
+### U537: the response print was one ring slot ahead
+
+`submit_elem` advanced `g_idx` after the wait but before the caller read
+`g_rq + (g_idx % 512) * 24`, so every `rsp` line printed before 2026-11-16
+17:10 belonged to the **next** slot, not the submission just made. That is how
+a stale 9 and a stale 3 looked like plausible answers, and why the first
+16 MiB run's retval appeared to change for no reason. The client now copies the
+submitted slot's 24 bytes inside `submit_elem` (`g_last`) and prints those; the
+echoed seq in word 0 must equal the seq sent. Read the status only with that
+check.
+
+### U536: the firmware's VII tracker wants a fresh seq on every submission
+
+This session's `TSWEEP_REPEAT` knob resubmitted the same 48-byte element, built
+once with seq 1. After the first command the firmware's ring carried:
+
+```
+ERR vii_tracker.h:465 - Received command.seq 0x1, expected 0x2
+```
+
+and the response stayed `0xf000009`. So the tracker accepts seq 1, then wants
+2, and refuses a repeat with 9 **and a log**. The element must be stamped
+`seq = g_idx + 1` at submit time, not in `make_elem` (a repeat or a sweep
+resubmits an element built earlier). `tpu-typesweep` now does that in
+`submit_elem`.
+
+The same run fixes the ring's credibility: `used` grew 0x0 -> 0x4e -> 0x9c ->
+0xea -> 0x138, one rejected command at a time, so the ring reports what the
+firmware says and a silent 9 is genuinely silent.
+
+Two corrections to earlier assumptions, both measured:
+
+- **A userspace page is not in the firmware's window.** `TSWEEP_PADDR`'s scan
+  of 128 MiB found no page in `[0x11000000, 0x93000000)`: on this 12 GB phone
+  userspace pages come from high memory. Only the driver's `ZONE_DMA32`
+  allocations (0x82-0x83xxxxxx) land where the firmware reads, so a payload
+  variant needs a `kci_lowmem` write, i.e. a boot per variant unless the
+  driver exposes a second low page.
+- **`event registration failed` is normal** in these runs; the client polls
+  the response ring itself and does not use the eventfd. Do not read it as a
+  setup failure.
+- **iova layout with a 1 MiB scratch:** the 4 KiB dummy takes 0xfffff000, the
+  scratch 0xffe00000..0xffefffff, and the 4 KiB payload page 0xffdff000. The
+  element's address must still be the kci page's phys (0x82-0x83xxxxxx).
+
 ### U535: `retval` is a code address, not padding
 
 The VII response is 24 B: `seq` (8), `code` (u16 at word2 low), 6 reserved,

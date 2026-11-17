@@ -207,6 +207,22 @@ static void make_elem(unsigned char *e, unsigned code, unsigned prio,
   *(unsigned *)(e + 44) = 0;
 }
 
+/* The response to the element just submitted. Read inside submit_elem,
+ * before g_idx advances: reading g_rq after the increment returns the NEXT
+ * slot, which is stale (or a later element's), and every status printed that
+ * way before 2026-11-16 17:05 was not this submission's. */
+static unsigned g_last[6];
+
+static void put_rsp(void) {
+  int k;
+
+  put(" rsp ");
+  for (k = 0; k < 4; k++) {
+    puthex(g_last[k]);
+    if (k < 3) put(" ");
+  }
+}
+
 static void submit_elem(const unsigned char *elem) {
   unsigned char *e = g_cq + (g_idx % 512) * 48;
   struct {
@@ -215,6 +231,10 @@ static void submit_elem(const unsigned char *elem) {
   int k, w;
 
   for (k = 0; k < 48; k++) e[k] = elem[k];
+  /* The firmware's tracker (vii_tracker.h:465) refuses a command whose seq is
+   * not one past the last one it accepted, so stamp it here, not in
+   * make_elem: a repeat or a sweep resubmits an element built earlier. */
+  *(unsigned long *)(e + 0) = g_idx + 1;
   *(volatile unsigned *)(g_csr + 12) = g_idx + 1;
   *(volatile unsigned *)(g_csr + 0) = 1;
   for (w = 0; w < 400; w++) {
@@ -222,6 +242,12 @@ static void submit_elem(const unsigned char *elem) {
     syscall(101, &ts, 0);
   }
   if (w == 400) put(" TIMEOUT");
+  {
+    volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
+    int k;
+
+    for (k = 0; k < 6; k++) g_last[k] = rq[k];
+  }
   g_idx++;
 }
 
@@ -352,6 +378,41 @@ int main(int argc, char **argv) {
     }
   }
 
+  /* The setup command's field 2 names global scratches as TPU iovas, not
+   * physical addresses: an entry at a physical low-DRAM address is filtered
+   * out and the firmware logs "No global scratches". Map the HAL's own 1 MiB
+   * scratch (its template carries {0xfff00000, 0x100000}) so the vector entry
+   * names a real mapping. Map it after the 4 KiB dummy (which takes
+   * 0xfffff000) and before the payload page, so the driver's downward iova
+   * allocator gives this mapping 0xfff00000. */
+  {
+    unsigned long ssz = envhex("TSWEEP_SCRATCH", 0);
+    if (ssz) {
+      unsigned char *sp = mmap(0, ssz, 3, 0x22, -1, 0);
+      unsigned long sm[4];
+      unsigned long want = envhex("TSWEEP_SCADDR", 0);
+
+      if ((long)sp < 0) { put("typesweep: scratch mmap failed\n"); return 1; }
+      sm[0] = (unsigned long)sp;
+      sm[1] = ssz;
+      sm[2] = 0;
+      sm[3] = 0;
+      r = syscall(29, fd, 0xc020ed00, sm);
+      put("typesweep: scratch map -> ");
+      putdec(r);
+      put(" dev ");
+      puthex(sm[2]);
+      put(" size ");
+      putdec(ssz);
+      put("\n");
+      if (r || !sm[2]) return 1;
+      if (want && sm[2] != want) {
+        put("typesweep: scratch dev differs from TSWEEP_SCADDR\n");
+        return 1;
+      }
+    }
+  }
+
   if (envu("TSWEEP_DEV", 0)) {
     unsigned long dsz = envu("TSWEEP_DEVSZ", 0x1000);
     int dfd = syscall(29, fd, 0x4008ed13, dsz);
@@ -420,6 +481,7 @@ int main(int argc, char **argv) {
   prev = ring_used();
   for (v = first; v <= last; v++) {
     unsigned now;
+    unsigned nrep = envu("TSWEEP_REPEAT", 1), rr;
 
     if (codes)
       code = v << envu("TSWEEP_CSHIFT", 0);
@@ -433,39 +495,35 @@ int main(int argc, char **argv) {
         page[off] = (unsigned char)v;
     }
     sync_dev(fd, map[2], 0x1000);
-    put("v=");
-    putdec(v);
-    submit_elem(elem);
-    {
-      volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
-
-      put(" rsp ");
-      puthex(rq[0]);
-      put(" ");
-      puthex(rq[1]);
-      put(" ");
-      puthex(rq[2]);
-      put(" ");
-      puthex(rq[3]);
-    }
-    now = ring_used();
-    put("  used ");
-    puthex(prev);
-    put("->");
-    puthex(now);
-    put("\n");
-    if (now != prev) {
-      if (now > prev) ring_dump(prev, now < prev + 0x62 ? prev + 0x62 : now);
-      else {
-        ring_dump(prev, 0x10000);
-        ring_dump(0, now);
+    for (rr = 0; rr < nrep; rr++) {
+      put("v=");
+      putdec(v);
+      if (nrep > 1) { put(" r="); putdec(rr); }
+      submit_elem(elem);
+      put_rsp();
+      now = ring_used();
+      put("  used ");
+      puthex(prev);
+      put("->");
+      puthex(now);
+      put("\n");
+      if (now != prev) {
+        if (now > prev) ring_dump(prev, now < prev + 0x62 ? prev + 0x62 : now);
+        else {
+          ring_dump(prev, 0x10000);
+          ring_dump(0, now);
+        }
+        prev = now;
       }
-      prev = now;
+      sleep_ms(2);
     }
-    sleep_ms(2);
   }
   if (envu("TSWEEP_PADDR", 0)) {
-    unsigned long reg = (unsigned long)mmap(0, 0x40000, 3, 0x22, -1, 0);
+    /* A userspace page only helps if it lands in the firmware's low window
+     * ([0x11000000, 0x93000000) here); the kci pages land at 0x82-0x83xxxxxx,
+     * so scan as much as TSWEEP_SCAN allows before giving up. */
+    unsigned long scan = envhex("TSWEEP_SCAN", 0x40000);
+    unsigned long reg = (unsigned long)mmap(0, scan, 3, 0x22, -1, 0);
     int pm = syscall(56, -100, "/proc/self/pagemap", 0, 0);
     unsigned long pa = 0, k;
 
@@ -473,8 +531,8 @@ int main(int argc, char **argv) {
     putdec(pm);
     put("\n");
     if ((long)reg != -1 && pm >= 0) {
-      syscall(228, reg, 0x40000);
-      for (k = 0; k < 0x40000; k += 0x1000) {
+      syscall(228, reg, scan);
+      for (k = 0; k < scan; k += 0x1000) {
         unsigned long ent = 0;
         unsigned long vo = reg + k;
         ((volatile unsigned char *)vo)[0] = 0;   /* fault the page in */
@@ -486,30 +544,47 @@ int main(int argc, char **argv) {
           put("typesweep: page phys ");
           puthex(pa);
           put("\n");
-          make_elem(elem, code, prio, pa, dev_size);
-          put("pa=");
-          puthex(pa);
-          submit_elem(elem);
           {
-            volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
-            put(" rsp ");
-            puthex(rq[0]); put(" "); puthex(rq[1]); put(" "); puthex(rq[2]); put(" "); puthex(rq[3]);
+            unsigned vv = first, nrep2 = envu("TSWEEP_REPEAT", 1), rep2;
+            unsigned sweep2 = envu("TSWEEP_PADDR_SWEEP", 0);
+
+            for (;;) {
+              if (sweep2 && off < 0x1000) ((unsigned char *)vo)[off] = (unsigned char)vv;
+              for (rep2 = 0; rep2 < nrep2; rep2++) {
+                make_elem(elem, code, prio, pa, dev_size);
+                put("pa=");
+                puthex(pa);
+                if (sweep2) { put(" v="); putdec(vv); }
+                if (nrep2 > 1) { put(" r="); putdec(rep2); }
+                submit_elem(elem);
+                put_rsp();
+                {
+                  unsigned now2 = ring_used();
+                  put("  used ");
+                  puthex(prev);
+                  put("->");
+                  puthex(now2);
+                  put("\n");
+                  if (now2 != prev) {
+                    if (now2 > prev) ring_dump(prev, now2 < prev + 0x62 ? prev + 0x62 : now2);
+                    else { ring_dump(prev, 0x10000); ring_dump(0, now2); }
+                    prev = now2;
+                  }
+                }
+                sleep_ms(2);
+              }
+              if (!sweep2 || vv >= last) break;
+              vv++;
+            }
           }
-          {
-            unsigned now2 = ring_used();
-            put("  used ");
-            puthex(prev);
-            put("->");
-            puthex(now2);
-            put("\n");
-            if (now2 > prev) ring_dump(prev, now2 < prev + 0x62 ? prev + 0x62 : now2);
-            prev = now2;
-          }
-          sleep_ms(2);
           break;
         }
       }
-      if (!pa) put("typesweep: no page in the 32-bit window\n");
+      if (!pa) {
+        put("typesweep: no page in the 32-bit window (scanned ");
+        puthex(scan);
+        put(")\n");
+      }
     }
   }
   put("typesweep: done, submissions ");
