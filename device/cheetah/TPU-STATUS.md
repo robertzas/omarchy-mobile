@@ -1,6 +1,36 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 108: the known-good setup no longer reproduces; the read is device-side)
+
+- **The setup that worked at 18:15 is rejected now.** The exact layout of
+  rev 107 (4 KiB page at `0xfffff000`, 16 MiB scratch at `0xfe000000`, the same
+  128-byte payload, sha256 `13c2218d…`) returns status 9 and the firmware logs
+  `Setup is not done yet received a command of type 0`, while the driver's
+  dump of that page shows the correct bytes. Every run since 18:33 fails the
+  same way (U547).
+- **Ruled out, one reboot each:** the 8 MiB blob, the mapping count, a
+  separately mapped setup page, mapping it early (before the scratch) or late
+  (after the blob), a payload sync, the write-time eviction (filling the page
+  before the 16 MiB scratch was zeroed), and the module build (the installed
+  `janeiro.ko` and `/root/janeiro.ko.orig` behave identically). The firmware
+  file is unchanged (`7ea9100f…`, version 925724637).
+- **The two read failures differ:** an address outside the scratch reads as
+  **0** (a mapped page of zeros, not our data); an address inside the scratch
+  (`0xfef00000`) reads as **0xff** (a failed read). So the firmware is reading
+  *a* page for `0xfffff000`, just not ours — a translation/domain question on
+  the device side (U548).
+- **The dump's "no mapping" was a red herring.** Its lookup is exact-match,
+  so any address inside a larger mapping prints it, and a client that exits on
+  failure clears the group before the workqueue runs (U545). Keep the fd open
+  when a dump matters.
+- **One power-up per boot.** A second open after a failed run gets `EBUSY`
+  and `K1: power-up 2 refused`; a failed client spends the boot (U546).
+- **No model has run.** Next is driver instrumentation of the mapping's
+  context/domain (`edgetpu_mmu_map`: print `context_id`, whether
+  `params.domain == default_domain`, whether the mirror ran) and a live
+  `mappings` dump with the group alive.
+
 ## 2026-11-16 (rev 107: the setup completes; the silent 9 was a 1 MiB scratch)
 
 - **The setup is accepted.** With a 16 MiB global scratch at `0xfe000000`, the

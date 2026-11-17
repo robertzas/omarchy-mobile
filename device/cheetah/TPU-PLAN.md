@@ -1,15 +1,19 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 107): **the setup completes.** A type-5 setup command
-with a 16 MiB global scratch mapped at `0xfe000000` returns status **0**, and a
-second one returns 9 while the firmware logs `ERR vii_handler_layer.cc:483 -
-Setup is already done, yet received another setup command.` That is the
-firmware's own setup state, set through the publisher this plan could not get
-past for three revisions.
+Status (2026-11-16, rev 108): **the setup completed once and does not
+reproduce.** At 18:15 a type-5 setup with the 16 MiB scratch at `0xfe000000`
+returned status **0** (rev 107). Since 18:33 the same layout, payload and
+firmware return status **9** with `Setup is not done yet received a command of
+type 0`, while the driver's dump shows the correct payload bytes in the mapped
+page. The blob, the mapping layout and order, the sync, the write timing and
+the module build are ruled out (U547). The remaining suspect is the
+**device-side translation**: which domain/page table the host mapping is
+programmed into, and which context the firmware's mailbox reads through.
 
-**No model has run and no inference is claimed.** The next stage is loading an
-executable into the scratch and invoking it (§3 S3/S4).
+**No model has run and no inference is claimed.** The next stage is not S3: it
+is instrumenting `edgetpu_mmu_map` (context, domain, mirror) and the live
+`mappings` debugfs, then restoring a setup. Only then S3/S4.
 
 ## 0. What was blocking, and what it was
 
@@ -180,6 +184,18 @@ tools/tpu-dis.py 0x10003360
 - **Do not read an iova as the element's address**; only `ZONE_DMA32` pages
   (`kci_lowmem`) are in the firmware's window. One payload per boot.
 - **Do not read `retval` as data**; it is a code address.
+- **One power-up per boot.** A second open after a failed run is refused
+  (`K1: power-up 2 refused`, `EBUSY`); a failing client spends the boot, so
+  one experiment per reboot (U546).
+- **The payload dump is exact-match.** `vii-payload …: no mapping` for an
+  address inside a larger mapping is expected, and a client that exits clears
+  the group before the dump runs (U545). Hold the fd open when a dump matters.
+- **Do not re-burn boots on client layouts.** The setup failure since 18:33 is
+  not the blob, the page address, the mapping order, the sync, the write
+  timing or the module (U547). Instrument the driver instead.
+- **A failed read and a zero page look different:** outside the scratch the
+  firmware reads `0`, inside it `0xff` (U548). Use that to tell an unmapped
+  address from a mapped page that is not ours.
 - **Do not claim a model or an inference until one runs.**
 - **Stop the modem before every reboot, announce screen effects, keep resets
   few (slot B is marked).** The A17 swap is reversible: keep `$F.cp3a` and

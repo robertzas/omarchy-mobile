@@ -39,6 +39,12 @@ def base_env():
                  "TPU_VLOG", "DELEGATE_UID", "COMPILER", "H2", "FDH2", "IVH", "CH", "H3", "FDH3", "J2",
                  "E12", "E28", "E36", "E44", "T10", "G2B", "G2C",
                  "G2D", "G2CODE", "G2E", "FWLOG", "WAIT",
+                 "VII_SCRATCH", "VII_SCADDR", "VII_ARENA", "VII_ADDR",
+                 "VII_CMDBASE", "VII_CODE", "VII_T10", "VII_HOLD",
+                 "VII_COPY", "VII_SYNC",
+                 "VII_BLOB", "VII_BADDR", "VII_SETUP_DUMMY", "VII_SETUP_FIRST",
+                 "VII_SETUP_CODE", "VII_SYNC_SETUP", "VII_SYNC_MAP",
+                 "VII_SETUP_IN_SCRATCH",
                  "TSWEEP_CODE", "TSWEEP_PRIO", "TSWEEP_ELEM", "TSWEEP_CODES",
                  "TSWEEP_TYPE", "TSWEEP_ADDR", "TSWEEP_SIZE", "TSWEEP_FILL", "TSWEEP_DUMMY", "TSWEEP_CSHIFT", "TSWEEP_HEX", "TSWEEP_MAPFLAGS", "TSWEEP_W3", "TSWEEP_W9", "TSWEEP_DEV", "TSWEEP_DEVSZ", "TSWEEP_PADDR", "TSWEEP_SCRATCH", "TSWEEP_SCADDR", "TSWEEP_REPEAT", "TSWEEP_PADDR_SWEEP", "TSWEEP_SCAN"):
             env[k] = v

@@ -8,6 +8,72 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### U548: a payload inside the scratch reads back as 0xff bytes
+
+The setup copied into the 16 MiB scratch at offset `0xf00000` and submitted
+from `0xfef00000` (the scratch synced from its mapping start, status 0) fails
+with status 9, and the firmware logs `received a command of type 255` three
+times. That is a different failure mode from the mapped pages outside the
+scratch, which read as **0** (U547): on this path a failed read returns
+`0xff` bytes. So the scratch offset is not translated for a firmware read
+either, even though the mapping itself is there (the sync at `0xfe000000`
+returns 0). The only addresses that ever delivered a payload were the dummy
+page at `0xfffff000` (before 18:15) and the command pages at `0xfef8xxxx`
+(U539's run, where the firmware read types 235/191/255 from the scratch and 2
+from `cmd-t2.bin`).
+
+### U547: the setup stopped being accepted, and it is not the mapping layout
+
+At 18:15 on 2026-11-16 the exact known-good layout returned status 0: map a
+4 KiB page at `0xfffff000`, map the 16 MiB scratch at `0xfe000000`, copy
+`out/tpu/setup-fe-16m.bin` (sha256 `13c2218d…`) into the first page, submit it
+as a type-5 element (`code` `0x000b0005`, byte +10 = 11). Every run since 18:33
+returns status **9** (`rsp word2 0xf000009`, word3 `0x100165cd`) and the
+firmware logs `Setup is not done yet received a command of type 0`, while the
+driver's dump of the same page shows the correct 128 bytes
+(`00000014 … 05000000 … fe000000 … 01000000`). Variants tried, one reboot each:
+
+| Variant | Result |
+| --- | --- |
+| Known-good layout, no blob, no sync | setup 9, firmware type 0 |
+| Known-good layout + 8 MiB blob at `0xfd800000` | setup 9, type 0 |
+| Setup on its own page after the blob (`0xfd7ff000`) | setup 9, type 0 |
+| Same, setup page mapped *before* the scratch (`0xffffe000`) | setup 9, type 0 |
+| Same, with `sync_buffer` on the setup page (returns 0) | setup 9, type 0 |
+| Installed module vs the preserved `/root/janeiro.ko.orig` | identical failure |
+
+So the blob, the mapping count, the page's address, the mapping order, the
+sync, and the module build are all out. The firmware is CP3A `7ea9100f…`,
+version 925724637, unchanged since 16:20. The payload hash matches on the host
+and in the chroot. One log difference from the successful boot: its dmesg has
+no `finalize: detachable 1 wakelock 1 context 1073741824` line, which every
+boot since prints; both modules that survive on the phone print it, so the
+build that ran at 18:15 is not on the phone any more. Not settled, and the
+next work is on the device-side translation, not on more client layouts.
+
+### U546: the driver refuses a second power-up in one boot
+
+A client run after a failed run in the same boot opens `/dev/janeiro`, gets
+the wakelock `EBUSY`, `finalize` returns -1/`EBUSY`, and dmesg says
+`K1: power-up 2 refused; the TPU cannot come back in this boot`,
+`edgetpu_ioctl_acquire_wakelock: pm_get failed (-16)`, `finalize group: power
+on failed: -16`. A failed open therefore spends the boot's power-up: one
+experiment per reboot, and a client that fails must wait for a reboot rather
+than retry.
+
+### U545: the payload dump's "no mapping" is an exact-address lookup, not a bug
+
+`edgetpu_vii_payload_dump_fn` searches `group->host_mappings` and
+`dmabuf_mappings` for `d->iova` **exactly**, so an address that is an offset
+inside a larger mapping always prints `vii-payload iova …: no mapping`. Two
+witnesses: the scratch offset `0xfef00000` printed no mapping while
+`sync_buffer` at the mapping start `0xfe000000` returned 0 (U548), and in the
+successful run the command pages at `scratch+0xf80000…` printed no mapping
+yet the firmware read them (types 235/191/255 and 2). The dump also holds a
+group reference but not the mappings: a client that exits on failure clears
+the group before the workqueue runs, which is why the failing runs' dumps
+looked empty. Hold the fd open (`VII_HOLD`) when a dump matters.
+
 ### U539: the A17 image answers 3, not 9, and is a dead end
 
 The A17 image (`52c1cccdf0e2…`, 1,038,272 B) was installed at
