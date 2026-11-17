@@ -1,6 +1,42 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-16 (rev 109: the setup is reproducible; payloads are physical, the element's code is 0)
+
+- **The regression was the payload's address and the element's code, not the
+  device-side translation.** A VII payload is read at its **physical**
+  low-DRAM address: the driver's `kci_lowmem` page (`ZONE_DMA32`) is the one
+  place userspace can get such an address, and it now reads back the page's
+  phys. The same bytes at an IOMMU iova are read as zeros or garbage (`type
+  0`, `127`, `223`) (U551-U554).
+- **The element's code is 0 for the setup and its commands.** Code 5 is the
+  **CopyData** command: `VII CopyData commands (DMA) are not supported on this
+  platform`, status 12. With code 0 the type-5 setup returns status 0 (U555).
+- **The scratch stays an iova.** The 16 MiB scratch at `0xfe000000`, mapped
+  with `EDGETPU_MAP_BUFFER`, is accepted; only the payload address is physical
+  (U557, U560).
+- **The command type is the payload's field 1 at byte `0x1b`** (table at
+  `0x14`, vtable at `0x0a`, field 1 at table+7). Patching `0x1c` instead leaves
+  it a setup (U557, U558). Types measured: 5 = setup, 2 = CopyData
+  (unsupported), 1 = a handler that read address 0 and reset the A32 on a
+  setup-shaped payload (U560).
+- **The setup commits**: after a physical setup with code 0, a type-1 command
+  was dispatched to its handler instead of answering "Setup is not done yet"
+  (U560).
+- **The response queue is stale across boots.** The driver does not zero it,
+  and an old slot can echo the new seq, so `rq[0] == seq` passes on old data;
+  zero the 24-byte slot before the doorbell and wait 5 ms after the match
+  (U559). `tpu-exec.py` drops every `VII_*` variable not in its whitelist, and
+  the chroot needs `mount --rbind /sys` for the debugfs files (U552).
+- **A firmware data abort resets the A32** (`Got a restart notification`); the
+  group dies and later submissions time out. One protocol experiment per boot
+  (U560). The backtrace also names the MPU windows: code
+  `[0x0FF00000, 0x0FF06D40]`, host buffers `[0x11040000, 0xFFFFFFC0]` (which
+  contains the scratch).
+- **No model has run.** Next: a valid type-1 payload (or types 3/4/6/7, one per
+  boot), then the graph via the vendor's `libedgetpu_tflite_compiler.so` and
+  the models already in the chroot.
+
 ## 2026-11-16 (rev 108: the known-good setup no longer reproduces; the read is device-side)
 
 - **The setup that worked at 18:15 is rejected now.** The exact layout of

@@ -1,19 +1,19 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 108): **the setup completed once and does not
-reproduce.** At 18:15 a type-5 setup with the 16 MiB scratch at `0xfe000000`
-returned status **0** (rev 107). Since 18:33 the same layout, payload and
-firmware return status **9** with `Setup is not done yet received a command of
-type 0`, while the driver's dump shows the correct payload bytes in the mapped
-page. The blob, the mapping layout and order, the sync, the write timing and
-the module build are ruled out (U547). The remaining suspect is the
-**device-side translation**: which domain/page table the host mapping is
-programmed into, and which context the firmware's mailbox reads through.
+Status (2026-11-16, rev 109): **the setup is reproducible.** Two things were
+wrong, and neither was the device-side translation: a VII payload is read at
+its **physical** low-DRAM address (only `kci_lowmem`'s `ZONE_DMA32` page gives
+userspace one), and the element's code must be **0** (code 5 is the CopyData
+command, which CP3A refuses with status 12). With both, the type-5 setup
+returns status 0, and the firmware dispatches later commands to their real
+handlers: a field-1 type 1 given a setup-shaped payload read address 0 and
+reset the A32 (U560). The 16 MiB scratch at `0xfe000000` stays an **iova**
+mapped with `EDGETPU_MAP_BUFFER`; only the payload address is physical.
 
-**No model has run and no inference is claimed.** The next stage is not S3: it
-is instrumenting `edgetpu_mmu_map` (context, domain, mirror) and the live
-`mappings` debugfs, then restoring a setup. Only then S3/S4.
+**No model has run and no inference is claimed.** S1 and S2 are done and
+S3a (which type does what) is measured. The next stage is a valid type-1
+payload (or types 3/4/6/7, one per boot), then the graph.
 
 ## 0. What was blocking, and what it was
 
@@ -58,6 +58,13 @@ schema.
 | 16 | `kci_lowmem` frees the previous page on each write, so one payload per boot | driver, U536 |
 | 17 | The A17 image answers **3** where CP3A answers 9 for the same element; its scratch strings are identical, so CP3A is the target | U539 |
 | 18 | The phone loads CP3A `7ea9100f…` (925724637); `out/tpu/*.fw` are A17 builds (`52c1ccc…`). Hash first. | U524 |
+| 19 | **A VII payload is read at its physical address**: the setup on a `kci_lowmem` page (`0x83029000`) was parsed (type 5), while the same bytes at a mapped iova were read as zeros/garbage. `kci_lowmem` now reads back the page's phys. | U551-U554 |
+| 20 | **The element's code is 0 for the setup and its commands.** Code 5 with the same payload returns 12 and logs `VII CopyData commands (DMA) are not supported on this platform`. | U555 |
+| 21 | **The command type is the payload's field 1 at byte `0x1b`** (table at `0x14`, vtable at `0x0a`, field 1 at table+7). Patching `0x1c` (field 0's u32) leaves the payload a setup. | U557, U558 |
+| 22 | **The response queue is stale across boots**: the driver does not zero it, and an old slot can echo the new seq, so `rq[0] == seq` passes on old data. Zero the 24-byte slot before the doorbell and wait 5 ms after the match. | U559 |
+| 23 | **The setup commits**: with a physical payload and code 0, a later type-1 command is dispatched to a handler (which then read address 0 and reset the A32). | U560 |
+| 24 | The firmware's MPU host-buffer window is **region 10, `[0x11040000, 0xFFFFFFC0]`**, which contains `0xfe000000`. Region 3 is code `[0x0FF00000, 0x0FF06D40]`; 8 is `[0x10100000, 0x103FFFC0]`. | U560 |
+| 25 | **A firmware data abort resets the A32** (`Got a restart notification`); the group dies and every later submission times out. | U560 |
 
 ## 2. How the stack fits
 
@@ -81,18 +88,24 @@ second setup logs `Setup is already done…`. Both measured (U538).
 publisher registered the 16 MiB region and allocated the app context before it
 set the flag.
 
-**S3 - an executable loads** (next). The firmware now accepts types 1..7.
-Sub-steps:
-- **S3a: which type loads an executable.** The HAL's switch uses 4/6/8/10/20/
-  22/24/26/28 for its commands; the gate's jump table covers 1..7. Build a
-  payload whose field 1 is each of 1..7 in turn (one boot each) and watch the
-  ring for a *new* line: a handler that parses field 2/3 will log on a
-  malformed payload, which names it. Do not guess a type and call it loaded.
-- **S3b: the graph.** `mini-fc.tflite` compiled to the firmware's format for
-  the device, placed in the global scratch (16 MiB, base `0xfe000000`) at an
-  offset the firmware can address, with the type's payload naming it.
-- **S3c: the model's buffers** come from the same scratch; the driver's
-  `viiq`/`cmdq` debugfs files and the ring are the read-back.
+**S3a - the type map is measured. DONE (U560).** Field 1 is the type byte at
+`0x1b`; 5 is the setup, 2 is **CopyData** (unsupported on CP3A, status 12), and
+1 is a real handler that read address 0 and reset the A32 when given a
+setup-shaped payload. Types 3, 4, 6 and 7 were not reached (the reset killed
+the group). One type per boot now, and never a setup-shaped payload for a type
+that parses a pointer.
+
+**S3b - an executable loads** (next).
+- Take the type-1 (or another) handler from the gate's jump table and
+disassemble it to learn the FlatBuffer fields it reads, then send a matching
+payload. The type-1 null read was a *data* abort at DFAR 0, PC `0x0FF02C98`
+(the abort vector); the handler is in the gate's table.
+- Or try types 3, 4, 6 and 7, one per boot, with a payload whose fields are all
+zero, and read which one logs instead of crashing.
+- **S3c: the graph.** `mini-fc-u8.tflite` compiled with the vendor's
+`libedgetpu_tflite_compiler.so` (in the chroot) and placed in the scratch at
+an offset the type's payload names; the model's buffers come from the same
+scratch, read back with `viiq`/`cmdq` and the ring.
 
 **S4 - invoke and compare.** Submit the invoke command with input and output
 buffers in the scratch; compare against `mini-fc-cpu.bin`. Pass:
@@ -133,20 +146,22 @@ run (`systemctl unmask omamobile-tpu`), or leave it masked for the next boot.
 ### R2 - the setup that works (the reference run)
 
 ```sh
-tools/tpu-setup-payload.py -o out/tpu/setup-fe-16m.bin --base 0xfe000000 --size 0x1000000
-tools/phone-ssh "cat > $CH/vendor/etc/setup.bin" < out/tpu/setup-fe-16m.bin
-D=/sys/kernel/debug/edgetpu/janeiro
-tools/phone-ssh "cat $CH/vendor/etc/setup.bin > $D/kci_payload; echo 4096 > $D/kci_lowmem;
-  dmesg | grep kci_lowmem | tail -1"
-# take the physical address, then: 16 MiB scratch, dummy first, base patched to 0xfe000000
-tools/phone-ssh "cd /root; R=$CH TSWEEP_CODE=5 TSWEEP_ADDR=<phys> TSWEEP_SIZE=4096 \
-  TSWEEP_SCRATCH=0x1000000 TSWEEP_SCADDR=0xfe000000 TSWEEP_REPEAT=2 \
-  timeout 150 /root/tpu-exec.py run /vendor/bin/tpu-typesweep /vendor/etc/setup.bin 27 5 5"
+CH=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh "mount --rbind /dev $CH/dev; mount --rbind /proc $CH/proc;
+  mount --rbind /sys $CH/sys; ln -sfn janeiro /dev/edgetpu;
+  ln -sfn janeiro $CH/dev/edgetpu"
+tools/phone-ssh "cd /root; R=$CH TPU_UID=0 TPU_TIMEOUT=200 VII_PHYS=1 \
+  VII_SETUP_CODE=0 VII_BLOB=0 VII_HOLD=10 timeout 220 /root/tpu-exec.py run \
+  /vendor/bin/tpu-vii /vendor/etc/vii/setup-fe-16m.bin"
 ```
 
-Expect `rsp 0x1 0x0 0xf000000 …` (status 0), then `rsp 0x2 0x0 0xf000009 …`,
-then in dmesg/ring `Setup is already done, yet received another setup
-command.` `TSWEEP_SCRATCH`/`TSWEEP_SCADDR` are **hex**; sizes are decimal.
+Expect `vii: setup provisioned at phys 0x…`, `rsp … status 0`, then `vii: setup
+accepted (status 0)`. The setup has committed when a later command gets a
+handler answer (a type-2 payload answers 12 and logs CopyData; a repeat setup
+logs `Setup is already done`). `VII_PHYS=1` provisions every payload on the
+driver's `kci_lowmem` page and submits it from that page's physical address;
+the driver frees the previous page, so each payload is provisioned in turn and
+the client waits for its response before overwriting it.
 
 ### R3 - payloads
 
@@ -180,9 +195,22 @@ tools/tpu-dis.py 0x10003360
 - **Stamp `seq` at submit time**; a repeat of an old element is refused
   (`vii_tracker.h:465`).
 - **Read the response from the submitted slot**, and check word 0 equals the
-  seq sent; otherwise a stale slot reads as a plausible status (U537).
-- **Do not read an iova as the element's address**; only `ZONE_DMA32` pages
-  (`kci_lowmem`) are in the firmware's window. One payload per boot.
+  seq sent; otherwise a stale slot reads as a plausible status (U537). **Zero
+  the 24-byte slot before the doorbell and wait 5 ms after the seq matches**:
+  the driver does not zero the queue between boots, and an old slot can echo
+  the new seq (U559).
+- **The element's code is 0**, for the setup and for a command: 5 is CopyData
+  and CP3A answers 12 (U555). The *type* is the payload's field 1 at `0x1b`,
+  never the element's code (U557).
+- **The payload must be at a physical low-DRAM address**; only `ZONE_DMA32`
+  pages (`kci_lowmem`) are in the firmware's window. The **scratch stays an
+  iova** (`0xfe000000`, `EDGETPU_MAP_BUFFER`) — the two are different (U551,
+  U557).
+- **A firmware data abort resets the A32** and the group dies for the boot;
+  one protocol experiment per boot, never a setup-shaped payload for a type
+  that parses a pointer (U560).
+- **`tpu-exec.py` drops every `VII_*` variable not in its whitelist**, and the
+  chroot needs `mount --rbind /sys` for the driver's debugfs files (U552).
 - **Do not read `retval` as data**; it is a code address.
 - **One power-up per boot.** A second open after a failed run is refused
   (`K1: power-up 2 refused`, `EBUSY`); a failing client spends the boot, so

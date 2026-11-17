@@ -1,180 +1,155 @@
 # Edge TPU bring-up handoff: cheetah (Pixel 7 Pro, gs201)
 
-**2026-11-16, rev 108.** Read `AGENTS.md`, then `device/cheetah/TPU-PLAN.md`
+**2026-11-16, rev 109.** Read `AGENTS.md`, then `device/cheetah/TPU-PLAN.md`
 (plan of record). Live status: `device/cheetah/TPU-STATUS.md` (newest first).
-Evidence: `device/cheetah/TPU-HISTORY.md` (newest-first U-log; U545-U548 are
-this session's).
+Evidence: `device/cheetah/TPU-HISTORY.md` (U551-U560 are this session's).
 
-**The setup completed once (18:15) and has been refused since 18:33.** Same
-payload, same firmware, same layout: status 9 and the firmware logs
-`Setup is not done yet received a command of type 0`, while the driver's own
-dump shows the correct 128 bytes in the mapped page. The blob, the mapping
-layout and order, the sync, the write timing and the module build are all ruled
-out. The remaining suspect is the **device-side translation** (which
-domain/page table a host mapping is programmed into, and which context the
-firmware's mailbox reads through). **No model has run; no inference is
-claimed.**
+**The setup is reproducible.** Two things were wrong, and neither was the
+device-side translation the last handoff suspected: a VII payload is read at
+its **physical** low-DRAM address (the driver's `kci_lowmem` page is the one
+place userspace can get one), and the element's code must be **0** (code 5 is
+the CopyData command, which CP3A refuses with status 12). With both, the type-5
+setup returns status 0, and the firmware dispatches later commands to their
+real handlers: a field-1 type 1 given a setup-shaped payload read address 0 and
+reset the A32 (U560). The 16 MiB scratch at `0xfe000000` stays an **iova**
+mapped with `EDGETPU_MAP_BUFFER`; only the payload address is physical.
+
+**No model has run and no inference is claimed.** S1/S2 are done, S3a (which
+type does what) is measured, and the next step is a valid payload for a real
+command type.
 
 ## 1. The state in one screen
 
 | Works | Evidence |
 | --- | --- |
-| Power-up, GSA firmware load (CP3A `7ea9100f…`, version 925724637), KCI 11/2/5 | dmesg after the first opener |
-| KCI OPEN_DEVICE/CLOSE_DEVICE/GET_USAGE (9/10/21), VII create/finalize | dmesg |
-| Buffer map, sync (at a mapping **start**), element submit, response ring | `tpu-vii` runs |
-| The gate dispatches field 1 = 5 to the setup handler `0x100b2a20` | disassembly, U533 |
-| **The setup completed once** with a 16 MiB scratch at `0xfe000000` | rev 107, U538 |
-| A 4 KiB host page can be the element's payload address | U539 run |
+| Power-up, GSA firmware load (CP3A `7ea9100f…`, 925724637), KCI 11/2/5 | dmesg |
+| KCI OPEN/CLOSE/GET_USAGE, VII create/finalize, map/sync, submit/response | `tpu-vii` runs |
+| **Setup accepted (status 0)** with element code 0 and a physical payload | U555, U559, U560 |
+| The setup commits: a later type is dispatched to its handler | U560 |
+| The 16 MiB scratch at `0xfe000000` (iova) | U557, U560 |
+| Field-1 type: 5 = setup, 2 = CopyData (unsupported), 1 = a real handler | U556, U560 |
 
 | Does not work | Evidence |
 | --- | --- |
-| The setup now, from any layout tried | U547, U548 |
-| A second power-up in one boot | U546 |
-| A payload address inside the scratch | U548 (reads `0xff`) |
-| A model load or an invoke | nothing sent yet |
-| Repeating an element without a fresh `seq` | U536 |
+| A payload at a mapped iova | U551-U554 (reads zeros/garbage) |
+| Element code 5 (CopyData), or any code but 0 for the setup | U555 |
+| A setup-shaped payload for type 1 | U560: reads address 0, resets the A32 |
+| Types 3/4/6/7 | not reached after the reset |
+| A model load, an invoke, an inference | nothing valid sent yet |
 
-## 2. What was ruled out for the regression (do not repeat it)
-
-One reboot per row; all return setup status 9 with the firmware logging type 0
-unless noted.
-
-| Variant | Outcome |
-| --- | --- |
-| Rev 107's exact layout: 4 KiB at `0xfffff000`, scratch 16 MiB at `0xfe000000`, payload `setup-fe-16m.bin` | 9 |
-| Plus an 8 MiB blob mapping at `0xfd800000` | 9 |
-| Setup on its own page after the blob (`0xfd7ff000`) | 9 |
-| Setup page mapped **before** the scratch (`0xffffe000`) | 9 |
-| `sync_buffer` on the setup page before the submit (returns 0) | 9 |
-| Fill the page before the 16 MiB scratch is created and zeroed | 9 |
-| Installed `janeiro.ko` vs the preserved `/root/janeiro.ko.orig` | identical |
-| Setup copied **into** the scratch at `+0xf00000`, submitted from `0xfef00000` | 9, firmware reads **type 255** |
-
-Checks that passed: the payload sha256 (`13c2218d…`) matches on the host and in
-the chroot; the firmware sha256 (`7ea9100f…`) is unchanged since 16:20; the
-sync at a mapping start returns 0; the driver's dump shows the exact payload
-bytes for `0xfffff000`.
-
-Two leads, in order:
-
-1. **The mapping's domain.** `get_iommu_map_params()` resolves the group's
-   `context_id` to a domain and `edgetpu_mmu_map()` mirrors the mapping into it
-   only when that domain is not the device's default domain. The firmware reads
-   through the TPU's sysmmu with the mailbox's context. Instrument
-   `edgetpu_mmu_map()` (and `edgetpu_mmu_map_iova_sgt()`): `etdev_info` the
-   `context_id`, `params.domain`, whether it equals
-   `iommu_get_domain_for_dev(etdev->dev)`, the mirror's `iova`/size, and the
-   group's `context_id` at map time.
-2. **A live `mappings` dump.** `/sys/kernel/debug/edgetpu/janeiro/mappings`
-   prints the KCI context only. With a client holding its fd open
-   (`VII_HOLD=30`), read it from a second SSH and confirm whether a VII group
-   section appears and which addresses it lists.
-
-Also unresolved: the successful boot's dmesg has **no**
-`finalize: detachable 1 wakelock 1 context 1073741824` line, which every boot
-since prints. Both modules left on the phone print it, so the build that ran at
-18:15 is gone. If the domain hypothesis stalls, restore a module from that
-window and compare.
-
-## 3. Two failure modes to tell apart
-
-- Outside the scratch, a host page reads back as **0** (type 0): the firmware
-  read *a* page of zeros, not ours.
-- Inside the scratch (`0xfef00000`), it reads **0xff** (type 255): a failed
-  read returns all-ones.
-
-Use that in every report: type 0 means "mapped, but not our page"; type 255
-means "not translated at all".
-
-## 4. Reproducing a run
-
-Build the client on the laptop (AOSP clang from the pinned toolchain):
+## 2. Boot and run protocol (one power-up per boot)
 
 ```sh
-CL=~/.cache/omamobile/toolchain/clang-r596125/bin/clang
-C=$PWD/out/vendor-chroot-edgetpu/root
+tools/phone-ssh 'sync; systemctl reboot'      # announce it; stop the modem first
+# wait for a fresh SSH with uptime < 120 s (retry `true`; sshd lags)
+tools/phone-ssh 'modprobe janeiro; while [ ! -e /dev/janeiro ]; do sleep 0.3; done; chmod 666 /dev/janeiro'
+CH=/var/lib/omamobile-tpu/chroot
+tools/phone-ssh "mount --rbind /dev $CH/dev; mount --rbind /proc $CH/proc;
+  mount --rbind /sys $CH/sys; ln -sfn janeiro /dev/edgetpu;
+  ln -sfn janeiro $CH/dev/edgetpu"
+```
+
+`mount --rbind /sys` matters: a plain bind does not carry the debugfs
+submount, and the client's `kci_payload`/`kci_lowmem` opens fail with ENOENT.
+A second open in the same boot gets `EBUSY` (`K1: power-up 2 refused`), and a
+firmware data abort resets the A32, so **one protocol experiment per boot**.
+
+Client build (on the laptop):
+
+```sh
+CL=~/.cache/omamobile/toolchain/clang-r596125/bin/clang; C=$PWD/out/vendor-chroot-edgetpu/root
 $CL --target=aarch64-linux-android30 -O2 -fPIE -pie -nostdlib -fuse-ld=lld \
   -Wl,-e,_start -Wl,-dynamic-linker,/system/bin/linker64 \
   -o out/tpu-client/tpu-vii tools/tpu-vii.c \
-  -L$C/apex/com.android.runtime/lib64/bionic -L$C/system/lib64 \
-  -L$C/vendor/lib64 -llog -lc
-CH=/var/lib/omamobile-tpu/chroot
-tools/phone-ssh "cat > $CH/vendor/bin/tpu-vii.new && chmod 755 $CH/vendor/bin/tpu-vii.new && mv $CH/vendor/bin/tpu-vii.new $CH/vendor/bin/tpu-vii" < out/tpu-client/tpu-vii
-tools/phone-ssh 'cat > /root/tpu-exec.py.new && chmod 755 /root/tpu-exec.py.new && mv /root/tpu-exec.py.new /root/tpu-exec.py' < tools/tpu-exec.py
+  -L$C/apex/com.android.runtime/lib64/bionic -L$C/system/lib64 -L$C/vendor/lib64 -llog -lc
 ```
 
-Boot protocol (one power-up per boot; `systemctl reboot` stops the modem
-cleanly, so no separate stop is needed):
+Deploy the binary to `$CH/vendor/bin/tpu-vii` and `tools/tpu-exec.py` to
+`/root/tpu-exec.py`; `tpu-exec.py` only passes the `VII_*` variables on its
+whitelist, so add a new one there or it is silently dropped.
+
+The reference run (setup only):
 
 ```sh
-tools/phone-ssh 'systemctl mask omamobile-tpu 2>/dev/null; sync; systemctl reboot'
-# wait for a --fresh SSH with uptime < 120 s
-tools/phone-ssh 'modprobe janeiro; while [ ! -e /dev/janeiro ]; do sleep 0.3; done; chmod 666 /dev/janeiro'
-tools/phone-ssh "for d in dev proc sys; do mountpoint -q $CH/\$d || mount --bind /\$d $CH/\$d; done; ln -sfn janeiro /dev/edgetpu; ln -sfn janeiro $CH/dev/edgetpu; stat -c '%F %t:%T' $CH/dev/janeiro"
+tools/phone-ssh "cd /root; R=$CH TPU_UID=0 TPU_TIMEOUT=200 VII_PHYS=1 \
+  VII_SETUP_CODE=0 VII_BLOB=0 VII_HOLD=10 timeout 220 /root/tpu-exec.py run \
+  /vendor/bin/tpu-vii /vendor/etc/vii/setup-fe-16m.bin"
 ```
 
-The chroot node must read `character special file 1f6:0`; a stale node (major
-505 vs the live 501/502) makes every ioctl `ENOTTY`.
+Expect `vii: setup provisioned at phys 0x…`, `rsp … status 0`, `vii: setup
+accepted (status 0)`. A second setup answers 12 and logs `Setup is already
+done`; a type-2 command answers 12 and logs CopyData — that is how to confirm
+the setup committed.
 
-Run:
+## 3. What the protocol has measured
 
-```sh
-tools/phone-ssh "cd /root; R=$CH TPU_UID=0 TPU_TIMEOUT=200 VII_ADDR=0 \
-  VII_BLOB=0 VII_SETUP_DUMMY=1 VII_HOLD=6 \
-  timeout 220 /root/tpu-exec.py run /vendor/bin/tpu-vii \
-  /vendor/etc/vii/setup-fe-16m.bin /vendor/etc/vii/cmd-t2.bin"
-```
+- **Element**: 48 bytes, code (u32) at +8 (**0**), priority byte +10 = 11,
+  payload address at +16 and +32, size at +24/+40.
+- **Addresses**: the element's payload is read at its **physical** address.
+  `VII_PHYS=1` writes the file to `/sys/kernel/debug/edgetpu/janeiro/kci_payload`,
+  writes `4096` to `kci_lowmem`, reads the phys back and submits from it. The
+  scratch (`0xfe000000`, 16 MiB) is an **iova** mapped with
+  `EDGETPU_MAP_BUFFER`; the payload and the scratch use different spaces.
+- **Payload**: FlatBuffer; the root table is at `0x14`, the vtable at `0x0a`,
+  **field 1 (the gate's type) is the byte at `0x1b`**. The setup payload's
+  field 2 is the scratch list (count at 52, `{u64 base @56, u64 size @64}`).
+- **Types**: 5 = setup; 2 = CopyData (CP3A rejects it, status 12); 1 = a real
+  handler that null-derefs on the setup payload. 3/4/6/7 unknown.
+- **Responses**: 24 bytes per slot; word 0 is the seq, word 2 is the status.
+  **Zero the slot before the doorbell and wait 5 ms after the seq matches**:
+  the queue is not zeroed between boots and a stale slot can echo the new seq
+  (U559).
+- **Firmware MPU windows** (from the type-1 abort backtrace): code
+  `[0x0FF00000, 0x0FF06D40]`, host buffers `[0x11040000, 0xFFFFFFC0]`,
+  `[0x10100000, 0x103FFFC0]`, `[0x11000000, 0x1103FFC0]`; build
+  `pro_tpu_20260603.0.0`, CL 925724637.
 
-Then `dmesg | grep -E "vii-|Powering|vii_handler"`. Unmask the unit when the
-session is done: `systemctl unmask omamobile-tpu`.
+## 4. Next steps, in order
 
-## 5. `tpu-vii` knobs (all passed through `tpu-exec.py`'s whitelist)
+1. **Type 1 with a valid payload.** Disassemble the type-1 handler from the
+   gate's jump table (`0x10003360`) and read which fields it parses. The crash
+   was a read of address 0 (DFAR 0) at the abort vector `0x0FF02C98`.
+2. **Map the remaining types**: 3, 4, 6 and 7, one per boot, with a payload
+   whose fields are zero; a handler that logs names itself, a crash names its
+   type too. Never send a setup-shaped payload to a type that parses a pointer.
+3. **The graph**: the chroot already holds `mini-fc-u8.tflite`,
+   `ssd_edgetpu.tflite`, `detect.tflite`, `libedgetpu_tflite_compiler.so` and
+   the vendor runtime. Compile a model, place it in the scratch, and have the
+   load type's payload name it.
+4. **Invoke and compare** against a CPU reference (`mini-fc-cpu.bin` if it is
+   still there), then the vendor HAL (`tools/edgetpu-run.c`, route C) and the
+   `omamobile-tpu` service.
 
-| Variable | Meaning |
-| --- | --- |
-| `VII_SCRATCH`, `VII_SCADDR` | scratch size (hex) and expected iova |
-| `VII_BLOB`, `VII_BADDR` | blob size (hex; `0` = no blob mapping) and expected iova |
-| `VII_COPY` | `FILE@OFF[,FILE@OFF…]` copied into the blob before the commands |
-| `VII_SETUP_DUMMY=1` | deliver the setup from the first mapped page (`0xfffff000`) |
-| `VII_SETUP_FIRST=1` | map the setup's page before the scratch and the blob |
-| `VII_SETUP_IN_SCRATCH=0xOFF` | copy the setup into the scratch at `OFF` and submit from there |
-| `VII_CODE`, `VII_SETUP_CODE`, `VII_T10` | element code (`0x000b0005`), setup-only code, priority byte (11) |
-| `VII_SYNC_SETUP`, `VII_SYNC_MAP` | sync the setup page / every payload page before its submit |
-| `VII_HOLD` | seconds to keep the fd open after the last submit (do this on failure) |
+## 5. Do not repeat
 
-A 4 KiB `sync_buffer`/`map_buffer` find their mapping by exact start address;
-a sync at an offset inside a larger mapping returns `EINVAL`.
+- **Do not send a payload at an iova**; only `kci_lowmem`'s physical page is
+  read. `VII_BLOB`/`VII_COPY` mappings are not a payload path.
+- **Do not use element code 5** for the setup (CopyData, status 12); code 0.
+- **Do not patch `0x1c`** for the type; field 1 is `0x1b`.
+- **Do not trust a response without zeroing the slot first.**
+- **Do not run two protocol experiments in one boot**, and do not power-cycle
+  the TPU: one open per boot, and a failed one spends it.
+- **Do not claim an inference until one runs.** No model has run.
+- **Do not leave the phone changed**: `systemctl unmask omamobile-tpu`, restore
+  the modem (`rm /var/lib/omamobile/modem-bringup-started` if needed,
+  `systemctl start omamobile-modem`), check `dmesg | grep ufshcd_err_handler`,
+  battery above 15 %.
+- **Slot B is marked; keep resets few. Stop the modem before every reboot and
+  announce screen effects.**
 
-## 6. Do-not-repeat list
+## 6. Where things are
 
-- **One power-up per boot.** A failed client spends it; a second open is
-  refused (`K1: power-up 2 refused`, `EBUSY`). Reboot instead.
-- **The payload dump is exact-match.** `vii-payload …: no mapping` for an
-  address inside a larger mapping is expected; a client that exits clears the
-  group before the dump runs. Hold the fd.
-- **Do not re-burn boots on client layouts** until the driver logs the domain:
-  the layout is not the variable (U547).
-- **A silent 9 from the publisher was a size (1 MiB), not a schema** — 16 MiB
-  at `0xfe000000` is the reference.
-- **Do not read `retval` as data** (it is a code address) and **do not trust a
-  pre-relocation table slot** (`0x0FF0xxxx` = runtime − `0x100000`).
-- **Never claim a model or an inference until one runs.**
-
-## 7. Safety
-
-- Stop the modem before a `push`/`reboot-to`; `systemctl reboot` stops it.
-  Announce anything that affects the screen. Slot B is marked: keep resets few.
-- Never weaken the storage guard, never write the modem's NV partitions, and
-  check `dmesg | grep ufshcd_err_handler` after modem power changes.
-- The chroot and firmware are Google's files: keep them local; nothing
-  identifying (serial, MAC, IMEI, SSID) goes into the repository or a log
-  excerpt.
-
-## 8. Evidence
-
-- `logs/tpu/s3a-u545…u549*.log`: this session's runs (layout, type 0/255,
-  module swap).
-- `logs/tpu/s3a-types-20261116c.log`: the last accepted setup (18:15).
-- `logs/tpu/s3a-dmesg-20261116.log`: that boot's dmesg (no `detachable` line).
-- `device/cheetah/TPU-HISTORY.md` U523-U528 (older facts) and U539-U548 (this
-  session).
+- `device/cheetah/TPU-PLAN.md`, `TPU-STATUS.md`, `TPU-HISTORY.md`,
+  `TPU-STOCK-ORACLE.md`.
+- `tools/tpu-vii.c` (the client), `tools/tpu-exec.py` (env whitelist),
+  `tools/tpu-setup-payload.py`, `tools/tpu-typesweep.c`, `tools/tpu-dis.py`,
+  `tools/tpu-xref.py`, `tools/edgetpu-run.c`, `tools/tpu-dba-client.c`.
+- `logs/tpu/s3a-u551a…u560a-20261116.log` (this session's runs).
+- Driver: `~/omamobile-kernel/wt-tpu-stable/drivers/edgetpu/` (`edgetpu-fs.c`
+  has the `kci_payload`/`kci_lowmem` debugfs pair and the phys read-back;
+  `edgetpu-google-iommu.c` is instrumented).
+  Build with `make -C ~/omamobile-kernel/wt-tpu-stable
+  O=~/omamobile-kernel/out-tpu-stable ARCH=arm64 LLVM=1 M=drivers/edgetpu
+  modules` and the pinned clang on `PATH`; the `.ko` lands in the source tree.
+- Chroot: `/var/lib/omamobile-tpu/chroot` (private; models under `vendor/etc`,
+  `libedgetpu_tflite_compiler.so` under `vendor/lib64`).

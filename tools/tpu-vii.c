@@ -38,9 +38,36 @@
 //   VII_SYNC_SETUP   1: sync the setup's dummy page before submitting it
 //                (default 0: the known-good run did not, U547)
 //   VII_SYNC_MAP     0: leave every page mapping unsynced before its submit
+//   VII_MAPFLAGS     EDGETPU_MAP_BUFFER flags (default 0). Bits [8:5] are the
+//                PBHA value (U550). The mapping's flags are printed by the
+//                driver's mmu_map line.
+//   VII_SETUP_PHYS   hex address: submit the setup from this address without
+//                mapping anything, for a payload the driver already put at a
+//                firmware-readable physical address (`kci_lowmem`, U551).
 //   VII_SETUP_IN_SCRATCH  hex offset: copy the setup into the mapped scratch
 //                at this offset and submit it from there (the only addresses
 //                that ever delivered a payload were inside the scratch, U549)
+//   VII_PHYS     1: put every payload (setup and commands) on the driver's
+//                kci_lowmem page and submit it from that page's *physical*
+//                address. The firmware reads a VII payload at a physical
+//                address, not an iova (U551).
+//   VII_SETUP_OPTIONAL  1: after a refused setup, go on to the commands (for a
+//                firmware that answers "Setup is already done", U551).
+//   VII_SETUP_SWEEP  1: try setup element codes 0..7 in one run and stop at the
+//                first accepted (the firmware's "CopyData" message says code 5
+//                is a command, not the setup; U555).
+//   VII_CMD_SWEEP  1: submit the first command with element codes 0..7, to find
+//                the code the firmware dispatches (U556).
+//   VII_TYPE_SWEEP  1: after the setup, submit the setup payload with its field
+//                1 (byte 0x1b: the table's vtable puts field 1 at table+7; 0x1c
+//                is field 0's u32) set to 1..7. The gate dispatches on that
+//                field, and a handler that parses its own fields logs a line
+//                that names the type (S3a, U557).
+
+/* The driver's bring-up page: write kci_payload, allocate kci_lowmem, read the
+ * physical address back (see edgetpu-fs.c, U551). */
+#define KCI_PAYLOAD "/sys/kernel/debug/edgetpu/janeiro/kci_payload"
+#define KCI_LOWMEM "/sys/kernel/debug/edgetpu/janeiro/kci_lowmem"
 typedef unsigned long size_t;
 
 extern void __libc_init(void *, void *, int (*)(int, char **, char **), void *);
@@ -90,6 +117,7 @@ __attribute__((naked)) void _start(void) {
 
 static unsigned char *g_csr, *g_cq, *g_rq, *g_log;
 static unsigned g_idx;
+static unsigned long g_mapflags;
 
 static void put(const char *s) {
   size_t n = 0;
@@ -123,11 +151,9 @@ static void putdec(long v) {
   put(&b[i + 1]);
 }
 
-static unsigned long envhex(const char *name, unsigned long dflt) {
-  const char *s = getenv(name);
+static unsigned long hexstr(const char *s) {
   unsigned long v = 0;
   int any = 0;
-  if (!s || !*s) return dflt;
   if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
   for (; *s; s++) {
     int d;
@@ -138,7 +164,15 @@ static unsigned long envhex(const char *name, unsigned long dflt) {
     v = v * 16 + (unsigned long)d;
     any = 1;
   }
-  return any ? v : dflt;
+  return any ? v : (unsigned long)-1;
+}
+
+static unsigned long envhex(const char *name, unsigned long dflt) {
+  const char *s = getenv(name);
+  unsigned long v;
+  if (!s || !*s) return dflt;
+  v = hexstr(s);
+  return v == (unsigned long)-1 ? dflt : v;
 }
 
 static unsigned envu(const char *name, unsigned dflt) {
@@ -173,7 +207,7 @@ static int map_buffer(int fd, void *host, size_t size, unsigned long *dev) {
   m[0] = (unsigned long)host;
   m[1] = size;
   m[2] = 0;
-  m[3] = 0;
+  m[3] = g_mapflags;
   r = syscall(29, fd, 0xc020ed00, m);
   *dev = m[2];
   return (int)r;
@@ -216,6 +250,44 @@ static long page_from_file(int fd, const char *path, unsigned long *dev,
   return n;
 }
 
+// Put a payload on the driver's lowmem page and return the page's physical
+// address: the firmware reads a VII element's payload at a physical address,
+// and this is the only page whose address userspace can learn (U551).
+static long provision_payload(const char *path, unsigned off, int val,
+                              unsigned long *phys) {
+  static unsigned char buf[4096];
+  char b[32];
+  long n, r;
+  int fd;
+
+  n = slurp(path, buf, sizeof(buf));
+  if (n <= 0) return -1;
+  if (val >= 0 && off < (unsigned)n) buf[off] = (unsigned char)val;
+  fd = open(KCI_PAYLOAD, 1);
+  if (fd < 0) return -2;
+  r = write(fd, buf, (size_t)n);
+  close(fd);
+  if (r != n) return -3;
+  fd = open(KCI_LOWMEM, 1);
+  if (fd < 0) return -4;
+  r = write(fd, "4096\n", 5);
+  close(fd);
+  if (r != 5) return -5;
+  fd = open(KCI_LOWMEM, 0);
+  if (fd < 0) return -6;
+  r = read(fd, b, sizeof(b) - 1);
+  close(fd);
+  if (r <= 0) return -7;
+  b[r] = 0;
+  *phys = hexstr(b);
+  if (*phys == (unsigned long)-1) return -8;
+  return n;
+}
+
+static long provision_phys(const char *path, unsigned long *phys) {
+  return provision_payload(path, 0, -1, phys);
+}
+
 static unsigned ring_used(void) {
   return g_log ? (*(unsigned *)(g_log + 0x40) & 0xffff) : 0;
 }
@@ -251,12 +323,17 @@ static unsigned g_last[6];
 static void submit_elem(int fd, unsigned char *elem, unsigned long addr,
                         unsigned size) {
   unsigned char *e = g_cq + (g_idx % 512) * 48;
+  volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
   struct {
     long s, ns;
   } ts = {0, 1000000};
   unsigned prev = ring_used();
   int k, w;
 
+  /* The queue memory is not zeroed between boots: a response left in this
+   * slot by an earlier boot can echo the seq we are about to send, and the
+   * wait below would then pass on stale data (U559). Clear it first. */
+  for (k = 0; k < 6; k++) rq[k] = 0;
   for (k = 0; k < 48; k++) e[k] = elem[k];
   *(unsigned long *)(e + 0) = g_idx + 1;
   *(unsigned long *)(e + 16) = addr;
@@ -266,14 +343,14 @@ static void submit_elem(int fd, unsigned char *elem, unsigned long addr,
   *(volatile unsigned *)(g_csr + 12) = g_idx + 1;
   *(volatile unsigned *)(g_csr + 0) = 1;
   for (w = 0; w < 1200; w++) {
-    if (*(volatile unsigned *)(g_rq + (g_idx % 512) * 24) == g_idx + 1) break;
+    if (rq[0] == g_idx + 1) break;
     syscall(101, &ts, 0);
   }
   if (w == 1200) put(" TIMEOUT");
-  {
-    volatile unsigned *rq = (volatile unsigned *)(g_rq + (g_idx % 512) * 24);
-    for (k = 0; k < 6; k++) g_last[k] = rq[k];
-  }
+  /* The builder may write the seq word before the status: give the rest of
+   * the 24-byte response time to land. */
+  usleep(5000);
+  for (k = 0; k < 6; k++) g_last[k] = rq[k];
   put("  rsp");
   for (k = 0; k < 4; k++) {
     put(" ");
@@ -337,11 +414,23 @@ int main(int argc, char **argv) {
   unsigned setup_code = envu("VII_SETUP_CODE", 0);
   unsigned setup_in_scratch = getenv("VII_SETUP_IN_SCRATCH") != 0;
   unsigned long setup_scratch_off = envhex("VII_SETUP_IN_SCRATCH", 0);
+  unsigned setup_phys = getenv("VII_SETUP_PHYS") != 0;
+  unsigned long setup_phys_addr = envhex("VII_SETUP_PHYS", 0);
+  unsigned provision = envu("VII_PHYS", 0);
+  unsigned setup_optional = envu("VII_SETUP_OPTIONAL", 0);
+  unsigned setup_sweep = envu("VII_SETUP_SWEEP", 0);
+  unsigned setup_code_set = getenv("VII_SETUP_CODE") != 0;
+  unsigned cmd_sweep = envu("VII_CMD_SWEEP", 0);
+  unsigned setup_attempts = envu("VII_SETUP_ATTEMPTS", provision ? 1 : 3);
 
   if (argc < 2) {
     put("usage: tpu-vii SETUP.bin [CMD.bin ...]\n");
     return 2;
   }
+  g_mapflags = envhex("VII_MAPFLAGS", 0);
+  put("vii: map flags ");
+  puthex(g_mapflags);
+  put("\n");
   for (i = 1; i < argc; i++) {
     if (slurp(argv[i], (void *)0x1, 0) < 0) {
       put("tpu-vii: cannot open ");
@@ -452,7 +541,29 @@ int main(int argc, char **argv) {
   {
     int attempt = 0;
 
-    if (setup_in_scratch) {
+    if (provision) {
+      setup_len = provision_phys(argv[1], &setup_dev);
+      if (setup_len <= 0) {
+        put("vii: cannot provision the setup (");
+        putdec(setup_len);
+        put(")\n");
+        return 1;
+      }
+      put("vii: setup provisioned at phys ");
+      puthex(setup_dev);
+      put(" bytes ");
+      putdec(setup_len);
+      put("\n");
+    } else if (setup_phys) {
+      setup_len = slurp(argv[1], dummy, 0x1000);
+      if (setup_len <= 0) return 1;
+      setup_dev = setup_phys_addr;
+      put("vii: setup from physical address ");
+      puthex(setup_dev);
+      put(" bytes ");
+      putdec(setup_len);
+      put("\n");
+    } else if (setup_in_scratch) {
       if (setup_scratch_off + 0x1000 > scratch_size) {
         put("vii: VII_SETUP_IN_SCRATCH offset is outside the scratch\n");
         return 1;
@@ -509,24 +620,50 @@ int main(int argc, char **argv) {
     put("vii: setup ");
     putdec(setup_len);
     put(" bytes\n");
-    while (attempt < 3) {
-      make_elem(elem, setup_code ? setup_code : code, t10, setup_dev,
+    if (setup_sweep) {
+      unsigned sc;
+
+      for (sc = 0; sc < 8; sc++) {
+        put("vii: setup code ");
+        putdec(sc);
+        put("\n");
+        make_elem(elem, sc, t10, setup_dev, (unsigned)setup_len);
+        submit_elem(fd, elem, setup_dev, (unsigned)setup_len);
+        if ((g_last[2] & 0xffff) == 0) break;
+      }
+      if (sc < 8) {
+        put("vii: setup accepted with code ");
+        putdec(sc);
+        put("\n");
+        attempt = 0;
+      } else {
+        attempt = 3;
+      }
+    } else while (attempt < setup_attempts) {
+      make_elem(elem, setup_code_set ? setup_code : code, t10, setup_dev,
                 (unsigned)setup_len);
       submit_elem(fd, elem, setup_dev, (unsigned)setup_len);
       if ((g_last[2] & 0xffff) == 0) break;
       attempt++;
       put("vii: setup refused; retrying\n");
-      r = sync_buffer(fd, setup_dev, 0x1000);
-      puterrno("vii: resync", r);
+      if (!provision) {
+        r = sync_buffer(fd, setup_dev, 0x1000);
+        puterrno("vii: resync", r);
+      }
     }
     if ((g_last[2] & 0xffff) != 0) {
-      put("vii: setup failed, stopping before spending more of the boot\n");
-      /* Stay alive so the driver's payload dump runs with the group and its
-       * mappings still there, not after close() cleared them (U545). */
-      if (hold) usleep(hold * 1000000);
-      return 1;
+      put("vii: setup failed\n");
+      if (!setup_optional) {
+        put("vii: stopping before spending more of the boot\n");
+        /* Stay alive so the driver's payload dump runs with the group and its
+         * mappings still there, not after close() cleared them (U545). */
+        if (hold) usleep(hold * 1000000);
+        return 1;
+      }
+      put("vii: continuing anyway (VII_SETUP_OPTIONAL)\n");
+    } else {
+      put("vii: setup accepted (status 0)\n");
     }
-    put("vii: setup accepted (status 0)\n");
   }
 
   /* Copy the model (and anything else) into the blob region. */
@@ -585,11 +722,43 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (envu("VII_TYPE_SWEEP", 0)) {
+    unsigned t;
+
+    for (t = 1; t <= 7; t++) {
+      long n2 = provision_payload(argv[1], 0x1b, (int)t, &page_dev);
+      unsigned long pdev = page_dev;
+
+      if (n2 <= 0) {
+        put("vii: cannot provision type ");
+        putdec(t);
+        put("\n");
+        return 1;
+      }
+      put("vii: payload type ");
+      putdec(t);
+      put(" at ");
+      puthex(pdev);
+      put("\n");
+      make_elem(elem, 0, t10, pdev, (unsigned)n2);
+      submit_elem(fd, elem, pdev, (unsigned)n2);
+    }
+    if (hold) usleep(hold * 1000000);
+    put("vii: type sweep done\n");
+    return 0;
+  }
+
   /* One mapping per command payload, so each page's sync is a mapping start. */
   for (i = 2; i < argc; i++) {
-    long n = page_from_file(fd, argv[i], &page_dev, &page);
+    long n;
     unsigned long pdev;
 
+    if (provision)
+      n = provision_phys(argv[i], &pdev);
+    else {
+      n = page_from_file(fd, argv[i], &page_dev, &page);
+      pdev = page_dev;
+    }
     if (n <= 0) {
       put("vii: cannot deliver ");
       put(argv[i]);
@@ -598,7 +767,6 @@ int main(int argc, char **argv) {
       put(")\n");
       return 1;
     }
-    pdev = page_dev;
     put("vii: cmd ");
     put(argv[i]);
     put(" ");
@@ -606,6 +774,18 @@ int main(int argc, char **argv) {
     put(" bytes at ");
     puthex(pdev);
     put("\n");
+    if (cmd_sweep && i == 2) {
+      unsigned cc;
+
+      for (cc = 0; cc < 8; cc++) {
+        put("vii: cmd code ");
+        putdec(cc);
+        put("\n");
+        make_elem(elem, cc, t10, pdev, (unsigned)n);
+        submit_elem(fd, elem, pdev, (unsigned)n);
+      }
+      continue;
+    }
     make_elem(elem, code, t10, pdev, (unsigned)n);
     submit_elem(fd, elem, pdev, (unsigned)n);
   }

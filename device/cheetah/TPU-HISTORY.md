@@ -8,6 +8,101 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### U560: the setup commits and a type-1 payload resets the A32
+
+With the zeroed response slot (U559), `VII_PHYS=1 VII_SETUP_CODE=0` gives the
+setup a clean **status 0**, and the client's field-1 sweep then sends the same
+payload with byte `0x1b` = 1..7. Type 1 produced no response; the ring holds
+`ERR el1_backtrace_handlers.cc:290 - --- Backtrace for Data Abort ---`, then
+the register dump, `Fault occurred at: 0x0FF02C98` and `DFAR: 0x00000000`
+(a read of address 0 from the handler), then `restart_handler.cc:65 - Got a
+restart notification` and `vii_scheduler.cc`. The A32 reset, so types 2..7
+timed out (zeroed slots, empty responses). The backtrace lists the MPU:
+region 03 `PRBAR 0x0FF00006 / PRLAR 0x0FF06D41` (code), region 10
+`0x11040003 / 0xFFFFFFC1` (the host-buffer window, which contains
+`0xfe000000`), region 08 `0x10100001 / 0x103FFFC1`, region 13
+`0x00B00003 / 0x00B3FFC1`, region 11 `0x11000001 / 0x1103FFC5`; build
+`pro_tpu_20260603.0.0`, CL 925724637, `g3_target`. **The dispatch itself is
+the proof the setup committed.** One type per boot from here.
+
+### U559: the response queue holds stale slots across boots
+
+The driver does not zero the response queue between boots. A client that polls
+`rq[slot] == seq` can match a slot left by an earlier boot, read a plausible
+status and a `retval` from old data, and then overwrite the payload while the
+firmware is still working; this explains the "status 0" setups that the
+firmware contradicted with `Setup is not done yet` (U554, U558). Fix in
+`tools/tpu-vii.c`: zero the 24-byte response slot before ringing the doorbell,
+and `usleep(5000)` after the seq matches before copying the six words.
+
+### U558: the field-1 types are real, and the setup status 0 was stale
+
+Patching byte `0x1b` gives the gate real types: the firmware logs
+`Setup is not done yet received a command of type 2` and `type 7` instead of
+`Setup is already done`. The setup in the same run had returned status 0 from a
+slot that may have been stale; the firmware's own log is the authority.
+
+### U557: field 1 is at byte 0x1b, not 0x1c
+
+The setup payload's table is at `0x14`; its vtable at `0x0a` holds table size
+`0x12` and offsets `08 00` (field 0) and `07 00` (field 1), so field 1 is the
+byte at `0x14 + 7 = 0x1b` (value 5). Patching `0x1c` writes field 0's u32 and
+leaves the payload a setup: all seven "types" were parsed as type 5 and the
+firmware logged `Setup is already done, yet received another setup command`
+seven times (status 12). That also re-proved the setup commits with a mapped
+scratch at `0xfe000000` (U560 later did too).
+
+### U556: the element's code does not select the command type
+
+Submitting `cmd-t2.bin` with element codes 0..7: code 0 returns 12, codes 1..7
+return 9, and the firmware logs `VII CopyData commands (DMA) are not supported
+on this platform` for every one. The payload's own field 1 is the command type;
+the element's code is not. `cmd-t2.bin` is a CopyData payload (field 1 = 2),
+so it is not a useful probe on CP3A.
+
+### U555: element code 0 is the setup; code 5 is CopyData
+
+With the setup payload on a physical low page, sweeping the **element code**
+0..7 finds code 0 accepted (status 0). Code 5, which every earlier run used as
+"the working setup's value", returns 12 and the firmware logs
+`vii_handler_layer.cc:452 - VII CopyData commands (DMA) are not supported on
+this platform`. The code is the VII command identity; 0 is the setup (and the
+commands), 5 is CopyData.
+
+### U554: a mapped page is still not what the firmware reads
+
+With `VII_PHYS` not reaching the client, the setup came from a mapped page at
+`0xfdfff000`: status 0 (stale, U559), then the following command returned 9 and
+the firmware logged `Setup is not done yet received a command of type 127` and
+`223`, while the driver's own payload copy showed the correct bytes at
+`0xfdffe000`. The driver's dump reads host memory through its iova; the
+firmware does not.
+
+### U553: VII_PHYS provisions each payload on kci_lowmem
+
+`tpu-vii` with `VII_PHYS=1` writes the file to `kci_payload`, writes `4096` to
+`kci_lowmem`, reads the hex phys back and submits the element from that
+address; the driver frees the previous page on each write. The setup and each
+command are provisioned in turn, after the previous response.
+
+### U552: kci_lowmem reads back the phys; the chroot needs --rbind
+
+`edgetpu_kci_lowmem_get` returns `page_to_phys` (`kci_lowmem` is 0644 and
+prints `%llx`). Inside the chroot a plain `mount --bind /sys` does **not**
+carry the debugfs submount, so the client's open gets ENOENT; use
+`mount --rbind /sys $CH/sys` (and `/dev`, `/proc`). `tools/tpu-exec.py` only
+passes the `VII_*` variables on its whitelist, so a new one is silently
+dropped until it is added there.
+
+### U551: the firmware reads a VII payload at its physical address
+
+The 128-byte setup was put on the driver's `kci_lowmem` page (phys
+`0x82f34000`) and submitted from that address; the firmware logged
+`Setup is already done, yet received another setup command` — it parsed a
+type-5 setup. No IOMMU mapping exists for that address, so the read is
+physical. The driver's comment at `edgetpu-fs.c:1124` already said the same
+for KCI commands; this is the VII measurement.
+
 ### U548: a payload inside the scratch reads back as 0xff bytes
 
 The setup copied into the 16 MiB scratch at offset `0xf00000` and submitted
