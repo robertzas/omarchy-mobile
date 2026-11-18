@@ -403,6 +403,9 @@ static int low_alloc(const void *buf, unsigned long n, unsigned long *phys) {
   return 0;
 }
 
+static const void *g_graph_bytes;
+static unsigned long g_graph_bytes_len;
+
 // Log every runtime ioctl and its result, so a stall names the operation.
 static int (*real_ioctl)(int, unsigned long, ...);
 
@@ -515,6 +518,23 @@ int ioctl(int fd, unsigned long req, ...) {
     put("\n");
     if (m && m[2]) g_scratch_iova = m[2];
     g_scratch = 0;
+  }
+  if (req == 0xc028ed11 && r == 0 && arg && g_graph_bytes) {
+    unsigned long *m = arg;
+    /* RegisterGraph's DIVE points inside this buffer (DWS0 is at +0x1d40
+       for the mini DGC0). The firmware reads it through a low physical
+       address, not the ordinary high-IOVA mapping. */
+    if (m[1] == g_graph_bytes_len) {
+      unsigned long phys = 0;
+      if (low_alloc(g_graph_bytes, g_graph_bytes_len, &phys) == 0) {
+        m[2] = phys;
+        put("graph payload addr phys ");
+        puthex(phys);
+        put("\n");
+      } else {
+        put("graph payload low page failed\n");
+      }
+    }
   }
   if (req == 0xc028ed11 && r == 0 && arg && !g_hal_lowphys) {
     unsigned long *m = arg;
@@ -3450,6 +3470,8 @@ static void halcall_mode(int argc, char **argv) {
         /* libedgetpu_util.so 0x13e558-0x13e670 rejects the explicit
            num_interpreters argument when it is non-positive. The stock HAL
            passes one (libdarwinn_hal.so 0x169e0c8). */
+        g_graph_bytes = model;
+        g_graph_bytes_len = mlen;
         st = DarwinnApi2_VirtualDevice_RegisterGraph(vd, model, mlen, 0, 0, 1,
                                                      0, &graph);
         status("register graph", st);
@@ -3472,6 +3494,8 @@ static void halcall_mode(int argc, char **argv) {
             if (read_file(second_path, &second_model, &second_len)) {
               put("cannot read the second model\n");
             } else {
+              g_graph_bytes = second_model;
+              g_graph_bytes_len = second_len;
               st = DarwinnApi2_VirtualDevice_RegisterGraph(
                   vd, second_model, second_len, 0, 0, 1, 0, &second_graph);
               status("register second graph", st);
