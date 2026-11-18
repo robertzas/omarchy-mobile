@@ -94,6 +94,9 @@ extern long DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(
 extern long DarwinnApi2_VirtualDevice_RegisterGraph(void *, const void *,
                                                     size_t, const void *,
                                                     size_t, int, int, void **);
+extern void *DarwinnApi2_Graph_GetInputTensor(void *, int);
+extern void *DarwinnApi2_Graph_GetOutputTensor(void *, int);
+extern size_t DarwinnApi2_TensorInfo_SizeBytes(void *);
 extern int DarwinnApi2_Graph_NumInputTensors(void *);
 extern int DarwinnApi2_Graph_NumOutputTensors(void *);
 
@@ -3460,6 +3463,48 @@ static void halcall_mode(int argc, char **argv) {
           putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
           put("\n");
           if (want_infer) mini_rc = mini_inference(vd, graph);
+          if (want_infer && mini_rc == 0 && getenv("HAL_SECOND_MODEL")) {
+            const char *second_path = getenv("HAL_SECOND_MODEL");
+            void *second_model = 0, *second_graph = 0;
+            unsigned long second_len = 0;
+            int i;
+
+            if (read_file(second_path, &second_model, &second_len)) {
+              put("cannot read the second model\n");
+            } else {
+              st = DarwinnApi2_VirtualDevice_RegisterGraph(
+                  vd, second_model, second_len, 0, 0, 1, 0, &second_graph);
+              status("register second graph", st);
+              put("second graph ");
+              puthex((unsigned long)second_graph);
+              put("\n");
+              if (second_graph) {
+                int ni = DarwinnApi2_Graph_NumInputTensors(second_graph);
+                int no = DarwinnApi2_Graph_NumOutputTensors(second_graph);
+                put("second inputs ");
+                putdec(ni);
+                put(" outputs ");
+                putdec(no);
+                put("\n");
+                for (i = 0; i < ni; i++) {
+                  put("second input ");
+                  putdec(i);
+                  put(" bytes ");
+                  putdec((long)DarwinnApi2_TensorInfo_SizeBytes(
+                      DarwinnApi2_Graph_GetInputTensor(second_graph, i)));
+                  put("\n");
+                }
+                for (i = 0; i < no; i++) {
+                  put("second output ");
+                  putdec(i);
+                  put(" bytes ");
+                  putdec((long)DarwinnApi2_TensorInfo_SizeBytes(
+                      DarwinnApi2_Graph_GetOutputTensor(second_graph, i)));
+                  put("\n");
+                }
+              }
+            }
+          }
         }
       } else {
         put("cannot read the model\n");
