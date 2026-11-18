@@ -18,6 +18,7 @@ SM="/system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/
 # Nodes the stack needs: binderfs, the dma heap, the TPU device. The full /dev
 # bind also supplies urandom and the stock linker/socket nodes in a minimal
 # bring-up chroot; R= selects that chroot explicitly.
+mkdir -p /dev/binderfs "$R/dev" "$R/dev/binderfs" "$R/proc" "$R/sys"
 mountpoint -q "$R/dev" || mount --rbind /dev "$R/dev"
 mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs
 mountpoint -q "$R/dev/binderfs" || mount --bind /dev/binderfs "$R/dev/binderfs"
