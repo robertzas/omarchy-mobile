@@ -50,10 +50,15 @@ sleep 1
 
 PRELOAD="$SM" TPU_UID=0 TPU_GID=0 LOG=/tmp/sm.log \
 	/root/tpu-exec.py daemon sm /system/bin/servicemanager /dev/vndbinder
+# DBA, App and Power use the system domain. Keep its libbinder copy identical
+# between the manager and every client; mixed copies produce Parcel errors.
+SYS_LP=/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/apex/com.android.runtime/lib64/bionic
+TPU_LP="$SYS_LP" PRELOAD="$SM" TPU_UID=0 TPU_GID=0 LOG=/tmp/smsys.log \
+	/root/tpu-exec.py daemon smsys /system/bin/servicemanager /dev/binder
 sleep 2
 POWER_HAL=$(ls "$R"/vendor/bin/hw/android.hardware.power-service* 2>/dev/null | head -1)
 if [ -n "$POWER_HAL" ]; then
-	PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/pw.log \
+	TPU_LP="$SYS_LP" PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/pw.log \
 		/root/tpu-exec.py daemon power "${POWER_HAL#"$R"}"
 	sleep 2
 fi
@@ -69,9 +74,14 @@ PRELOAD="$SVC" TPU_UID=1000 TPU_GID=1000 LOG=/tmp/ts.log \
 	/root/tpu-exec.py daemon tachyon /vendor/bin/hw/com.google.edgetpu.tachyon-service
 sleep 0.5
 if [ "${NO_APP:-0}" != 1 ]; then
-	PRELOAD="$SVC" TPU_UID=1000 TPU_GID=1000 LOG=/tmp/as.log \
+	TPU_LP="$SYS_LP" PRELOAD="/system/lib64/libselinux.so $SVC" \
+		TPU_UID=1000 TPU_GID=1000 LOG=/tmp/as.log \
 		/root/tpu-exec.py daemon app \
 		/system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
+fi
+if [ "${START_DBA:-0}" = 1 ]; then
+	TPU_LP="$SYS_LP" PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/dba.log \
+		/root/tpu-exec.py daemon dba /vendor/bin/hw/com.google.edgetpu.dba-service
 fi
 sleep 2
 printf 'servicemanager=%s power=%s vendor=%s tachyon=%s app=%s hold=%s\n' \
