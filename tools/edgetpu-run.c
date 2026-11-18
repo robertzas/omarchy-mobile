@@ -57,11 +57,9 @@ static void *hal_functions(void) {
   return g_hal_functions ? ((hal_functions_fn)g_hal_functions)() : 0;
 }
 
-// A 16-byte std::shared_ptr<Buffer> as the C API passes it.
-typedef struct {
-  void *object;
-  void *control;
-} SharedPtr;
+// AllocateBuffer returns an opaque pointer to a native shared_ptr, not an
+// inline shared_ptr (libedgetpu_util.so 0xf26c0-0xf26e8).
+typedef void DarwinnApi2Buffer;
 
 extern long DarwinnDelegate_CreateVirtualDevice(int, int, int, int,
                                                 const char *const *, int,
@@ -71,11 +69,15 @@ extern long DarwinnDelegate_GetDefaultDeviceSpec(int *, char *, int *, int *,
 extern void *DarwinnDelegate_EdgeTpuDevice_GetVirtualDevice(void *);
 extern void *DarwinnApi2_VirtualDevice_GetBufferFactory(void *);
 extern long DarwinnApi2_BufferFactory_AllocateBuffer(void *, size_t, void *,
-                                                     void *, SharedPtr *);
-extern long DarwinnApi2_Buffer_CopyFrom(SharedPtr *, const void *);
-extern long DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(void *, SharedPtr *,
-                                                            void *, int, int,
-                                                            void **);
+                                                     void *,
+                                                     DarwinnApi2Buffer **);
+extern long DarwinnApi2_Buffer_CopyFrom(DarwinnApi2Buffer *, const void *);
+extern void DarwinnApi2_Buffer_Free(DarwinnApi2Buffer *);
+extern long DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(
+    void *, DarwinnApi2Buffer *, DarwinnApi2Buffer *, int, int, void **);
+extern long DarwinnApi2_VirtualDevice_RegisterGraph(void *, const void *,
+                                                    size_t, const void *,
+                                                    size_t, int, int, void **);
 extern int DarwinnApi2_Graph_NumInputTensors(void *);
 extern int DarwinnApi2_Graph_NumOutputTensors(void *);
 
@@ -230,6 +232,15 @@ static int (*real_open)(const char *, int, ...);
 // The fd the stock HAL opened inside this process, so a watchdog thread can
 // map the group the HAL created and dump its queues while the HAL is blocked.
 static volatile int tpu_fd = -1;
+static unsigned long g_scratch_iova;
+static void *g_scratch;
+static unsigned char *g_setup;
+static size_t g_setup_len;
+static int g_setup_fd;
+static void *g_setup_user;
+static int g_setup_patched;
+static unsigned long g_dummy_iova;
+static unsigned long g_hal_lowphys;
 
 int open(const char *path, int flags, ...) {
   __builtin_va_list ap;
@@ -251,6 +262,8 @@ int open(const char *path, int flags, ...) {
     put(": ");
     putdec(r);
     put("\n");
+    /* The 16 MiB scratch is mapped later, on the first MAP_DMABUF: the
+       master fd has no group in open(), and MAP_BUFFER then returns -1. */
   }
   return fd;
 }
@@ -318,6 +331,10 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {
   put(" -> ");
   puthex((unsigned long)r);
   put("\n");
+  if (fd > 0 && fd != 3 && len == 0x1000 && r && (long)r != -1) {
+    g_setup_fd = fd;
+    g_setup_user = r;
+  }
   if (fd >= 0 && len >= 64 && r && (long)r != -1 && nmaps < 64) {
     maps[nmaps].fd = fd;
     maps[nmaps].addr = r;
@@ -325,6 +342,46 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {
     nmaps++;
   }
   return r;
+}
+
+// Put @n bytes on the driver's low physical page (the same debugfs mechanism
+// tpu-vii's VII_PHYS uses): the firmware parses a VII payload at a physical
+// address, while the HAL's own 4 KiB dmabuf is only mapped at an iova
+// (0xfffff000), which the firmware reads as zeroes ("type 0", U614). The page
+// is allocated when the HAL maps its payload; the HAL stores that address in
+// its element, and the sync re-allocates the page with the final contents.
+static int low_alloc(const void *buf, unsigned long n, unsigned long *phys) {
+  char b[32];
+  unsigned long v = 0;
+  long w, r;
+  int fd, i;
+
+  fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_payload", 1);
+  if (fd < 0) return -1;
+  w = syscall(64, fd, buf, n);
+  syscall(57, fd);
+  if (w != (long)n) return -2;
+  fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_lowmem", 1);
+  if (fd < 0) return -3;
+  w = syscall(64, fd, "4096\n", 5);
+  syscall(57, fd);
+  if (w != 5) return -4;
+  fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_lowmem", 0);
+  if (fd < 0) return -5;
+  r = syscall(63, fd, b, sizeof(b) - 1);
+  syscall(57, fd);
+  if (r <= 0) return -6;
+  for (i = 0; i < r; i++) {
+    int c = b[i], d;
+    if (c >= '0' && c <= '9') d = c - '0';
+    else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+    else break;
+    v = (v << 4) | (unsigned long)d;
+  }
+  if (!v) return -7;
+  *phys = v;
+  return 0;
 }
 
 // Log every runtime ioctl and its result, so a stall names the operation.
@@ -339,7 +396,126 @@ int ioctl(int fd, unsigned long req, ...) {
   __builtin_va_start(ap, req);
   arg = __builtin_va_arg(ap, void *);
   __builtin_va_end(ap);
+  /* The HAL's setup payload names its own 1 MiB scratch at 0xfff00000, which
+     the publisher cannot use. Point it at the 16 MiB scratch mapped above. */
+  /* The HAL maps its 1 MiB scratch first at 0xfff00000. Map ours just before
+     that, while the group exists: the downward allocator then puts 16 MiB at
+     0xfe000000 and the HAL's 1 MiB at 0xfff00000. */
+  /* The HAL allocates its setup scratch as 1 MiB. Make that allocation 16 MiB
+     so the HAL builds the setup with the known-good scratch size itself. */
+  if (req == 0xc0184800 && arg) {
+    unsigned long *m = arg;
+    if (m[0] == 0x100000) {
+      m[0] = 0x1000000;
+      put("alloc 1m -> 16m\n");
+    }
+  }
+  if (req == 0xc028ed11 && !g_scratch) {
+    unsigned long *m = arg;
+    /* m[2] is the device-address OUT field (0 before the ioctl, 0xfff00000
+       after); test the size of the HAL's first 1 MiB dmabuf instead. */
+    if (m && (m[1] == 0x100000 || m[1] == 0x1000000)) {
+      /* The HAL's dmabuf is now 16 MiB; map the whole thing. */
+      m[1] = 0x1000000;
+      /* The driver aligns 16 MiB down from the top, so the HAL's own map
+         would take 0xff000000 and wrap. A dummy 16 MiB takes that slot
+         first; the HAL's map then lands at 0xfe000000. Unmap the dummy
+         after the HAL's ioctl so it cannot take 0xff000000 back. */
+      void *dummy_page = (void *)syscall(222, 0, 16U << 20, 3, 0x22, -1, 0);
+      if ((long)dummy_page > 0) {
+        unsigned long dmap[5] = {(unsigned long)dummy_page, 16U << 20, 0, 0, 0};
+        long dr = real_ioctl ? real_ioctl(fd, 0xc020ed00, dmap)
+                             : syscall(29, fd, 0xc020ed00, dmap);
+        put("scratch dummy map ");
+        putdec(dr);
+        put(" iova ");
+        puthex(dmap[2]);
+        put("\n");
+        if (dr == 0 && dmap[2]) {
+          g_scratch = dummy_page;
+          g_dummy_iova = dmap[2];
+        }
+      }
+    }
+  }
+  if (req == 0x40086200 && fd == g_setup_fd && g_setup_user &&
+      g_scratch_iova && !g_setup_patched) {
+    /* The HAL syncs its filled setup payload here (before the mmaps and the
+       doorbell). Patch the same mapping the HAL filled; the HAL's real sync
+       then flushes it. */
+    unsigned long *u = g_setup_user;
+    put("setup payload pre-read base ");
+    puthex(u[7]);
+    put(" size ");
+    puthex(u[8]);
+    put(" sentinel ");
+    puthex(u[15]);
+    put("\n");
+    unsigned long sync[1] = {4};
+    syscall(29, fd, 0x40086200, sync);
+    u[7] = g_scratch_iova;
+    u[8] = 0x1000000UL;
+    u[15] = 0xdeadbeefUL;
+    sync[0] = 5;
+    syscall(29, fd, 0x40086200, sync);
+    put("setup payload readback base ");
+    puthex(u[7]);
+    put(" size ");
+    puthex(u[8]);
+    put(" sentinel ");
+    puthex(u[15]);
+    put("\n");
+    {
+      unsigned long phys = 0;
+      int tries;
+
+      /* The page was allocated when the HAL mapped its payload; writing the
+         final payload frees and re-allocates it, and the allocator normally
+         hands the same page back. */
+      for (tries = 0; tries < 8; tries++) {
+        if (low_alloc((unsigned char *)u, 0x80, &phys) != 0) break;
+        if (!g_hal_lowphys || phys == g_hal_lowphys) break;
+      }
+      put("low page phys ");
+      puthex(phys);
+      put(" want ");
+      puthex(g_hal_lowphys);
+      put("\n");
+      if (!g_hal_lowphys) g_hal_lowphys = phys;
+    }
+    g_setup_patched = 1;
+  }
   r = real_ioctl ? real_ioctl(fd, req, arg) : syscall(29, fd, req, arg);
+  if (req == 0xc028ed11 && g_scratch) {
+    unsigned long *m = arg;
+    unsigned long um[5] = {0, 0, g_dummy_iova, 0, 0};
+    long ur = real_ioctl ? real_ioctl(fd, 0x4020ed04, um)
+                         : syscall(29, fd, 0x4020ed04, um);
+    put("scratch dummy unmap ");
+    putdec(ur);
+    put("\n");
+    if (m && m[2]) g_scratch_iova = m[2];
+    g_scratch = 0;
+  }
+  if (req == 0xc028ed11 && r == 0 && arg && !g_hal_lowphys) {
+    unsigned long *m = arg;
+    /* The HAL's 4 KiB setup payload: give it a firmware-readable physical
+       address instead of the driver's iova. The HAL stores this value in its
+       VII element. */
+    if (m[1] == 0x1000) {
+      static unsigned char zero[0x80];
+      unsigned long phys = 0;
+      if (low_alloc(zero, sizeof(zero), &phys) == 0) {
+        g_hal_lowphys = phys;
+        m[2] = phys;
+        put("setup payload addr phys ");
+        puthex(phys);
+        put("\n");
+      } else {
+        put("setup payload low page failed\n");
+      }
+    }
+  }
   put("ioctl fd ");
   putdec(fd);
   put(" req ");
@@ -3051,6 +3227,29 @@ static void *queue_watch(void *arg) {
   return 0;
 }
 
+static int read_file(const char *path, void **buf, unsigned long *len) {
+  int fd = open(path, 0);
+  long sz;
+  void *p;
+
+  if (fd < 0) return -1;
+  sz = lseek(fd, 0, 2);
+  lseek(fd, 0, 0);
+  if (sz <= 0) {
+    close(fd);
+    return -2;
+  }
+  p = malloc((size_t)sz);
+  if (!p || read(fd, p, (size_t)sz) != sz) {
+    close(fd);
+    return -3;
+  }
+  close(fd);
+  *buf = p;
+  *len = (unsigned long)sz;
+  return 0;
+}
+
 // Call into the stock HAL's function table (U7, U11). The AIDL service's main
 // calls entry[1] to create the LibDarwinnHal object and entry[3] with it, so
 // that pair is the HAL's own initialisation path; if any HAL call opens
@@ -3084,10 +3283,10 @@ static void halcall_mode(int argc, char **argv) {
     put("\n");
     return;
   }
-  // The AIDL service's main builds this config on the stack and passes it to
-  // entry[3]: two ones, the device path, the spawner (zero here) and an fd of
-  // -1. Calling entry[3] this way reaches the device creation the service does,
-  // without entry[1]'s compiler-spawner setup.
+  // The AIDL service's main builds this config on the stack: two ones, the
+  // device path, the object entry[1] creates (the compiler spawner) at +0x10,
+  // and an fd of -1. Passing zero there leaves the HAL's compiler_ null and
+  // it aborts before RegisterGraphByBuffer (U615).
   if (streq(argv[2], "device")) {
     struct {
       unsigned version, flags;
@@ -3095,9 +3294,17 @@ static void halcall_mode(int argc, char **argv) {
       unsigned long spawner;
       long fd;
     } cfg = {1, 1, "/dev/edgetpu", 0, -1};
+    unsigned long h = 0;
+    long pr;
 
     unsigned long th;
 
+    pr = ((long (*)(unsigned long *))t[1])(&h);
+    status("entry[1]", pr);
+    put("entry[1] out ");
+    puthex(h);
+    put("\n");
+    cfg.spawner = h;
     pthread_create(&th, 0, queue_watch, 0);
     r = ((long (*)(void *, unsigned long *))t[3])(&cfg, &s);
     status("entry[3]", r);
@@ -3107,13 +3314,56 @@ static void halcall_mode(int argc, char **argv) {
     // Keep the device (and with it the group and the firmware) alive while the
     // log is read: the HAL sends its setup during the device's lifetime.
     if (!r && s) {
-      struct {
-        long sec;
-        long nsec;
-      } ts = {argc > 3 ? (long)argdec(argv[3]) : 20, 0};
+      const char *mp = argc > 4 ? argv[4] : getenv("HAL_MODEL");
+      void *model = 0;
+      unsigned long mlen = 0;
+      void *graph = 0;
+      long st;
 
-      put("holding the device open\n");
-      syscall(101, &ts, 0); /* nanosleep */
+      if (!mp || !*mp) mp = "/vendor/etc/mini-fc-u8-dgc0.bin";
+      put("model path ");
+      put(mp);
+      put("\n");
+      if (read_file(mp, &model, &mlen) == 0) {
+        /* entry[3]'s out is the HAL's LibDarwinnHal wrapper; its +8 is the
+           platforms::darwinn::driver::VirtualDevice the C API calls take (the
+           HAL entry[5] path dereferences the same field). The util's buffer
+           factory is on that device, not on the wrapper (U616). */
+        void *vd = s ? *(void **)((char *)s + 8) : 0;
+
+        put("model bytes ");
+        putdec((long)mlen);
+        put("\ninner device ");
+        puthex((unsigned long)vd);
+        put("\n");
+        /* libedgetpu_util.so 0x13e558-0x13e670 rejects the explicit
+           num_interpreters argument when it is non-positive. The stock HAL
+           passes one (libdarwinn_hal.so 0x169e0c4). */
+        st = DarwinnApi2_VirtualDevice_RegisterGraph(vd, model, mlen, 0, 0, 1,
+                                                     0, &graph);
+        status("register graph", st);
+        put("graph ");
+        puthex((unsigned long)graph);
+        put("\n");
+        if (graph) {
+          put("inputs ");
+          putdec(DarwinnApi2_Graph_NumInputTensors(graph));
+          put(" outputs ");
+          putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
+          put("\n");
+        }
+      } else {
+        put("cannot read the model\n");
+      }
+      {
+        struct {
+          long sec;
+          long nsec;
+        } ts = {argc > 3 ? (long)argdec(argv[3]) : 20, 0};
+
+        put("holding the device open\n");
+        syscall(101, &ts, 0); /* nanosleep */
+      }
     }
     return;
   }
@@ -3319,7 +3569,7 @@ int main(int argc, char **argv) {
   }
   static const char *const paths[] = {"/dev/edgetpu"};
   void *dev = 0, *vd, *factory, *graph = 0;
-  SharedPtr buffer = {0, 0};
+  DarwinnApi2Buffer *buffer = 0;
   long st, size;
 
   if (argc < 2) {
@@ -3425,17 +3675,20 @@ int main(int argc, char **argv) {
                                                &buffer);
   status("allocate status", st);
   put("buffer: ");
-  puthex((unsigned long)buffer.object);
+  puthex((unsigned long)buffer);
   put("\n");
-  if (!buffer.object) return 1;
+  if (!buffer) return 1;
 
   put("call copy\n");
-  st = DarwinnApi2_Buffer_CopyFrom(&buffer, model);
+  st = DarwinnApi2_Buffer_CopyFrom(buffer, model);
   status("copy status", st);
 
   put("call register graph\n");
-  st = DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(vd, &buffer, 0, 0, 0,
+  /* The first integer is num_interpreters; zero is rejected at
+     libedgetpu_util.so 0x13e558-0x13e670. */
+  st = DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(vd, buffer, 0, 1, 0,
                                                        &graph);
+  DarwinnApi2_Buffer_Free(buffer);
   status("register graph status", st);
   put("graph: ");
   puthex((unsigned long)graph);
