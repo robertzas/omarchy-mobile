@@ -68,11 +68,27 @@ extern long DarwinnDelegate_GetDefaultDeviceSpec(int *, char *, int *, int *,
                                                  const char ***, int *);
 extern void *DarwinnDelegate_EdgeTpuDevice_GetVirtualDevice(void *);
 extern void *DarwinnApi2_VirtualDevice_GetBufferFactory(void *);
+extern long DarwinnApi2_BufferFactory_GetSupportedOptions(void *, void ***,
+                                                          int *);
+extern void DarwinnApi2_BufferFactory_FreeSupportedOptions(void **);
+extern int DarwinnApi2_MemoryOptions_IsReplicated(void *);
+extern void DarwinnApi2_MemoryOptions_Free(void *);
+extern void *DarwinnApi2_AllocateBufferOptions(int, int);
+extern void DarwinnApi2_BufferOptions_Free(void *);
 extern long DarwinnApi2_BufferFactory_AllocateBuffer(void *, size_t, void *,
                                                      void *,
                                                      DarwinnApi2Buffer **);
 extern long DarwinnApi2_Buffer_CopyFrom(DarwinnApi2Buffer *, const void *);
+extern long DarwinnApi2_Buffer_CopyTo(DarwinnApi2Buffer *, void *);
 extern void DarwinnApi2_Buffer_Free(DarwinnApi2Buffer *);
+extern long DarwinnApi2_VirtualDevice_CreateInferenceRequest(void *, void *,
+                                                             void **);
+extern long DarwinnApi2_InferenceRequest_AddInput(void *, int,
+                                                  DarwinnApi2Buffer *);
+extern long DarwinnApi2_InferenceRequest_AddOutput(void *, int,
+                                                   DarwinnApi2Buffer *);
+extern void DarwinnApi2_InferenceRequest_Free(void *);
+extern long DarwinnApi2_VirtualDevice_Submit(void *, void *);
 extern long DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(
     void *, DarwinnApi2Buffer *, DarwinnApi2Buffer *, int, int, void **);
 extern long DarwinnApi2_VirtualDevice_RegisterGraph(void *, const void *,
@@ -3250,6 +3266,96 @@ static int read_file(const char *path, void **buf, unsigned long *len) {
   return 0;
 }
 
+static int mini_rc = -1;
+
+// One deterministic uint8 [1,2,3,4] -> [6] inference. The C API uses the
+// virtual device (not the graph) to create the request, and the setters take
+// an opaque buffer handle directly (libedgetpu_util.so 0xf62bc, 0xf3a74,
+// 0xf3cb4 and 0xf6950).
+static int mini_inference(void *vd, void *graph) {
+  static const unsigned char input[4] = {1, 2, 3, 4};
+  DarwinnApi2Buffer *in = 0, *out = 0;
+  void *factory = 0, *request = 0, *memory = 0, *buffer_options = 0;
+  void **supported = 0;
+  int count = 0, i;
+  unsigned char result = 0xff;
+  long st = 1;
+
+  if (DarwinnApi2_Graph_NumInputTensors(graph) != 1 ||
+      DarwinnApi2_Graph_NumOutputTensors(graph) != 1) {
+    put("mini inference: expected one input and one output\n");
+    return 1;
+  }
+  factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
+  st = DarwinnApi2_BufferFactory_GetSupportedOptions(factory, &supported,
+                                                     &count);
+  if (st) {
+    status("get memory options", st);
+    goto out;
+  }
+  for (i = 0; i < count; i++) {
+    if (DarwinnApi2_MemoryOptions_IsReplicated(supported[i])) {
+      memory = supported[i];
+      break;
+    }
+  }
+  if (!memory) {
+    put("no replicated memory option\n");
+    st = 1;
+    goto out;
+  }
+  buffer_options = DarwinnApi2_AllocateBufferOptions(1, -1);
+  if (!buffer_options) goto out;
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, 4, memory,
+                                                buffer_options, &in);
+  if (st || !in) {
+    status("allocate input", st);
+    goto out;
+  }
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, 1, memory,
+                                                buffer_options, &out);
+  if (st || !out) {
+    status("allocate output", st);
+    goto out;
+  }
+  st = DarwinnApi2_Buffer_CopyFrom(in, input);
+  if (st) {
+    status("copy input", st);
+    goto out;
+  }
+  st = DarwinnApi2_VirtualDevice_CreateInferenceRequest(vd, graph, &request);
+  status("create inference request", st);
+  if (st || !request) goto out;
+  st = DarwinnApi2_InferenceRequest_AddInput(request, 0, in);
+  status("add input", st);
+  if (st) goto out;
+  st = DarwinnApi2_InferenceRequest_AddOutput(request, 0, out);
+  status("add output", st);
+  if (st) goto out;
+  st = DarwinnApi2_VirtualDevice_Submit(vd, request);
+  status("submit inference", st);
+  if (st) goto out;
+  st = DarwinnApi2_Buffer_CopyTo(out, &result);
+  status("copy output", st);
+  if (st) goto out;
+  put("inference output ");
+  putdec(result);
+  put(" expected 6\n");
+  st = result == 6 ? 0 : 1;
+  put(st ? "INFERENCE FAIL\n" : "INFERENCE PASS\n");
+
+out:
+  if (request) DarwinnApi2_InferenceRequest_Free(request);
+  if (out) DarwinnApi2_Buffer_Free(out);
+  if (in) DarwinnApi2_Buffer_Free(in);
+  if (buffer_options) DarwinnApi2_BufferOptions_Free(buffer_options);
+  if (supported) {
+    for (i = 0; i < count; i++) DarwinnApi2_MemoryOptions_Free(supported[i]);
+    DarwinnApi2_BufferFactory_FreeSupportedOptions(supported);
+  }
+  return st ? 1 : 0;
+}
+
 // Call into the stock HAL's function table (U7, U11). The AIDL service's main
 // calls entry[1] to create the LibDarwinnHal object and entry[3] with it, so
 // that pair is the HAL's own initialisation path; if any HAL call opens
@@ -3287,7 +3393,8 @@ static void halcall_mode(int argc, char **argv) {
   // device path, the object entry[1] creates (the compiler spawner) at +0x10,
   // and an fd of -1. Passing zero there leaves the HAL's compiler_ null and
   // it aborts before RegisterGraphByBuffer (U615).
-  if (streq(argv[2], "device")) {
+  if (streq(argv[2], "device") || streq(argv[2], "infer")) {
+    int want_infer = streq(argv[2], "infer");
     struct {
       unsigned version, flags;
       const char *path;
@@ -3298,6 +3405,7 @@ static void halcall_mode(int argc, char **argv) {
     long pr;
 
     unsigned long th;
+    if (want_infer) mini_rc = 1;
 
     pr = ((long (*)(unsigned long *))t[1])(&h);
     status("entry[1]", pr);
@@ -3338,7 +3446,7 @@ static void halcall_mode(int argc, char **argv) {
         put("\n");
         /* libedgetpu_util.so 0x13e558-0x13e670 rejects the explicit
            num_interpreters argument when it is non-positive. The stock HAL
-           passes one (libdarwinn_hal.so 0x169e0c4). */
+           passes one (libdarwinn_hal.so 0x169e0c8). */
         st = DarwinnApi2_VirtualDevice_RegisterGraph(vd, model, mlen, 0, 0, 1,
                                                      0, &graph);
         status("register graph", st);
@@ -3351,6 +3459,7 @@ static void halcall_mode(int argc, char **argv) {
           put(" outputs ");
           putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
           put("\n");
+          if (want_infer) mini_rc = mini_inference(vd, graph);
         }
       } else {
         put("cannot read the model\n");
@@ -3538,7 +3647,7 @@ int main(int argc, char **argv) {
   }
   if (argc > 2 && streq(argv[1], "halcall")) {
     halcall_mode(argc, argv);
-    return 0;
+    return mini_rc < 0 ? 0 : mini_rc;
   }
   if (argc > 1 && streq(argv[1], "hal")) {
     void **t = hal_functions();
