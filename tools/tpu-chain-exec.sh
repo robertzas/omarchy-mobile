@@ -10,12 +10,15 @@
 # Restarts every layer; safe to run repeatedly in the same boot (one TPU
 # power-up only: tpu-hold is left running if it already is).
 set -u
-R=/usr/lib/omamobile-vendor/edgetpu/root
+R=${R:-/usr/lib/omamobile-vendor/edgetpu/root}
 SVC="/system/lib64/libsegvshim.so /system/lib64/libnosid.so /system/lib64/liblazysvc.so /system/lib64/libpermissionshim.so /system/lib64/libabortshim.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
 CL="/system/lib64/libnosid.so /system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
 SM="/system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so /system/lib64/libpropsshim.so"
 
-# Nodes the stack needs: binderfs, the dma heap, the TPU device.
+# Nodes the stack needs: binderfs, the dma heap, the TPU device. The full /dev
+# bind also supplies urandom and the stock linker/socket nodes in a minimal
+# bring-up chroot; R= selects that chroot explicitly.
+mountpoint -q "$R/dev" || mount --rbind /dev "$R/dev"
 mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs
 mountpoint -q "$R/dev/binderfs" || mount --bind /dev/binderfs "$R/dev/binderfs"
 for n in binder hwbinder vndbinder; do ln -sfn /dev/binderfs/$n /dev/$n; done
@@ -57,16 +60,18 @@ PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/vs.log \
 	/root/tpu-exec.py daemon vendor \
 	/vendor/bin/hw/vendor.google.edgetpu_vendor_service@1.0-service
 sleep 2
-if ! pgrep -x tpu-hold >/dev/null; then
+if [ "${NO_HOLD:-0}" != 1 ] && ! pgrep -x tpu-hold >/dev/null; then
 	setsid /root/tpu-hold </dev/null >/tmp/hold.log 2>&1 &
 	sleep 2
 fi
 PRELOAD="$SVC" TPU_UID=1000 TPU_GID=1000 LOG=/tmp/ts.log \
 	/root/tpu-exec.py daemon tachyon /vendor/bin/hw/com.google.edgetpu.tachyon-service
 sleep 0.5
-PRELOAD="$SVC" TPU_UID=1000 TPU_GID=1000 LOG=/tmp/as.log \
-	/root/tpu-exec.py daemon app \
-	/system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
+if [ "${NO_APP:-0}" != 1 ]; then
+	PRELOAD="$SVC" TPU_UID=1000 TPU_GID=1000 LOG=/tmp/as.log \
+		/root/tpu-exec.py daemon app \
+		/system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
+fi
 sleep 2
 printf 'servicemanager=%s power=%s vendor=%s tachyon=%s app=%s hold=%s\n' \
 	"$(pgrep -x servicemanager | head -1)" \
