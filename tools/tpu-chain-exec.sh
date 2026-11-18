@@ -80,6 +80,9 @@ if [ "${NO_APP:-0}" != 1 ]; then
 		/system_ext/bin/hw/vendor.google.edgetpu_app_service@1.0-service
 fi
 if [ "${START_DBA:-0}" = 1 ]; then
+	TPU_LP="$SYS_LP" PRELOAD="/vendor/lib64/hw/android.hardware.graphics.allocator-aidl-impl.so $SVC" \
+		TPU_UID=0 TPU_GID=0 LOG=/tmp/alloc.log \
+		/root/tpu-exec.py daemon allocator /vendor/bin/hw/android.hardware.graphics.allocator-V2-service
 	TPU_LP="$SYS_LP" PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/dba.log \
 		/root/tpu-exec.py daemon dba /vendor/bin/hw/com.google.edgetpu.dba-service
 fi

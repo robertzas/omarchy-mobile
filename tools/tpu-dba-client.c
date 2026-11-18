@@ -36,7 +36,7 @@ typedef struct AParcel AParcel;
 typedef struct AStatus AStatus;
 typedef struct AHardwareBuffer AHardwareBuffer;
 
-extern AIBinder *AServiceManager_getService(const char *instance);
+extern AIBinder *AServiceManager_checkService(const char *instance);
 extern int32_t AIBinder_prepareTransaction(AIBinder *binder, AParcel **in);
 extern int32_t AIBinder_transact(AIBinder *binder, uint32_t code,
 				 AParcel **in, AParcel **out, uint32_t flags);
@@ -319,11 +319,11 @@ int main(int argc, char **argv)
 	}
 
 	put("dba service: ");
-	service = AServiceManager_getService(SERVICE);
+	service = AServiceManager_checkService(SERVICE);
 	puthex((unsigned long)service);
 	put("\n");
 	if (!service) {
-		put("AServiceManager_getService failed (is the chain up?)\n");
+		put("AServiceManager_checkService failed (is the chain up?)\n");
 		return 1;
 	}
 
