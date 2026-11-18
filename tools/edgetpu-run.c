@@ -370,21 +370,27 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {
 // is allocated when the HAL maps its payload; the HAL stores that address in
 // its element, and the sync re-allocates the page with the final contents.
 static int low_alloc(const void *buf, unsigned long n, unsigned long *phys) {
-  char b[32];
-  unsigned long v = 0;
+  char b[32], digits[24];
+  unsigned long v = 0, left = n;
   long w, r;
-  int fd, i;
+  int fd, i, nd = 0;
 
   fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_payload", 1);
   if (fd < 0) return -1;
   w = syscall(64, fd, buf, n);
   syscall(57, fd);
   if (w != (long)n) return -2;
+  do {
+    digits[nd++] = (char)('0' + left % 10);
+    left /= 10;
+  } while (left);
+  for (i = 0; i < nd; i++) b[i] = digits[nd - 1 - i];
+  b[nd] = '\n';
   fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_lowmem", 1);
   if (fd < 0) return -3;
-  w = syscall(64, fd, "4096\n", 5);
+  w = syscall(64, fd, b, nd + 1);
   syscall(57, fd);
-  if (w != 5) return -4;
+  if (w != nd + 1) return -4;
   fd = open("/sys/kernel/debug/edgetpu/janeiro/kci_lowmem", 0);
   if (fd < 0) return -5;
   r = syscall(63, fd, b, sizeof(b) - 1);
@@ -3478,14 +3484,16 @@ static void halcall_mode(int argc, char **argv) {
         put("graph ");
         puthex((unsigned long)graph);
         put("\n");
-        if (graph) {
-          put("inputs ");
-          putdec(DarwinnApi2_Graph_NumInputTensors(graph));
-          put(" outputs ");
-          putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
-          put("\n");
-          if (want_infer) mini_rc = mini_inference(vd, graph);
-          if (want_infer && mini_rc == 0 && getenv("HAL_SECOND_MODEL")) {
+        if (graph || (want_infer && getenv("HAL_SECOND_MODEL"))) {
+          if (graph) {
+            put("inputs ");
+            putdec(DarwinnApi2_Graph_NumInputTensors(graph));
+            put(" outputs ");
+            putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
+            put("\n");
+            if (want_infer) mini_rc = mini_inference(vd, graph);
+          }
+          if (want_infer && getenv("HAL_SECOND_MODEL")) {
             const char *second_path = getenv("HAL_SECOND_MODEL");
             void *second_model = 0, *second_graph = 0;
             unsigned long second_len = 0;
