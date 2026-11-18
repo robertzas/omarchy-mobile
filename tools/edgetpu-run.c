@@ -411,6 +411,8 @@ static int low_alloc(const void *buf, unsigned long n, unsigned long *phys) {
 
 static const void *g_graph_bytes;
 static unsigned long g_graph_bytes_len;
+static unsigned long g_graph_phys;
+static unsigned long g_graph_iova;
 
 // Log every runtime ioctl and its result, so a stall names the operation.
 static int (*real_ioctl)(int, unsigned long, ...);
@@ -419,6 +421,7 @@ int ioctl(int fd, unsigned long req, ...) {
   __builtin_va_list ap;
   void *arg;
   long r;
+  int graph_unmap = 0;
 
   if (!real_ioctl) real_ioctl = dlsym((void *)-1, "ioctl");
   __builtin_va_start(ap, req);
@@ -513,7 +516,21 @@ int ioctl(int fd, unsigned long req, ...) {
     }
     g_setup_patched = 1;
   }
+  if (req == 0x4020ed04 && arg && g_graph_phys) {
+    unsigned long *um = arg;
+    if (um[2] == g_graph_phys) {
+      /* The HAL must see success when it releases the substituted address;
+         the driver can only unmap the original IOVA. */
+      um[2] = g_graph_iova;
+      graph_unmap = 1;
+      put("graph payload unmap restored iova\n");
+    }
+  }
   r = real_ioctl ? real_ioctl(fd, req, arg) : syscall(29, fd, req, arg);
+  if (req == 0x4020ed04 && r == 0 && graph_unmap) {
+    g_graph_phys = 0;
+    g_graph_iova = 0;
+  }
   if (req == 0xc028ed11 && g_scratch) {
     unsigned long *m = arg;
     unsigned long um[5] = {0, 0, g_dummy_iova, 0, 0};
@@ -533,6 +550,8 @@ int ioctl(int fd, unsigned long req, ...) {
     if (m[1] == g_graph_bytes_len) {
       unsigned long phys = 0;
       if (low_alloc(g_graph_bytes, g_graph_bytes_len, &phys) == 0) {
+        g_graph_iova = m[2];
+        g_graph_phys = phys;
         m[2] = phys;
         put("graph payload addr phys ");
         puthex(phys);
