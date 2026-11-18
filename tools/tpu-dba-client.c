@@ -318,6 +318,11 @@ int main(int argc, char **argv)
 		b1 = argc > 4 ? num(argv[4]) : 0;
 	}
 
+	if (argc > 1 && argv[1][0] == 'b' && argv[1][1] == 'u') {
+		const char *path = argc > 2 ? argv[2] : model;
+		return model_buffer(path, &model_size) ? 0 : 1;
+	}
+
 	put("dba service: ");
 	service = AServiceManager_checkService(SERVICE);
 	puthex((unsigned long)service);
@@ -326,6 +331,8 @@ int main(int argc, char **argv)
 		put("AServiceManager_checkService failed (is the chain up?)\n");
 		return 1;
 	}
+	if (argc > 1 && argv[1][0] == 'l' && argv[1][1] == 'o')
+		return 0;
 
 	device_class = AIBinder_Class_define("com.google.edgetpu.dba.IDevice",
 					     class_create, class_destroy,

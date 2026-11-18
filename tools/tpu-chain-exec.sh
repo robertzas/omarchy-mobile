@@ -52,7 +52,7 @@ PRELOAD="$SM" TPU_UID=0 TPU_GID=0 LOG=/tmp/sm.log \
 	/root/tpu-exec.py daemon sm /system/bin/servicemanager /dev/vndbinder
 # DBA, App and Power use the system domain. Keep its libbinder copy identical
 # between the manager and every client; mixed copies produce Parcel errors.
-SYS_LP=/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/apex/com.android.runtime/lib64/bionic
+SYS_LP=/system/lib64:/system_ext/lib64:/apex/com.android.tethering/lib64:/vendor/lib64:/vendor/lib64/hw:/apex/com.android.runtime/lib64/bionic
 TPU_LP="$SYS_LP" PRELOAD="$SM" TPU_UID=0 TPU_GID=0 LOG=/tmp/smsys.log \
 	/root/tpu-exec.py daemon smsys /system/bin/servicemanager /dev/binder
 sleep 2
