@@ -40,10 +40,9 @@ static void out(const char *s)
 }
 
 static const char *const names[] = {
+	"com.google.edgetpu.dba.IDevice/default",
+	"com.google.edgetpu.IEdgeTpuAppService/default",
 	"android.hardware.power.IPower/default",
-	"google.hardware.power.extension.pixel.IPowerExt/default",
-	"com.google.edgetpu.tachyon.IComputeService/default",
-	"android.frameworks.stats.IStats/default",
 };
 
 static void putdec(long v)

@@ -1,264 +1,134 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
-Status (2026-11-16, rev 110): **the setup is reproducible and the command
-types are mapped.** A VII payload is read at its **physical** low-DRAM address
-(only `kci_lowmem`'s `ZONE_DMA32` page gives userspace one), and the element's
-code must be **0** (code 5 is CopyData, status 12). With both, the type-5 setup
-returns status 0 and later commands reach their handlers. Measured by field-1
-type (U561): 1 crashes on a null pointer, 2 is CopyData, **3 registers a
-graph** (`Graph memory cannot be reached by firmware`), **4 needs a
-registration handle**, 5 is the setup, **6 returns 0**, and 7 trips a refcount
-CHECK and resets the A32.
+## Rev 132 status (2026-11-18): handoff — graph format is the next blocker
 
-**No model has run and no inference is claimed.** The next stage is type 3
-with a compiled graph in a **driver device buffer** (the `0x101xxxxx` window,
-MPU region 08, where the stock HAL puts its graph memory), then type 4 with
-the handle type 3 returns.
+Work was paused at the user's request. Read **`device/cheetah/TPU-HANDOFF.md`** before any further action; it contains the complete state, paths, hashes, current failure boundary, benchmark assets, cleanup state, and a continuation prompt.
 
-## 0. What was blocking, and what it was
+Current facts: the stable kernel is `7.3.0-rc6-omamobile-push1-g22583842f54d`; setup and DBA session/buffer paths work; production DGC0 reaches firmware registration and returns error 3 even at context-region physical address `0x92200000`; raw cheetah DWN1 fails its flatbuffer identifier check. No model has run and no inference is claimed. The available DGC0 is from the tegu build, so the next task is **cheetah-compatible DGC0/DWS0 provenance and verifier/registration schema analysis**, not another memory or binder experiment. The last boot is spent; no new power-up is authorized by this handoff.
 
-The gate `0x10003360` parses the element's input buffer as a FlatBuffer, reads
-field 1, and on **5** calls `ctx->vtable[0x68]` = the setup handler
-`0x100b2a20`. The handler reads the global-scratch list (count at 52,
-`{u64 base @56, u64 size @64}`) and calls the publisher `0x100b2704`, which:
+## Rev 131 status (2026-11-18): the setup payload is fixed in the kernel sync path
 
-1. builds a `Buffer(base, size)` — an invalid one logs `buffer.h:28` and
-   returns 9;
-2. allocates `[ctx+0xdc]` bytes from that scratch through the pre-allocated
-   allocator;
-3. registers the region with the memory manager and allocates the 0xaf0-byte
-   app context;
-4. on success sets `[ctx+0x94]+0x14 = 1`.
+The DBA chain is now complete and reproducible: `tpu-hold`, system/vendor managers, Power, thermal, App, DBA, allocator and `mapper.pixel.so` all start; the client uses `getService` after starting a binder thread pool. AHardwareBuffer allocation/readback and `createCompilation` reach HAL. The remaining failure is firmware setup error 9 because the stock runtime sends a 128-byte payload at its ordinary IOVA with no scratch address.
 
-**A 1 MiB scratch (the stock A17 value, and the largest this phone could map
-with the old payload) never covers step 2, and that failure is the silent 9.**
-A 16 MiB scratch at `0xfe000000` does, and the whole setup returns 0. The
-three boots spent on "the publisher's silent 9" were spent on a size, not a
-schema.
+Userspace open/ioctl/GOT interposition was rejected as too fragile for this path. Kernel commit `430d87a2f` instead handles the setup at `edgetpu_device_group_sync_buffer()`: it copies the finalized 128-byte payload from the pinned mapping, fills the scratch IOVA, allocates DMA32 memory, and rewrites the 48-byte command element before the userspace doorbell. The integrated `W=1` build is clean. The next approved slot-B push uses kernel `g430d87a2ff4f`; then run the held DBA mini compilation. No model has run yet.
 
-## 1. Load-bearing facts
+## Rev 130 status (2026-11-18): DBA session and buffer path work; hold the device for compilation
+
+The full stock service chain now works on the 2026.11.15-based kernel. `AServiceManager_checkService`, root `createSession`, AHardwareBuffer allocation/readback, and `createCompilation` all reach DBA. Required pieces are matching system-domain libbinder order, Power/App/DBA/allocator services, `/vendor/lib64/hw` for `mapper.pixel.so`, a nativewindow-only client, and a lookup-only warm-up. Do not link `libandroid_runtime` into this client.
+
+The current blocker is power ownership, not binder or model parsing: `createSession` finalizes and powers down its group, then compilation fails with `No more mailboxes available` / HAL 14. **For DBA, run the chain with `START_DBA=1` and the default `tpu-hold` enabled.** `NO_HOLD=1` is only for the single-process raw HAL probe, where setup and registration happen before the client closes its fd. The next boot uses the hold and compiles the mini TFLite model through DBA. No model has run yet.
+
+## Rev 129 status (2026-11-18): stable boot works; the missing low-page allocator is fixed
+
+The 2026.11.15-based kernel `gd3e62796f88c` booted successfully. HAL entry 1 requires the registered vendor compiler service; starting it with the chroot servicemanager fixed that hang. The first full probe then powered the TPU but firmware setup failed before graph registration: `low_alloc()` could not open `kci_lowmem`, so the HAL submitted its payload at IOVA `0xfffff000` and firmware logged `Setup is not done yet received a command of type 0`. This boot is spent; no model ran.
+
+Kernel commit `5b558ffee` ports the current physical-payload/VII support, including `kci_lowmem`, and has a clean integrated `W=1` build. Repo commit `900ab2a6` adds `NO_HOLD=1 NO_APP=1` and an explicit `R=` override to `tpu-chain-exec.sh`, so the vendor chain can start without consuming the power-up. The next approved slot-B push uses that kernel; start the chain first, verify `kci_lowmem` exists, then run `halcall infer`. The Rev 128 registration ABI, request path, stable-base rule, and acceptance gates remain unchanged.
+
+## Rev 128 status (2026-11-18): registration ABI corrected; stable-base test is next
+
+**Summary (what is true now):** HAL device creation and VII type-5 setup work. U617's `Invalid num_interpreters: 0` was **an explicit zero API argument, not evidence that the compiler's empty DGD0 vector caused the failure**. `libedgetpu_util.so` `0x13e558-0x13e670` rejects a non-positive count before building RegistrationInfo; the stock HAL passes one at `libdarwinn_hal.so` `0x169e0c8`. Commit `7f96463a` passes one, uses the complete compiled DGC0 by default, and fixes `AllocateBuffer`'s opaque-handle ABI. **No model has run and no inference is claimed.**
+
+**Boot audit correction:** the phone's current boot was not unspent. Its journal records `/vendor/bin/edgetpu-run` powering the TPU at 2026-11-17 15:40:57 and aborting. The later probe therefore failed HAL entry 3 with `K1: power-up 2 refused`, before reading a model. Do not infer a new registration failure from that run. A fresh boot is required for the corrected probe and needs the owner's approval after stopping the modem.
+
+**Stable-base requirement:** `origin/main` is merged (`5cecb119`). Subsequent test kernels use Omarchy Mobile **2026.11.15**, kernel tag `kernel-2026.11.15` / `da171eae4cb7`, with the TPU series in `~/omamobile-kernel/wt-tpu-20261115` and output in `~/omamobile-kernel/out-tpu-20261115`. The original `wt-tpu` worktree and its uncommitted state are untouched. Record the release, tag, package versions, and resulting `uname -r` with every test.
+
+**Objective and acceptance:** a scalar mini-FC pass is only a transport smoke test. Completion requires the real detector path on a frozen 1280x720 workload with about 20 independently labeled objects, using `ssd_edgetpu.tflite` (`max_detections=20`) or `detect_raw.tflite` with shared postprocessing; `detect.tflite` is capped at 10 and cannot qualify. Compare the same model and decoded inputs on stock Android and Omarchy Mobile on this phone. Report inference and full-pipeline mean/p50/p95/p99/FPS, offload/fallback, mAP and recall. Target mean and p95 no more than 1.05x stock, accuracy within 0.5 mAP point and one recall percentage point, sustained 30 FPS with full-pipeline p95 <=33.33 ms. Run 20 warmups and three 300-frame measurements, a 30-minute soak, ten consecutive correct invocations, and three cold-boot passes. No stock TPU benchmark exists yet; it must be captured under an approved slot-A runbook, followed by a fresh read-only NV backup.
+
+## 0. Immediate next steps (execute in order, one power-up experiment at a time)
+
+> **Safety/protocol (AGENTS.md + TPU facts):** stop `omamobile-modem` before any reboot; announce screen-affecting actions; do not re-spend a boot's TPU power-up; a failed open/setup can spend it (`K1` behavior / one power-up per boot). Any on-device step that opens `/dev/janeiro` or can trigger device power-up is a **first-power-up experiment** for this boot: capture full logs (`dmesg`, tool stdout/stderr, debugfs state before/after) and do not run a second competing client. Reboot only when necessary and after modem stop.
+
+### R28 (offline, no TPU, 0.5-2 h): lock the registration evidence
+- [x] Re-evaluate docs, phone state, artifacts, symbols, and running services (U618).
+- [x] Compile mini model on phone without TPU power-up; inspect DGC0/DGD0 (`/tmp/mini-compiled.dgc0`).
+- [ ] Compare `RegisterGraph` vs `RegisterGraphByBuffer*` call conventions in util/HAL (SharedPtr/Buffer object layout, required preconditions: device open, setup complete, buffer factory configured, compiler assigned). Add a minimal debug mode in `tools/edgetpu-run.c` only if needed to probe safely (separate build/binary, preserve existing behavior).
+- [ ] Extract/record likely `SetRegistrationInfo` builder call sites from offline binaries (util/HAL offsets, xrefs from strings `0x59b7d` util, `0x3ee13b` HAL) for future schema recovery (R27). Do not guess schema in code without evidence.
+
+### R29 (next fresh boot, attended): stable HAL registration and inference probe
+Goal: run the corrected raw `RegisterGraph` path once on the stable-base kernel, using `/tmp/mini-compiled.dgc0` (12,288 B, sha256 `4e4ec8fc…2546`). Do not retry DBA here: its repeated API/binder route is already falsified (U491 and related history).
+
+Preconditions:
+- Stop the modem as part of the approved reboot; boot the 2026.11.15-based TPU kernel and record `uname -r`, the tag, and package versions.
+- Verify from the journal that this boot has no prior power-up. Do not rely on `kci_last` or the absence of a current holder.
+- Push the binary built from commit `8b12a0a6` and compare sha256 `5456f32b…c915` on both sides.
+- Start `dmesg -w` to the laptop first; run only `HAL_SECOND_MODEL=/vendor/etc/graph-dgc0.bin edgetpu-run-new halcall infer 25 /tmp/mini-compiled.dgc0` under `timeout`, with no competing TPU client. The mini inference is the gate; the optional second graph only reports detector tensor sizes in the same power-up.
+
+Expected: HAL entry 3 succeeds, setup completes, `RegisterGraph` no longer reports the explicit zero-interpreter error, and a non-null graph reports one input and one output. A spent-boot refusal means stop and audit the journal, not retry. If registration succeeds, proceed directly to request/input/output setup and one inference in the same power-up, comparing the uint8 result with `mini-fc-cpu.bin` (`6`). Capture tool output, kernel log, graph/tensor bytes, and any IOMMU/firmware error before closing the device.
+
+### R30 (if R29 needs an ABI comparison): opaque by-buffer registration
+Use `DarwinnApi2Buffer *buffer` exactly as returned by `AllocateBuffer`; pass that handle directly to `CopyFrom`, `RegisterGraphByBuffer`, and `Buffer_Free`, with `num_interpreters=1`. Select a replicated firmware-accessible memory option and `AllocateBufferOptions(1, -1)` rather than assuming null options are valid. The raw path is primary; do not spend a boot on the old inline-SharedPtr or zero-interpreter variants.
+
+### R31 (after mini inference): detector graph and 720p pipeline
+Register `ssd_edgetpu.tflite`'s embedded executable or the raw detector backbone, prove actual TPU offload rather than CPU fallback, and implement resize/input copy/output copy/postprocessing with a 20-detection ceiling. Produce CPU/reference tensor comparisons before measuring video. Reuse the same frozen decoded-input hashes and postprocessing for the later stock comparison.
+
+### R32 (offline/on-device replay, 3-8 h): RegistrationInfo schema recovery and raw type-3 (fallback R27)
+- Use util/HAL litebuf type strings and builder code to recover minimum `RegistrationInfo`/`RegisterInterpreterModel` fields required by HAL parser (num_interpreters, per-interpreter model/executable/buffer refs).
+- Synthesize candidate RegistrationInfo for mini graph/full graph and attempt HAL registration path first (safer than firmware crash loops), then raw VII type-3 only if schema/addresses are defensible.
+- Stop immediately on verifier failures or firmware abort/reset patterns (see facts/do-not-repeat).
+
+### R33 (final acceptance): stock parity on the real workload
+- Capture stock Android's TPU latency and detections on the same phone, model, decoded inputs, firmware, preprocessing, and postprocessing; then repeat on Omarchy Mobile. Follow stock with a fresh read-only NV backup.
+- Require the Rev 128 accuracy, latency, sustained-rate, cold-boot, and reliability gates. Preserve machine-readable reports and evidence of delegated operators; a mini-FC pass or detection count alone is not completion.
+
+### R34 (after R33 passes): packaging and service integration
+- Integrate the proven path into `omamobile-tpu`/device services with boot sequencing, power ownership, safe suspend/resume behavior, logs, and an inference self-test.
+- Keep capability reads separate from power-up. Prevent competing clients and stale graph/buffer handles; ten invocations and three cold boots must pass without IOMMU/firmware errors or silent CPU fallback.
+- Update `TPU-STATUS.md`, `TPU-HISTORY.md`, `prompt.md`, package docs/scripts, and the stable-base evidence. Package only after the 720p stock-parity gates pass.
+
+## 1. Load-bearing facts (condensed)
 
 | # | Fact | Evidence |
 | --- | --- | --- |
-| 1 | **Runtime VA = file offset + 0x0FFFF000.** Older revisions' addresses are file-derived and 0x1000 too high: the gate is `0x10003360`. | U529 |
-| 2 | The gate `0x10003360` validates `in.addr`, reads field 1, and on 5 calls `ctx->vtable[0x68](ctx, field2 target)` | disassembly |
-| 3 | `ctx`'s vtable is `0x100e41a4`; `+0x68 = 0x100b2a21` (setup handler); `+0x58` is called first | image + xref |
-| 4 | The setup byte is `[ctx+0x94]+0x14`; clear = only type 5 is dispatched, set = types 1..7 go through a jump table, and a type-5 setup logs `vii_handler_layer.cc:483` and returns 9 | gate + handler |
-| 5 | The handler reads the payload's field-2 target: count at 52, `{u64 base @56, u64 size @64}` | U533/U534 |
-| 6 | The publisher's first failure is the app-context allocation from the scratch; **1 MiB is too small** | U538 |
-| 7 | **16 MiB works**: base `0xfe000000`, size `0x1000000` → setup status 0 | U538 |
-| 8 | The publisher needs the base in `[0x11000000, 0xFFFFFFFF)` and rejects `base+size` wrapping 32 bits (so `0xfff00000`+`0x100000` can never be valid) | publisher, U532 |
-| 9 | The driver allocates iovas downward from the top and reserves the top page: with a 4 KiB dummy at `0xfffff000`, 1 MiB lands at `0xffe00000` and 16 MiB at `0xfe000000` | U532/U538 |
-| 10 | **The response belongs to the submitted slot.** `g_idx` increments inside `submit_elem`, so printing after it read the next slot; every `rsp` before 2026-11-16 17:10 is void as evidence about that submission. Compare word 0 (the echoed seq) with the seq sent. | U537 |
-| 11 | **Every element needs a fresh seq** (`seq = g_idx + 1` at submit time): a repeat of seq 1 while the tracker expects 2 logs `vii_tracker.h:465` and returns 9 | U536 |
-| 12 | The status is `word2 & 0xffff`; `retval` (`0x100165cd`) is the response builder's code address | U535 |
-| 13 | The element's code is the u32 at +8 and is **not** the gate's type; the gate's `%d` is field 1 of the buffer it parsed | U475/U502 |
-| 14 | A low `ZONE_DMA32` page (`kci_lowmem`) is read at its physical address; an IOMMU iova is not, and userspace pages land above the window | U518/U536 |
-| 15 | One opener powers the island; a failed open spends it; the module's probe power cycle does not | U488/U531 |
-| 16 | `kci_lowmem` frees the previous page on each write, so one payload per boot | driver, U536 |
-| 17 | The A17 image answers **3** where CP3A answers 9 for the same element; its scratch strings are identical, so CP3A is the target | U539 |
-| 18 | The phone loads CP3A `7ea9100f…` (925724637); `out/tpu/*.fw` are A17 builds (`52c1ccc…`). Hash first. | U524 |
-| 19 | **A VII payload is read at its physical address**: the setup on a `kci_lowmem` page (`0x83029000`) was parsed (type 5), while the same bytes at a mapped iova were read as zeros/garbage. `kci_lowmem` now reads back the page's phys. | U551-U554 |
-| 20 | **The element's code is 0 for the setup and its commands.** Code 5 with the same payload returns 12 and logs `VII CopyData commands (DMA) are not supported on this platform`. | U555 |
-| 21 | **The command type is the payload's field 1 at byte `0x1b`** (table at `0x14`, vtable at `0x0a`, field 1 at table+7). Patching `0x1c` (field 0's u32) leaves the payload a setup. | U557, U558 |
-| 22 | **The response queue is stale across boots**: the driver does not zero it, and an old slot can echo the new seq, so `rq[0] == seq` passes on old data. Zero the 24-byte slot before the doorbell and wait 5 ms after the match. | U559 |
-| 23 | **The setup commits**: with a physical payload and code 0, a later type-1 command is dispatched to a handler (which then read address 0 and reset the A32). | U560 |
-| 24 | The firmware's MPU host-buffer window is **region 10, `[0x11040000, 0xFFFFFFC0]`**, which contains `0xfe000000`. Region 3 is code `[0x0FF00000, 0x0FF06D40]`; 8 is `[0x10100000, 0x103FFFC0]`. | U560 |
-| 25 | **A firmware data abort resets the A32** (`Got a restart notification`); the group dies and every later submission times out. | U560 |
-| 26 | **The type map, one boot per type:** 1 crashes on a null pointer (DFAR 0); 2 is CopyData (12); **3 registers a graph** and wants graph memory the firmware can reach (3); **4 uses a registration handle** (3); 5 is the setup (0); **6 returns 0**; 7 trips a refcount CHECK and resets (10). | U561 |
-| 27 | **The firmware's memory windows** (MPU): code `[0x0FF00000, 0x0FF06D40]`; **device buffers `[0x10100000, 0x103FFFC0]`**; host `[0x11040000, 0xFFFFFFC0]`; `[0x11000000, 0x1103FFC0]`; `[0x00B00000, 0x00B3FFC0]`. Graph memory belongs in the device-buffer window. | U561 |
+| 1 | Runtime VA = file offset + `0x0FFFF000`; CP3A `7ea9100f` is the loaded firmware on phone. | TPU history/facts, U529/U524 |
+| 2 | One TPU power-up/open opportunity per boot matters; a bad/wedged flow can spend the boot. Mask `omamobile-tpu`, stop modem before reboot, keep experiments isolated. | facts 15/48, AGENTS.md |
+| 3 | Type-5 setup payload must be physically readable by firmware (`kci_lowmem`); scratch mapping/iova geometry is critical (`0xfe000000`, 16 MiB). Setup is accepted. | facts 14/19/51-56, R24 |
+| 4 | HAL config must include compiler spawner at +0x10 (`entry[1]`) for device path to proceed past compiler gate. | U615, U617 |
+| 5 | `entry[3]` out is wrapper; inner `VirtualDevice` is at wrapper+8 and is required by util C API/buffer factory paths. | U616, U617 |
+| 6 | HAL `RegisterGraph` fails `Invalid num_interpreters: 0` (`file.cc:548`) on TFLite and compiled DGC0/DGD0 inputs tested. | U617 |
+| 7 | Compiled DGC0 containers (mini and stock-large) embed DGD0 sections with empty interpreter/model vectors (2-slot root). DWS0 is present; DGD0 is not sufficient registration info for HAL parser. | U618, artifact parse |
+| 8 | `libedgetpu_tflite_compiler.so` (`CompileTfliteFlatbuffer2`, via `tpu-compile-a14`) can compile offline in chroot without TPU power-up and produces deterministic mini DGC0 identical to existing mini artifact. | U618, phone compile |
+| 9 | Registration metadata path is HAL/util-driven: strings/symbols `SetRegistrationInfo`, `RegistrationInfo`, `RegisterInterpreterModel`, `CompileModel`, many `RegisterGraph*`/buffer APIs. | util/HAL strings+nm |
+| 10 | `rpc_servicemanager` socket not present on current phone; historical HAL register-by-buffer flow blocked on it (fact 49). DBA binder service is running. | U618, fact 49 |
+| 11 | DBA binder interface exists: `com.google.edgetpu.dba.IDevice/default` createSession/createCompilation (`tools/tpu-dba-client.c`, `com.google.edgetpu.dba-V1-ndk.so`). | tool/source |
+| 12 | Firmware type-3/raw graph registration path is highly sensitive (physical pages, pair allocator, DGD0 verification/layout, cluster/interpreter counts/types). Raw replay is fallback, not first choice. | facts 28-47, R17-R19, R27 |
+| 13 | No model/inference is complete until registered, invoked, and output verified against reference with captured evidence. | project rule |
 
-## 2. How the stack fits
+## 2. Stack and components
 
-Host payload page at a **physical** low address (`kci_lowmem`, `ZONE_DMA32`) →
-48-byte VII element in the group's command queue → firmware parses the input
-FlatBuffer → gate → `vtable[0x68]` (setup handler) → field-2 scratch entry →
-publisher → global scratch → the firmware's setup state → 24-byte response in
-the same slot. The firmware reads low DRAM identity; the carveout is
-`0x93000000 -> virt 0x10000000` (16 MiB), and its code is at
-`file + 0x0FFFF000`.
+- **Kernel/driver:** `/dev/janeiro`, `edgetpu` debugfs, VII queues, KCI, `MAP_BUFFER`/`MAP_DMABUF`/`kci_lowmem`, power-up behavior.
+- **Firmware:** CP3A `7ea9100f` (925724637), VII command handling, setup/type handlers, registration/invoke semantics.
+- **Userspace vendor:** `libdarwinn_hal.so` (GetDarwinnHalFunctions, device/setup/register internals), `libedgetpu_util.so` (DarwinnApi2 C API, buffer factory, registration/inference APIs, `SetRegistrationInfo`), `libedgetpu_tflite_compiler.so`, Tachyon/vendor/app/DBA services.
+- **Chroot/runtime on phone:** `/var/lib/omamobile-tpu/chroot` with binder nodes, vendor/system libs, models/graphs, cache `/data/vendor/edgetpu/cache`.
+- **Repo tools:** `tools/edgetpu-run.c`, `tools/tpu-exec.py`, `tools/tpu-vii.c`, `tools/tpu-dgd0.py`, `tools/tpu-compile.c`, `tools/tpu-dba-client.c`, `tools/tpu-chain-exec.sh`, `tools/tpu-tachyon-run`, payload/setup helpers.
 
-## 3. The program
-
-`S0` power-up, firmware load, KCI, group, mapping, submit/response, chroot,
-low-page delivery. `S1` and `S2` are done (2026-11-16).
-
-**S1 - the setup is accepted. DONE.** Pass: the element returns status 0 and a
-second setup logs `Setup is already done…`. Both measured (U538).
-
-**S2 - the global scratch is published. DONE** by the same command: the
-publisher registered the 16 MiB region and allocated the app context before it
-set the flag.
-
-**S3a - the type map is measured. DONE (U561).** Field 1 is the type byte at
-`0x1b`; one type per boot, with the setup done first:
-
-| Type | Status | Firmware log | Reading |
-| --- | --- | --- | --- |
-| 1 | crash | data abort, DFAR 0 | a handler that follows a pointer field (invoke?) |
-| 2 | 12 | CopyData commands (DMA) are not supported | CopyData |
-| 3 | 3 | `Graph memory cannot be reached by firmware` | **register a graph** |
-| 4 | 3 | `Invalid registration handle 0x100000004` | uses a graph handle (invoke) |
-| 5 | 0 | — | the setup |
-| 6 | 0 | — | accepted; likely deregister/no-op |
-| 7 | 10 | `Cannot decrement a 0 refcount`, wakelock CHECK, reset | lifecycle command that trips a refcount bug |
-
-**S3b - register a graph** (in progress, U562). Type 3 wants graph memory the
-firmware can reach. Its parser (`0x100b21c4`) is not the setup's
-count+vector reader: it takes a single descriptor built from the field-2
-target, and a `{u64 base, u64 size}` struct placed at that target (field 2's
-uoffset 0x40, struct at 0x60) **data-aborted** the firmware. The call site at
-`0x100b2652` loads a u32 at the target and passes `target+4` as the second
-word, so the target is a nested struct/table, not a raw pair. Next: read that
-call site's argument setup and the vendor HAL's RegisterGraph builder
-(`libedgetpu_client.google.so`), or let the HAL build the command. The graph
-memory belongs in the driver's `0x101xxxxx` device-buffer window (MPU region
-08), where the stock HAL puts it; a `MAP_BUFFER` iova is in region 10.
-
-**S3c: the model's buffers** come from the same device buffer or the scratch;
-the driver's `viiq`/`cmdq` debugfs files and the ring are the read-back.
-
-**S4 - invoke and compare.** Submit the invoke command with input and output
-buffers in the scratch; compare against `mini-fc-cpu.bin`. Pass:
-byte-identical, then `omamobile-tpu --selftest` 0.
-
-**S5 - HAL integration.** Only if the vendor HAL's own setup works over a
-transport that keeps every firmware-parsed buffer at a low physical address.
-
-**S6 - service and benchmark.** `omamobile-tpu` runs the setup at boot, a
-self-test, and a benchmark; the final gate is a model inference from a normal
-Omarchy process as the session user.
-
-## 4. Runbooks
-
-### R0 - read-only baseline
+## 3. On-device run protocol (checklist)
 
 ```sh
-tools/phone-ssh --fresh 'uname -r; cat /sys/class/power_supply/*/capacity | head -1;
-  systemctl is-active omamobile-tpu omamobile-modem'
-```
+# read-only baseline
+tools/phone-ssh --fresh 'uname -r; uptime; cat /sys/class/power_supply/max170xx_battery/capacity; cat /sys/class/power_supply/max170xx_battery/status; systemctl is-active omamobile-modem omamobile-tpu; cat /sys/kernel/debug/edgetpu/janeiro/kci_last 2>/dev/null; dmesg | grep -iE "janeiro|edgetpu|power-up|gsa fw" | tail -n 30'
 
-Stop under 15 % battery.
-
-### R1 - one-power-up boot
-
-```sh
+# if reboot needed for fresh TPU power-up: announce, stop modem, reboot
 tools/phone-ssh 'systemctl mask omamobile-tpu; systemctl stop omamobile-modem; sync; systemctl reboot'
-# wait for a fresh SSH with uptime < 120 s (sshd can lag: retry `true` until it answers)
-tools/phone-ssh 'modprobe janeiro; while [ ! -e /dev/janeiro ]; do sleep 0.3; done; chmod 666 /dev/janeiro'
-CH=/var/lib/omamobile-tpu/chroot
-tools/phone-ssh "for d in dev proc sys; do mountpoint -q \$CH/\$d || mount --bind /\$d \$CH/\$d; done;
-  ln -sfn janeiro /dev/edgetpu; ln -sfn janeiro \$CH/dev/edgetpu"
+# wait for SSH, then confirm unspent state and prepare chroot binds/device nodes as needed
 ```
 
-A failed open spends the boot's power-up. Unmask and start the unit after the
-run (`systemctl unmask omamobile-tpu`), or leave it masked for the next boot.
+For any first-power-up TPU experiment: capture command, stdout/stderr, `dmesg` delta, debugfs (`kci_last`, group/queue/fw logs as available), and resulting `/dev/janeiro` refs. Do not start a second experiment after power-up is spent.
 
-### R2 - the setup that works (the reference run)
+## 4. Decisions and do-not-repeat
 
-```sh
-CH=/var/lib/omamobile-tpu/chroot
-tools/phone-ssh "mount --rbind /dev $CH/dev; mount --rbind /proc $CH/proc;
-  mount --rbind /sys $CH/sys; ln -sfn janeiro /dev/edgetpu;
-  ln -sfn janeiro $CH/dev/edgetpu"
-tools/phone-ssh "cd /root; R=$CH TPU_UID=0 TPU_TIMEOUT=200 VII_PHYS=1 \
-  VII_SETUP_CODE=0 VII_BLOB=0 VII_HOLD=10 timeout 220 /root/tpu-exec.py run \
-  /vendor/bin/tpu-vii /vendor/etc/vii/setup-fe-16m.bin"
-```
+- **Do not claim model load/inference without verified output evidence.**
+- **Do not confuse compiler output with RegistrationInfo:** DGC0/DGD0 files can be valid compiler artifacts yet have empty interpreter registration vectors; HAL registration must build/fill RegistrationInfo.
+- **Do not open `/dev/janeiro` casually:** one power-up per boot; plan and log each attempt.
+- **Do not run competing TPU clients/services against the device in the same experiment.**
+- **Use inner VirtualDevice (wrapper+8) for util C API calls; do not call wrapper methods as inner device.**
+- **Do not assume `rpc_servicemanager` exists;** detect and adapt. Binder-based DBA/service paths may differ from historical chain behavior.
+- **Stop modem before reboot; keep slot-B/reset discipline in mind; avoid screen/power-affecting actions without announcement.**
+- **Record every experiment in `TPU-HISTORY.md` (new U-entry) with command, environment, exact result, and interpretation.**
 
-Expect `vii: setup provisioned at phys 0x…`, `rsp … status 0`, then `vii: setup
-accepted (status 0)`. The setup has committed when a later command gets a
-handler answer (a type-2 payload answers 12 and logs CopyData; a repeat setup
-logs `Setup is already done`). `VII_PHYS=1` provisions every payload on the
-driver's `kci_lowmem` page and submits it from that page's physical address;
-the driver frees the previous page, so each payload is provisioned in turn and
-the client waits for its response before overwriting it.
+## 5. Evidence pointers
 
-### R3 - payloads
-
-```sh
-tools/tpu-setup-payload.py --show out/tpu/setup-fe-16m.bin
-tools/tpu-setup-payload.py -o out/tpu/x.bin --base 0xfe000000 --size 0x1000000
-```
-
-### R4 - firmware analysis of the right image
-
-```sh
-sha256sum logs/tpu/fw/cp3a-7ea9100f.fw   # must be 7ea9100f…
-tools/tpu-xref.py 0x100EEEFC
-tools/tpu-dis.py 0x10003360
-```
-
-## 5. Decisions and do-not-repeat
-
-- **Runtime VA = file offset + 0x0FFFF000**; subtract 0x1000 from any address
-  written before rev 106.
-- **Do not trust a pre-relocation table slot** (`0x0FF0xxxx` = runtime −
-  0x100000).
-- **Do not write the payload's root field 0**; the scratch list is field 2's
-  target at 52/56/64.
-- **A silent 9 from the publisher is a size, not a schema.** Try a bigger
-  scratch before re-reading the parser.
-- **16 MiB at 0xfe000000** is the reference scratch; 1 MiB fails silently. The
-  minimum is not measured.
-- **`0xfff00000` + `0x100000` can never be valid**: `base+size` wraps 32 bits.
-  The stock A17 value is not usable here.
-- **Stamp `seq` at submit time**; a repeat of an old element is refused
-  (`vii_tracker.h:465`).
-- **Read the response from the submitted slot**, and check word 0 equals the
-  seq sent; otherwise a stale slot reads as a plausible status (U537). **Zero
-  the 24-byte slot before the doorbell and wait 5 ms after the seq matches**:
-  the driver does not zero the queue between boots, and an old slot can echo
-  the new seq (U559).
-- **The element's code is 0**, for the setup and for a command: 5 is CopyData
-  and CP3A answers 12 (U555). The *type* is the payload's field 1 at `0x1b`,
-  never the element's code (U557).
-- **The payload must be at a physical low-DRAM address**; only `ZONE_DMA32`
-  pages (`kci_lowmem`) are in the firmware's window. The **scratch stays an
-  iova** (`0xfe000000`, `EDGETPU_MAP_BUFFER`) — the two are different (U551,
-  U557).
-- **A firmware data abort resets the A32** and the group dies for the boot;
-  one protocol experiment per boot, never a setup-shaped payload for a type
-  that parses a pointer (U560).
-- **The gate's type table (`0x100034b4`) is not an offline map.** Its seven
-  entries are pre-relocation `0x0FF0xxxx` addresses; adding `0x100000` and
-  disassembling them yields data. Use the hardware statuses and the ring
-  (U561).
-- **Do not send the setup payload to type 7**: it trips
-  `reference_counter.h:62 - Cannot decrement a 0 refcount` and resets the A32.
-  Types 3 and 4 are safe and answer with what they want: graph memory and a
-  registration handle (U561).
-- **`tpu-exec.py` drops every `VII_*` variable not in its whitelist**, and the
-  chroot needs `mount --rbind /sys` for the driver's debugfs files (U552).
-- **Do not read `retval` as data**; it is a code address.
-- **One power-up per boot.** A second open after a failed run is refused
-  (`K1: power-up 2 refused`, `EBUSY`); a failing client spends the boot, so
-  one experiment per reboot (U546).
-- **The payload dump is exact-match.** `vii-payload …: no mapping` for an
-  address inside a larger mapping is expected, and a client that exits clears
-  the group before the dump runs (U545). Hold the fd open when a dump matters.
-- **Do not re-burn boots on client layouts.** The setup failure since 18:33 is
-  not the blob, the page address, the mapping order, the sync, the write
-  timing or the module (U547). Instrument the driver instead.
-- **A failed read and a zero page look different:** outside the scratch the
-  firmware reads `0`, inside it `0xff` (U548). Use that to tell an unmapped
-  address from a mapped page that is not ours.
-- **Do not claim a model or an inference until one runs.**
-- **Stop the modem before every reboot, announce screen effects, keep resets
-  few (slot B is marked).** The A17 swap is reversible: keep `$F.cp3a` and
-  restore it (sha256 `7ea9100f…`).
-
-## 6. References
-
-- [TPU-STATUS.md](TPU-STATUS.md), [TPU-HISTORY.md](TPU-HISTORY.md) (U-log).
-- [TPU-STOCK-ORACLE.md](TPU-STOCK-ORACLE.md).
-- `prompt.md`: the handoff.
-- Tools: `tools/tpu-typesweep.c`, `tools/tpu-setup-payload.py`,
-  `tools/tpu-exec.py`, `tools/tpu-xref.py`, `tools/tpu-dis.py`,
-  `tools/edgetpu-run.c`, `tools/tpu-capi-probe.c`, `tools/tpu-dba-client.c`,
-  `tools/tpu-fwsetup.sh`.
-- `logs/tpu/`: `s1j`/`s1k`/`s1l-*20261116.log` (the setup accepted and
-  confirmed), `s1i-a17-*` (the A17 image), `fw/cp3a-7ea9100f.fw`.
-- `~/omamobile-kernel/wt-tpu-stable` (driver), `out/vendor-chroot-edgetpu`
-  (bionic for the clients), `/var/lib/omamobile-tpu/chroot` (private).
+- `TPU-STATUS.md` (live, newest first), `TPU-HISTORY.md` (U618 re-eval; U617 registration parser; U615/U616 compiler gate; U614 setup payload physical; R17-R24/R27 context).
+- Phone state 2026-11-18: unspent boot indicators, running TPU services, DBA service present, no rpc socket.
+- Artifacts: `out/tpu/full-dws0.bin`, `out/tpu/mini-fc-u8-dgc0.bin`, `/tmp/mini-compiled.dgc0` (phone), `vendor/etc/graph-dgc0.bin` (phone), `dgd0-m15-buf.bin`.
+- Tools: `tools/edgetpu-run.c`, `tools/tpu-dba-client.c`, `tools/tpu-compile.c`, `tools/tpu-exec.py`, `tools/tpu-vii.c`, `tools/tpu-dgd0.py`.

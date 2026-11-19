@@ -1,6 +1,373 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Edge TPU bring-up: status and benchmark
 
+## 2026-11-18 (rev 132): handoff — DGC0 format/registration is the blocker
+
+Read **`device/cheetah/TPU-HANDOFF.md`** first. It records the current kernel/images, source state, setup and DBA proof, benchmark assets, exact failure evidence, cleanup, and next steps.
+
+- Latest running kernel: `7.3.0-rc6-omamobile-push1-g22583842f54d`; source `22583842f54d` in `wt-tpu-20261115`.
+- Setup works; DBA `createSession` and AHardwareBuffer handling work; production DGC0 reaches firmware registration and returns error 3 at `0x92200000`; raw DWN1 fails its identifier check. **No model has run.**
+- The available DGC0 is from the tegu build. The next task is cheetah-compatible DGC0/DWS0 provenance and verifier/schema analysis, not another allocator or binder change.
+- The last boot is spent. No further reboot, flash, or hardware action is authorized by the handoff.
+- `out/bench/coco20.mp4` is the multi-class 720p, 300-frame, 20-object fixture. There is still no stock TPU benchmark or TPU inference result.
+
+## 2026-11-18 (rev 128): the registration count and buffer ABI are fixed; test moves to 2026.11.15
+
+- U617's `Invalid num_interpreters: 0` was caused by the explicit zero API argument, not by the DGD0 bytes. Stock passes one; commit `7f96463a` does the same and fixes the opaque buffer handle. The corrected client builds successfully.
+- The current phone boot had already been spent by an earlier `edgetpu-run` at 15:40:57, so the later HAL entry-3 refusal was not a registration result. A fresh approved boot is still needed.
+- `origin/main` is merged. The next test kernel is based on `kernel-2026.11.15` / `da171eae4cb7` in `wt-tpu-20261115` with output `out-tpu-20261115`, stable-series commit `4e8212219`.
+- **No model has run.** Final acceptance is a 20-object 720p detector with stock-level latency and accuracy; the scalar model is only a smoke gate, and the 10-detection `detect.tflite` is not a valid final workload.
+
+## 2026-11-17 (rev 126: the compiler gate is fixed; the registration info is the next gate)
+
+- **The compiler gate is fixed.** The stock AIDL service's `main` stores the
+  `entry[1]` object (the compiler spawner) in the device config at +0x10;
+  `halcall device` now does the same. `entry[3]` returns 0 with a live device
+  and the HAL no longer aborts at `Check failed: compiler_ != nullptr`.
+- **The setup and device are healthy.** The physical `kci_lowmem` payload is
+  accepted (`rq ... 0f000000`, no `Sync VII` or `Setup is not done yet`); the
+  device is the `LibDarwinnHal` wrapper and its +8 is the inner
+  `VirtualDevice` the C API takes.
+- **The HAL's registration parser wants the registration info, not the
+  graph.** The util's `RegisterGraph` on the inner device read
+  `INVALID_ARGUMENT: Invalid num_interpreters: 0` (`file.cc:548`) for the
+  mini TFLite, the mini DGC0, its DGD0 slice at 4096 and the hand-built m15
+  DGD0. The compiler's DGD0 is an **empty** flatbuffer (a 2-slot root with
+  two zero-length vectors); the stock `out/bench/graph-dgd0.bin` has the same
+  empty root with the DWS0 at 3460. The real graph is the 4,452,992-byte
+  `out/tpu/full-dws0.bin`.
+- **The registration info is the next gate:** the stock HAL's
+  `SetRegistrationInfo`/`CompileModel` and the vendor service
+  (`vendor.google.edgetpu_vendor_service@1.0-service`,
+  `/dev/socket/rpc_servicemanager`, fact 49). The util's
+  `BufferFactory_AllocateBuffer` crashed at 0x294 before
+  `ConfigureBufferFactory()`; the raw `RegisterGraph` is the path that
+  reached the parser.
+- **No model has run and no inference is claimed.**
+- **Estimate:** 4-12 focused hours to first inference, 14-24 to packaged.
+
+## 2026-11-17 (rev 125: the type-5 setup is accepted; the compiler is the next gate)
+
+- **The setup succeeded.** On a fresh boot the R22 chain and `edgetpu-run
+  halcall device` (uid 0) powered up, loaded prod firmware 1.0 925724637,
+  and the HAL's type-5 setup returned with **no** `Sync VII command failed`
+  and no `Setup is not done yet` line. The HAL then built the graph
+  registration and stopped at its own `Check failed: compiler_ != nullptr A
+  valid compiler was not assigned to the HAL.`
+- **Why it failed before:** the HAL's 128-byte setup payload was mapped at
+  iova `0xfffff000`. The driver's dump reads the dmabuf through the host, so
+  it showed the type-5 fields, but the firmware read the iova as zeroes:
+  `ERR vii_handler_layer.cc:247 - Setup is not done yet received a command
+  of type 0`. The 1 MiB size was never the gate.
+- **The fix:** interpose the HAL's 4 KiB payload `MAP_DMABUF` (`m[1] ==
+  0x1000`) and replace the returned device address with the physical address
+  of the driver's `kci_lowmem` debugfs page; at the payload sync
+  (`0x40086200`) copy the HAL's patched 128-byte payload (base
+  `0xfe000000`, size 16 MiB) into `kci_payload` and re-allocate
+  `kci_lowmem`, which returned the same page (`0x82e69000`). The HAL's VII
+  element then named the physical page; the driver's `vii-payload ... no
+  mapping` is expected (the page is not a group mapping).
+- **The compiler gate:** the stock AIDL service assigns the compiler; the
+  direct `halcall device` path does not. Next: find the assignment in
+  `android.hardware.neuralnetworks@service-darwinn-aidl`/`libdarwinn_hal.so`
+  and call it before entry[3]. **No model has run and no inference is
+  claimed.**
+- **Estimate:** 1-4 focused hours to first inference; 9-16 to packaged.
+
+## 2026-11-17 (rev 124: dummy map/unmap exact; the payload map is not CPU-accessible, enlarge the HAL buffer)
+
+- **The dummy-map geometry is exact:** `scratch dummy map 0 iova
+  0xff000000`, `scratch 16m map 0 iova 0xfe000000`, `scratch dummy unmap
+  0`; the HAL's 1 MiB followed at `0xfff00000`.
+- **The payload map cannot be accessed at all.** Reading `p[0x1b]` SIGSEGVs
+  at `...101b`, writing base byte 56 SIGSEGVs at `...1038`. It is not a
+  write-only mapping; it is not CPU-mapped. Patching it is impossible.
+- **The clean fix is the HAL's own buffer size.** Interpose `0xc0184800`: if
+  the allocation is 1 MiB, make it 16 MiB. On its `MAP_DMABUF`, change
+  `m[1]` from 1 MiB to 16 MiB. The dummy map then takes 0xff000000, the
+  HAL's own 16 MiB buffer lands at 0xfe000000, the dummy is unmapped, and
+  the HAL builds a valid setup without any payload patch.
+- **No model has run and no inference is claimed.** R24 tests this on a
+  fresh boot. **2-7 focused hours to first inference; 13-21 to packaged.**
+
+## 2026-11-17 (rev 123: dummy map + unmap forces 0xfe000000; the payload mapping is write-only)
+
+- **The driver ignores a requested address.** `map[2] = 0xfe000000` still
+  produced `iova 0xff000000`; 16 MiB aligns down from the top to
+  `0xff000000`, which wraps.
+- **The dummy-map trick:** map a dummy 16 MiB first (it takes `0xff000000`),
+  then the real 16 MiB (it lands at `0xfe000000`), then unmap the dummy with
+  `EDGETPU_UNMAP_BUFFER` (`0x4020ed04`). The HAL's 1 MiB then follows at
+  `0xfff00000`; the payload patch points at `0xfe000000`/16 MiB.
+- **The HAL's payload mapping is write-only.** Reading `p[0x1b]` SIGSEGVs;
+  the client now selects the last fd != 3 4 KiB mapping and writes bytes 56
+  and 64 without reading. That boot's power-up is spent.
+- **No model has run and no inference is claimed.** R24 is one fresh boot
+  with the dummy-map geometry and the write-only patch. **3-8 focused hours
+  to first inference; 14-22 to packaged.**
+
+## 2026-11-17 (rev 122: the 16 MiB map landed at 0xff000000, which wraps; request 0xfe000000)
+
+- **The group-time map ran:** `scratch 16m map 0 iova 0xff000000`, and the
+  driver logged `mmu_map ... iova 0xff000000 size 16777216`. But
+  `0xff000000 + 16 MiB = 0x100000000` wraps 32 bits, the same invalid
+  geometry as the HAL's 1 MiB.
+- **The map must be requested at `0xfe000000`.** The client now passes
+  `map[2] = 0xfe000000`; with base+size = `0xff000000` the publisher's range
+  is valid, and the HAL's 1 MiB should follow at `0xfff00000`.
+- **The payload scan SIGSEGV'd.** It read `p[0x1b]` on the driver's own
+  4 KiB `fd 3` mmap, which is not readable (`SIG b addr ...201b`), before
+  reaching the HAL's fd-17 payload mapping. It now skips `fd 3`; the payload
+  patch then runs. That boot's power-up is spent.
+- **No model has run and no inference is claimed.** R24 is one fresh boot
+  with the explicit map and the fd-safe scan. **4-9 focused hours to first
+  inference; 15-23 to packaged.**
+
+## 2026-11-17 (rev 121: the MAP_DMABUF check must use the size; m[2] is written by the driver)
+
+- **The group-time map was added but not entered.** `m[2]` is the
+  device-address **out** field: 0 before the ioctl and `0xfff00000` after.
+  The check `m[2] == 0xfff00000` never matched, so there was no
+  `scratch 16m map` line and no payload patch; the HAL's setup stayed at
+  1 MiB and the firmware failed again with `error_code=9`. That boot's one
+  power-up is spent.
+- **The fix is the check.** The client now tests `m[1] == 0x100000` (the
+  HAL's first 1 MiB dmabuf) and maps 16 MiB before the real ioctl. The
+  allocator places it at `0xfe000000`; the HAL's 1 MiB follows at
+  `0xfff00000`; the payload is patched before the submit.
+- **No model has run and no inference is claimed.** R24 is one fresh boot
+  with the size check; expect no `Sync VII command failed`. **5-10 focused
+  hours to first inference; 16-24 to packaged.**
+
+## 2026-11-17 (rev 120: the 16 MiB scratch must be mapped with the HAL's group live)
+
+- **The HAL's setup is still the right path; the replacement map was early.**
+  The first 16 MiB patch ran in `open`, before the HAL's group existed; the
+  driver returned `scratch 16m map -1 iova 0x0`, the payload stayed at
+  `0xfff00000`/1 MiB, and the firmware failed again with `error_code=9`.
+- **The fix is the timing.** The client now maps the 16 MiB page on the first
+  `MAP_DMABUF` (the HAL's 1 MiB at `0xfff00000`), when the group is live and
+  before the HAL's own buffer. The downward allocator puts ours at
+  `0xfe000000` and the HAL's at `0xfff00000`; the setup payload is then
+  patched to `0xfe000000`/16 MiB before the submit.
+- **No model has run and no inference is claimed.** R24 is one fresh boot
+  with the group-time map; expect no `Sync VII command failed`. **5-10
+  focused hours to first inference; 16-24 to packaged.**
+
+## 2026-11-17 (rev 119: the HAL sends the type-5 setup; its 1 MiB scratch is the only wrong field)
+
+- **The HAL is the setup producer, confirmed.** On a fresh boot the R22 chain
+  came up and `edgetpu-run halcall device` (the HAL's `entry[3]`, uid 1000)
+  powered up, loaded prod firmware 1.0 925724637, opened the device and sent
+  a **type-5 setup** (the delegate's type-0 sync is gone from this path).
+- **The setup payload's scratch is the failure.** The driver dumped the
+  128-byte payload: type 5 at byte 0x1b, scratch base `0xfff00000` at byte
+  56, size `0x100000` at byte 64. The firmware's answer was the silent
+  publisher failure: `Sync VII command failed: error_code=9; Firmware setup
+  failed for commands[0], cluster_id_bitset in hex: 0.` The HAL's own 1 MiB
+  mapping is that `0xfff00000` buffer; 1 MiB never covers the publisher and
+  the base+size wraps (TPU-PLAN facts 7-9).
+- **The known-good geometry is 16 MiB at `0xfe000000`.** The client now maps
+  a 16 MiB page **before** the HAL's buffers, so the driver's downward iova
+  allocator places it at `0xfe000000`, and rewrites the setup payload's base
+  (byte 56) and size (byte 64) to `0xfe000000`/`0x1000000` before the
+  `0x4028ed12` submit. This is the R2 setup with the HAL's own payload.
+- **No model has run and no inference is claimed.** R24 tests the patched
+  setup as the next boot's first power-up, then reaches the
+  `rpc_servicemanager`/`RegisterGraphByBuffer` and the DGD0. **6-12 focused
+  hours to first inference; 18-26 to packaged.**
+
+## 2026-11-17 (rev 118: chain up; the delegate sends type 0, the Tachyon/HAL is the setup producer)
+
+- **The R22 chain is up.** On a fresh boot with `NO_HOLD=1 NO_HAL=1
+  NO_DELEGATE=1 DBA=1`, the chroot's system and vendor servicemanagers
+  (10232/10240), power (10267), vendor (10299), tachyon (10323), app service
+  (10348) and DBA (10385) came up; the fingerprint managers 1989/1990 stayed
+  up. `/dev/janeiro` exists (cdev 500:0), so the probe's
+  `edgetpu_mmu_attach` warning did not stop the device.
+- **The delegate `edgetpu-run` is not the setup producer.** Its first
+  `CreateVirtualDevice` got `ioctl 0xed08 -> 0`, powered the TPU up, loaded
+  prod firmware 1.0 925724637, opened the device and sent a **type-0 sync**;
+  the firmware answered `Setup is not done yet received a command of type
+  0`. The failed create spent the boot's one power-up; the retries got
+  `K1: power-up 2 refused` (status 13).
+- **The `vii-payload ... no mapping` line is the exact-match dump (U545),**
+  not proof the payload was unmapped. U223's same run has the first payload
+  **copied** (`off 0 copied 128`); the firmware's type 0 is the payload's
+  field 1, not a translation failure. Do not re-burn a boot on the string.
+- **The setup producer is the Tachyon/HAL path.** `libedgetpu_tachyon.google.so`
+  exports the Tachyon "firmware setup"; `libdarwinn_hal.so` has
+  `SetupFirmware`, reached through `edgetpu-run halcall device`. The app
+  service never opens `/dev/edgetpu`; the tachyon service is the one that
+  must stay up.
+- **The `edgetpu_mmu_attach` warning is a separate IOMMU/DT track.** The
+  probe logs `Failed to fetch pasid-num-bits, defaulting to 8` and a warning
+  in `edgetpu_mmu_attach`; the cdev and create group still work. If the HAL
+  mapping fails, instrument `edgetpu_mmu_map` (context/default domain) and
+  the `janeiro` DT `iommus`/`pasid-num-bits`.
+- **No model has run and no inference is claimed.** R23 is the
+  `halcall device`/Tachyon setup on a fresh boot, then the
+  `rpc_servicemanager`/`RegisterGraphByBuffer`; R24 type 4 and the first
+  inference. **8-14 focused hours to first inference; 20-28 to packaged.**
+
+## 2026-11-17 (rev 117: the m15 DGD0 still status 3; the stock HAL reaches the setup, then the vendor service)
+
+- **The DGD0's field map is measured on a three-entry build.** In
+  `out/tpu/dgd0-m15-buf.bin` (412 B) the element bases are
+  `0x50/0xB4/0x118` and sizes `0x58/0xBC/0x120`; the entry bases are
+  `0x84/0xE8/0x14C` and sizes `0x8C/0xF0/0x154`; the entry types are at
+  `0x7C/0xE0/0x144`. The m10 one-entry build's `0x48/0x50` and
+  `0x7C/0x84` were the same schema, not the three-entry layout.
+- **Root f2 at `0x0C` is the interpreter-count source.** It is a uoffset to
+  the vector at `0x20`; without it the parser reports zero interpreters.
+  The vector's length must divide by the graph's cluster count **3** with no
+  remainder; the full graph wants **three** interpreters.
+- **The model entries need distinct types 0/1/2.** A duplicate takes the
+  parser's duplicate-type path and returns status 3. The executable is a
+  one-field table whose f0 is a nested root DGD0; root f1 points at the
+  executable vector at `at+8`.
+- **R17-R19 still return status 3.** With the three interpreters, distinct
+  types, the executable, the early host page (`0xffffe000`) and the entry
+  Buffer at the DWS0 main subgraph (`graph+0x43EC6C`, 0x614 B), type 3 gives
+  status 3 with no verifier, buffer or A32 fault. The mismatch is in the
+  registration model-entry fields.
+- **A second power-up in one boot is refused** (`K1: power-up 2 refused`);
+  a HAL run after the raw setup cannot start (R20).
+- **The stock HAL works as the first power-up.** On a fresh boot,
+  `edgetpu-run` got through `CreateVirtualDevice` (`ioctl 0xed08 -> 0`) and
+  sent the setup (KCI code 21, seq 11-17), then repeated
+  `[libbinder.RpcSession] Could not connect socket at path
+  '/dev/socket/rpc_servicemanager'` until the 180 s timeout; the driver
+  powered down cleanly. The vendor service, not the TPU, is the next gate.
+- **No model has run and no inference is claimed.** R22 is the vendor
+  service; R23 the HAL model-entry schema; R24 type 4 and the first
+  inference. The remaining estimate is **10-18 focused hours** to the first
+  inference and **22-32 hours** to a packaged, reliable TPU.
+
+## 2026-11-17 (rev 115: the host-window early DGD0 passes; type 3 reaches status 3)
+
+- **The device window is not readable by the A32.** With the DGD0 at
+  `0x1015c000` the type-3 field-2 offset (negative; the firmware
+  sign-extends it) reached the page, and the firmware faulted:
+  `DFAR: 0x1015C000`, `DFSR: 0x20C`, `Status: 0xC - perms`, at
+  `0x100B2658`. MPU region 08 is `0x10100000-0x103FFFC0`, but the A32's
+  read is denied; that window is for DMA/KCI, not the A32's model-info
+  reads. The stock HAL's "falling back to host DRAM" is the path we need.
+- **The host page must be outside the firmware allocator's heap.** A
+  `MAP_BUFFER` page just below the 16 MiB scratch (`0xfdfff000`) is the page
+  the allocator overwrites. Mapping the DGD0 **before** the scratch gives
+  `0xffffe000`, the top of the host window; the scratch stays at
+  `0xfe000000`.
+- **R9 passes the memory class.** With `VII_DGD0EARLY=1`, the DGD0 at
+  `0xffffe000`, and the field-2 offset `0x7cffdf94`, type 3 returns
+  **status 3** with no `flatbuffer_util`, `buffer.h`, or A32 fault. The
+  registration info is now the gate, not the DGD0's memory.
+- **The element Buffer offsets were wrong.** The DGD0 file's Buffers are:
+  element base `0x48`, size `0x50`; entry base `0x7c`, size `0x84` (from
+  the DGD0 start). The client patched the element at `0x44`/`0x4c`, so the
+  element base stayed 0 and the size field got the graph base. The entry
+  Buffer was already patched correctly. The offsets are fixed; the
+  `VII_LOWMIDELTA`/`VII_LOWMISIZE` knobs point the entry Buffer at the
+  model info (the DWS0 "main" subgraph at `graph+0x43EC6C`, 0x614 B).
+- **R10 still returns status 3.** With the corrected element Buffer
+  (`0x48/0x50`) and the entry Buffer at the main subgraph
+  (`graph+0x43EC6C`, 0x614 B), type 3 returns status 3 with no new ring
+  line. The Buffers are no longer the gate; the empty root f1 executables
+  vector is the likely one.
+- **No model has run and no inference is claimed.** R11 is the root f1
+  executable (a nested DGD0); R12 is type 4 with the handle.
+
+## 2026-11-17 (rev 114: the DGD0 schema is recovered; its memory class is the gate)
+
+- **The interpreter chain is recovered and built.** Root field 0 is a vector
+  of interpreters; each interpreter's field 0 is a vector of model entries;
+  each entry's field 2 is the 12-byte `{u64 base, u32 size}` Buffer. The
+  element and entry tables use object size 0x18. `out/tpu/dgd0-m9.bin`
+  (140 B) is the exact chain; the parser's checks are at
+  `0x100279c4-0x10027a66`.
+- **The firmware verifies the DGD0 as a litebuf FlatBuffer.** A low
+  `kci_lowmem` DGD0 fails `flatbuffer_util.h:22`; a host-window
+  `MAP_BUFFER` DGD0 passes the schema.
+- **The host page is the wrong memory class.** The firmware allocator owns
+  the host DMA32 `MAP_BUFFER` page and overwrites the vector length (the
+  first 8-16 bytes) with free-list data; `buffer.h:147` then rejects the
+  size. The setup scratch has the same problem. The stock HAL's model-info
+  scratch is a **device buffer** in the firmware's
+  `0x10100000-0x103FFFC0` window; that is the next test.
+- **Root field 1 is the executables vector.** The HAL's `0x211b4b0` builds
+  the root's two vectors; `0x211b630` the interpreter element (models + two
+  u32s + count) and `0x211b6c0` a **nested DGD0** for the executable. Our
+  DGD0's root f1 is empty; the stock full-graph DGD0 has one.
+- **Client support:** `VII_LOWDGD0`/`VII_LOWGFIELD2` copy the DGD0 to its
+  own mapped page, patch the type-3 field-2 offset and both Buffer
+  addresses/sizes. `tools/tpu-exec.py` carries the variables.
+- **No model has run and no inference is claimed.** The graph parser and the
+  DGD0 schema are open; R8's device-buffer DGD0, R9's executable vector and
+  R10's model-info Buffer are the remaining gates.
+
+## 2026-11-17 (rev 113: the DGD0 is schema-verified; field 0 is the gate)
+
+- **The DGD0 is a litebuf FlatBuffer and the firmware verifies it before
+  parsing.** Every DGD0 with element fields 0/1 present and a raw address
+  fails `flatbuffer_util.h:22 - Flatbuffer verification failed (address=0x…84,
+  size=…)`: a u32 executable (m4, 80 B), a nested table with an inline Buffer
+  (m5, 104 B) and a nested table with a vector of u32 (m7, 124 B)
+  (U586-U590). The original one-element DGD0 with fields 0/1 absent
+  (`cmd-t3-dgd0one-f0.bin`) is the only shape that has passed.
+- **With field 0 absent the handler traps at `0x10027E46`** (DFAR 0, the
+  deliberate `udf`), and retargeting the field-2 Buffer to the contained DWS0
+  "main" subgraph (`graph+0x43EC6C`) changes nothing (U589). The parser's
+  field-0 presence check is the gate, not the Buffer content.
+- **The stock HAL's own create still hangs host-side.** With only the provider
+  getter patched (`0x1569AE0`) and its setup restored (`0x14D9A5C`), a fresh
+  boot reaches the wakelock, group and mmaps (including the 16 MiB mapping),
+  then only KCI code-21 heartbeats; no setup or element command reaches the
+  driver (U585). The U54+U56 HAL is back in the chroot.
+- **The schema is recoverable.** The util's typeinfo names the litebuf
+  `RegistrationInfo`/`RegisterInterpreterModel` builders; the HAL has the
+  `DGD0` identifier at `0x4373C1`, and the util's `SetRegistrationInfo(...)`
+  call string is at file offset `0x59BBD`. Plan R7 is the next run.
+- **The contained "main" subgraph** is at DWS0 `0x43EC6C`: a five-field table
+  with f4 = `main`, whose f0 vector (five u32 at `0x43F05C`) lies inside the
+  extracted graph. The DWS0 field-2 model metadata at `0x43F268` remains
+  unresolved.
+- **No model has run and no inference is claimed.** Next: R7's stock-builder
+  schema, then type 4 with the handle.
+
+## 2026-11-16 (rev 112: type 3 reaches the registration info; the graph must be physical)
+
+- **Type 3's payload has two tables, not one descriptor.** The root table
+  (`0x14`, vtable `0x0a`) has field 0 = the type byte at `0x1b` and field 1 = a
+  uoffset at `0x20` to a table at `0x60` (vtable `0x50`, vts `0x0a`, objsz
+  `0x18`). That table's **field 0** is the inline `{u64 base @0x64, u64 size
+  @0x6c}`; **field 2** is a uoffset at `0x74` to a vector (length at `0x80`,
+  bytes at `0x84`). The 176-byte `out/tpu/cmd-t3-full.bin` is the working
+  shape (U563-U567).
+- **The firmware reads the graph at its physical address.** A graph in a
+  `MAP_BUFFER` iova reads as zeros; a graph at a `kci_lowmem` physical page is
+  parsed. Payload and graph fit in one page (payload at offset 0, graph at
+  `0x1000`) (U566-U569).
+- **`MAX_PAGE_ORDER` is 10 (4 MiB), so the 4,452,992-byte graph needs two
+  adjacent order-10 blocks.** The driver's `kci_lowmem` now allocates an 8 MiB
+  pair, scanning up to 160 blocks; the first pair was `0x83400000 +
+  0x83800000` after 1 block (U570-U575).
+- **The full graph is `out/tpu/full-dws0.bin`** (the DWS0 vector from the
+  stock cache's `graph-dgc0.bin` at 0x1d80); the 12,288-byte mini graph has no
+  interpreters. With the full graph the firmware parses both the graph and the
+  DGD0 and returns status 3 with `registration.cc:152 - Number of interpreters
+  cannot be 0` (U576).
+- **The compiler's DGD0 is an empty placeholder** (36 B, identifier `DGD0`,
+  two zero-length vectors). The stock HAL builds the real one with
+  `SetRegistrationInfo(model_info_scratch, …)` — a DIVE `RegistrationInfo`
+  with `RegisterInterpreterModel` entries and a `num_interpreters` check; the
+  libraries are stripped and the schema is not public. A DGD0 with one empty
+  interpreter element aborted the firmware in the handler (EL1 backtrace,
+  A32 reset), so the element's address fields must be real (U577).
+- **No model has run.** Next: let the stock HAL build the registration info
+  (`DarwinnApi2_VirtualDevice_RegisterGraphByBuffer` after our setup, R6), or
+  place the element's executable/model-info addresses from
+  `SetRegistrationInfo`'s arguments; then type 4 with the handle.
+
 ## 2026-11-16 (rev 111: type 3's descriptor, and a crash that narrows it)
 
 - **Type 3 is not a raw `{base,size}`.** Pointing field 2 (uoffset at `0x20`)

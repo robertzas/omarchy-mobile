@@ -36,7 +36,7 @@ typedef struct AParcel AParcel;
 typedef struct AStatus AStatus;
 typedef struct AHardwareBuffer AHardwareBuffer;
 
-extern AIBinder *AServiceManager_getService(const char *instance);
+extern AIBinder *AServiceManager_checkService(const char *instance);
 extern void ABinderProcess_setThreadPoolMaxThreadCount(int);
 extern void ABinderProcess_startThreadPool(void);
 extern int32_t AIBinder_prepareTransaction(AIBinder *binder, AParcel **in);
@@ -328,11 +328,11 @@ int main(int argc, char **argv)
 	ABinderProcess_setThreadPoolMaxThreadCount(2);
 	ABinderProcess_startThreadPool();
 	put("dba service: ");
-	service = AServiceManager_getService(SERVICE);
+	service = AServiceManager_checkService(SERVICE);
 	puthex((unsigned long)service);
 	put("\n");
 	if (!service) {
-		put("AServiceManager_getService failed (is the chain up?)\n");
+		put("AServiceManager_checkService failed (is the chain up?)\n");
 		return 1;
 	}
 	if (argc > 1 && argv[1][0] == 'l' && argv[1][1] == 'o')

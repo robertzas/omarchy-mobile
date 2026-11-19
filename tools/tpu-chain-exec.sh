@@ -85,7 +85,9 @@ if [ "${START_DBA:-0}" = 1 ]; then
 	TPU_LP="$SYS_LP" PRELOAD="/vendor/lib64/hw/android.hardware.graphics.allocator-aidl-impl.so $SVC" \
 		TPU_UID=0 TPU_GID=0 LOG=/tmp/alloc.log \
 		/root/tpu-exec.py daemon allocator /vendor/bin/hw/android.hardware.graphics.allocator-V2-service
-	TPU_LP="$SYS_LP" PRELOAD="$SVC" TPU_UID=0 TPU_GID=0 LOG=/tmp/dba.log \
+	TPU_GRAPH_LOW=${TPU_GRAPH_LOW:-1} TPU_LP="$SYS_LP" \
+		PRELOAD="/system/lib64/libtpuinterpose.so $SVC" \
+		TPU_UID=0 TPU_GID=0 LOG=/tmp/dba.log \
 		/root/tpu-exec.py daemon dba /vendor/bin/hw/com.google.edgetpu.dba-service
 fi
 sleep 2
