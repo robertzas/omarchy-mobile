@@ -175,7 +175,7 @@ class KebabKernelTests(unittest.TestCase):
                          provenance["clean_modules"]["msm_npu"]["native_probe_sha256"])
         dynamic = subprocess.check_output(["readelf", "-d", str(probe)], text=True)
         self.assertNotIn("NEEDED", dynamic)
-        pas_tests = KERNEL / "drivers/soc/qcom/kebab-npu-pas/tests/run-host-tests.sh"
+        pas_tests = ROOT / "device/kebab/npu/tests/run-host-tests.sh"
         result = subprocess.run([str(pas_tests)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("All 51 parser tests passed", result.stdout + result.stderr)
