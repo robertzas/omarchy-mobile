@@ -122,7 +122,7 @@
       "directory": "drivers/misc/msm_npu",
       "provenance_manifest": "drivers/misc/msm_npu/provenance.json",
       "provenance_sha256": "ac437d2f0ccfe4476bd104beca8b2101c40b75747d022ba02551cb054e7fd504",
-      "module_sha256": "281d01378fd82018eaea36f6015ba51352c3eb9730a237cae4ebfe6dbdb1b62f",
+      "module_sha256": "0749906506d4e3061d6192016396a30a34b00c146cbf9a14f018f831f9479df4",
       "native_probe_sha256": "5da9bebc219cd19ebfdb6489a037b3cd3bcbcc65331adc5639ed6e353e6cab6d",
       "imported_file_count": 23,
       "static_dt": true,
@@ -131,17 +131,18 @@
     "npu-power": {
       "directory": "drivers/clk/qcom/kebab-npu-power",
       "provenance_manifest": "drivers/clk/qcom/kebab-npu-power/provenance.json",
-      "module_sha256": "eedd4eb629c76b7c7ee2656ad7ad98331a8e793f9e0492fbc539f580e32eb359",
+      "module_sha256": "01d9bc5b860d45bbc9955717005ef707f801233af15337e4405dfac9715d63cc",
       "permitted_clock_blob": "7972284ae8874c223192c294f28e4480cd5ba090",
       "reference_probe_imported": false,
       "phase_result_required": "READY 0",
       "resets_held_for_pas": true,
-      "synchronous_probe": true
+      "synchronous_probe": true,
+      "platform_device_path": "/sys/bus/platform/devices/9980000.npu-power/phase_result"
     },
     "npu-pas": {
       "directory": "drivers/soc/qcom/kebab-npu-pas",
       "provenance_manifest": "drivers/soc/qcom/kebab-npu-pas/provenance.json",
-      "module_sha256": "2f78761acee12f6c9c852b0d9e1033e92a38b8033dd9d6732e438b68f1bf5fc3",
+      "module_sha256": "c6d24e91dc0435c179cafb8b6b4c7eed1908de2baa219a54f0755378fe3e96f4",
       "reference_probe_imported": false,
       "host_elf_tests": 51,
       "host_hfi_tests": 64,
@@ -150,7 +151,9 @@
       "phase_result_required": "READY 0",
       "idle_guard_before_any_write": true,
       "synchronous_probe": true,
-      "bound_error_state": true
+      "bound_error_state": true,
+      "reset_release_verified": true,
+      "platform_device_path": "/sys/bus/platform/devices/9800000.npu-pas/phase_result"
     }
   },
   "import_policy": {

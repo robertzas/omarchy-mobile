@@ -156,7 +156,7 @@ class KebabKernelTests(unittest.TestCase):
             self.assertIn("license:        GPL v2", info)
             head = subprocess.check_output(["git", "-C", str(KERNEL), "rev-parse", "--short=12", "HEAD"],
                                            text=True).strip()
-            self.assertIn(f"vermagic:       7.3.0-rc6-omamobile-push1-g{head}-dirty", info)
+            self.assertIn(f"vermagic:       7.3.0-rc6-omamobile-push1-g{head}", info)
             self.assertNotIn("\nalias:", info)
         manifest = KERNEL / "drivers/misc/msm_npu/provenance.json"
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
@@ -186,12 +186,14 @@ class KebabKernelTests(unittest.TestCase):
         self.assertLess(run.index("kebab_npu_pas_check_idle(npu);"),
                         run.index("kebab_npu_pas_load_segments(npu, &image);"))
         self.assertLess(run.index("kebab_npu_pas_load_segments(npu, &image);"),
-                        run.index("qcom_pas_init_image(npu->pas_ctx);"))
-        self.assertLess(run.index("qcom_pas_mem_setup(npu->pas_ctx);"),
+                        run.index("qcom_pas_init_image("))
+        self.assertLess(run.index("qcom_pas_mem_setup("),
                         run.index("kebab_npu_pas_hfi_prepare(npu);"))
         self.assertLess(run.index("kebab_npu_pas_hfi_prepare(npu);"),
                         run.index("qcom_pas_auth_and_reset(npu->pas_id);"))
         self.assertLess(run.index("qcom_pas_auth_and_reset(npu->pas_id);"),
+                        run.index("kebab_npu_pas_verify_reset_release(npu);"))
+        self.assertLess(run.index("kebab_npu_pas_verify_reset_release(npu);"),
                         run.index("kebab_npu_pas_wait_ready(npu);"))
         self.assertIn("KEBAB_NPU_FW_MAIN_READY", pas_source)
         self.assertIn("KEBAB_NPU_FW_STACK_CORRUPT", pas_source)

@@ -405,9 +405,9 @@ class NpuTests(unittest.TestCase):
                             and "qcom,msm_npu@9900000/status" in script for script in scripts))
         self.assertTrue(all("watchdog.armed" in script for script in scripts
                             if "insmod" in script))
-        self.assertTrue(any("devices/npu-power@9980000/phase_result" in script
+        self.assertTrue(any("devices/9980000.npu-power/phase_result" in script
                             and "READY 0" in script for script in scripts))
-        self.assertTrue(any("devices/npu-pas@9800000/phase_result" in script
+        self.assertTrue(any("devices/9800000.npu-pas/phase_result" in script
                             and "READY 0" in script for script in scripts))
 
     def test_terminal_phase_status_failure_is_fatal(self):
