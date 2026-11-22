@@ -1,0 +1,183 @@
+{
+  "schema": 1,
+  "device": "kebab",
+  "audited_reference": {
+    "repository": "/home/robertzas/projects/postmarketos",
+    "commit": "a22cf8ecf228dae34ba6961c0eab026e03c4027c",
+    "worktree_clean": true,
+    "gitignored_and_proprietary_content_in_scope": false
+  },
+  "msm_npu_baseline": {
+    "repository": "https://github.com/OnePlusOSS/android_kernel_oneplus_sm8250.git",
+    "branch": "oneplus/SM8250_Q_10.0",
+    "commit": "cad09e061ef6cf689a4a1e54d27562e0f042236a",
+    "source_directory": "drivers/media/platform/msm/npu",
+    "uapi": "include/uapi/linux/msm_npu.h",
+    "identity_evidence": "full Git blob IDs; not similarity matching",
+    "import_commit": "f1c104b74d254899dc601c83d04ab24e93a5d1c0",
+    "files": {
+      "Kconfig": "da600b8f3a80bda5b89c27c2ab83a5c57ddfc03a",
+      "Kconfig.vendor": "da600b8f3a80bda5b89c27c2ab83a5c57ddfc03a",
+      "Makefile": "50faafc5e8110529a72412eaa301444d93f8abeb",
+      "Makefile.vendor": "50faafc5e8110529a72412eaa301444d93f8abeb",
+      "npu_common.h": "30afa4ab64394f7270ec0bb5989ac0d2ffb41870",
+      "npu_dbg.c": "988d177e089074ef7643cff6007189096b6fefd5",
+      "npu_debugfs.c": "26bac2eaf4fd8115b9d543fe69d82e58a640063e",
+      "npu_dev.c": "4b8866fdd6c417689f769435ee3a755de409d0d3",
+      "npu_firmware.h": "3d8537b057903b13086f6768ada3f99013fa51d9",
+      "npu_host_ipc.c": "573f272e09cdb18972f5fc3ee3b27edecd4ef3d3",
+      "npu_host_ipc.h": "2a336c2f1913cf1c0f5a78ff0a99ba99e0f7e9ba",
+      "npu_hw.h": "07178b696ca7941ec09df6ea6b1a7bfd183e7922",
+      "npu_hw_access.c": "15883dbb25d127e49bb36eaa5e23eaaf0e77c02e",
+      "npu_hw_access.h": "1d5f5209c12e352e4ccdad3b7db32eb9e480d538",
+      "npu_mgr.c": "1b666e1f73afdc194570c7ad581bce05f10e0b89",
+      "npu_mgr.h": "049552acf9e100685ab0c0574bd18218251de94c",
+      "include/uapi/linux/msm_npu.h": "bd68c53b074d9aefc4c9a420c69ec83854b41ecf"
+    },
+    "licence": "GPL-2.0-only; UAPI is GPL-2.0-only WITH Linux-syscall-note",
+    "copyright": "The Linux Foundation; individual 2017-2019 notices preserved"
+  },
+  "reference_derivative": {
+    "tip": "a22cf8ecf228dae34ba6961c0eab026e03c4027c",
+    "diff_from_import": "18 files changed, 900 insertions, 117 deletions",
+    "existing_upstream_files_delta": "479 insertions and 117 deletions in 10 files",
+    "new_compatibility_lines": 421,
+    "change_commits": [
+      "15915381b45d38d0a85bd8971165337fb63dc470",
+      "d05141663468396268a158fc5ffd2a99b128e5de",
+      "5936567aa19db4508d84b98e4aa128fa071fa931",
+      "099e93c2a926a7cd1ffc89d9f7a4aaf682917240",
+      "2468d779ae401f32962c02b60e92de1c9a228e00",
+      "9603d75fbb68655ddfeb88c01d9a131d832f0901",
+      "95071ddf55b3f7c85fc68453ebdbf4a162458750",
+      "04afc6e9c42fcfc54049b323ecfa2c39363c65b7",
+      "0e2066de7d229a048779cae8ab36a55f5de44c05"
+    ],
+    "audited_blobs": {
+      "Makefile": "cb57fdf61e09b1f8f152c2ae91806b3a275fd7ff",
+      "npu_common.h": "d515f94859d4ead16178587ec8e52930a6a96e30",
+      "npu_dbg.c": "a60c8ecaf7b6b30e8eb47fe4b29dd6d2f9c85ca4",
+      "npu_debugfs.c": "daa130ff4b13a60914fe256907d92ea106491636",
+      "npu_dev.c": "b8d8c402aabb7629371f6471fecf0cf3f3d48567",
+      "npu_host_ipc.c": "d7eaabce889f870f07828310615d5981d5a94f77",
+      "npu_hw_access.c": "312ed8bfb763ad819bb2c925ab2c609ad89db041",
+      "npu_hw_access.h": "925f672a9f2556d01d3c811ad49c73681c9d8662",
+      "npu_mgr.c": "f0eaa80fc639cf9580767c5051ea002ebc4555ef",
+      "npu_mgr.h": "1641e965dd7c75c03cb95f5673bec9488ebfed93"
+    },
+    "compatibility_blobs": {
+      "asm/dma-iommu.h": "51fe89d3fff916b7df8036a2fcc103ade5e9e14a",
+      "dt-bindings/msm/msm-bus-ids.h": "906cbd8d9fdcd804184b583d6c8c6644752b34b1",
+      "linux/msm-bus.h": "bc58b0679c0764ba9af7e0d8e245a2bfaf92c4d8",
+      "linux/msm_dma_iommu_mapping.h": "25feec629ac7bda9a2b2b7136fdffb61aa49ac5f",
+      "soc/qcom/devfreq_devbw.h": "56f542d9d38eea1a6bc6c292497cf7b902856609",
+      "soc/qcom/subsystem_notif.h": "7fac7f64ae6cc3611590517fe029fa9ae486ae72",
+      "soc/qcom/subsystem_restart.h": "b26a0a6651188f510618ca2a1a5ba7d8b2df3629"
+    }
+  },
+  "reference_kernel": {
+    "repository": "https://gitlab.postmarketos.org/soc/qualcomm-sm8250/linux.git",
+    "tag": "sm8250-7.2.0_git20261010",
+    "commit": "3c5440e9dd3c3e3b5735ad8f1b22bdfd02c707d9",
+    "archive_sha256": "993203d3864fae0652171a5075965efa78e21867bc9c4ef05169e858004234a4",
+    "archive_sha512": "05df1589411d2817fecc403402f1dea2c405c5de102bf92e23089e430fc2c623702bd778fbea5b87f70ea02e9eff7f02a7de292f895d47ff40ae88dafdfbab58",
+    "archive_hashes_verified": true,
+    "package_config_sha512": "9d5edf4691c27791bfb5a632c8ebbaa10727f8adb22a89147b28b3e213f6ffb8ff1d4f0f1e5987b340a5097324c9d8d7f3c20a1e944238adfac83c8cf8b709de",
+    "npu_config_sha256": "4054a4b7b4493aadd586dcda5e3bcf6fe5262d08aa81ac609ae9ca396684f0b2",
+    "npu_config_blob": "719876853bd754d31206798e6e3408acb97a3298",
+    "fastrpc_patch_sha256": "dd3617cc088701243f058ad61e214d61956717660afb7f45d7760f2e7a0a9a9c",
+    "fastrpc_patch_blob": "37eca18034aa2e22c35d9a33d63f878834384e08",
+    "pmaports_commit": "5689012ae4e52c8f8d2d6bd3f26e7d680c6e7d71",
+    "apkrbuild_sha256": "c6c4a314676686f85c7704e71f4b40c53b39865fae169f78ce54fd97cd453655",
+    "note": "The reference archive is pinned independently of the Omarchy kernel. The active reference tree also carried the recorded patch/config deltas; a bare archive or vermagic match is not sufficient provenance."
+  },
+  "omarchy_kernel": {
+    "repository": "https://github.com/derekross/linux-omarchy-mobile.git",
+    "base_ref": "origin/omamobile",
+    "base_commit": "26867fc4e826a03d1095341af50b6165d4ea5164",
+    "topic_branch": "omamobile-kebab-npu",
+    "worktree": "/home/robertzas/omamobile-kernel/wt-kebab-npu",
+    "output": "/home/robertzas/omamobile-kernel/out-kebab-npu",
+    "compiler_tree_sha256": "111d4532e29ceb47cd6392ded7319c24d8ae5dd510b9a0770fc7bcb5d27a7881",
+    "compiler_source_commit": "29182889399818f97baa65ea238c80e8117981eb"
+  },
+  "excluded_sources": [
+    {
+      "path": "docker/npu/driver/power/npu-power.c",
+      "audited_blob": "6b4574617a305570dfb439b6adcb86d8e7e6eb47",
+      "reason": "A hybrid local probe. Its named android-11.0.0_r0.56 source does not match the cited clock file; do not import or redistribute it as a clean implementation.",
+      "unresolved_clock_blob": "85e7774d8fc6cee682925ea1180d3ab846be7d5a",
+      "official_oneplus_clock_blob": "7972284ae8874c223192c294f28e4480cd5ba090",
+      "codelinaro_tag_clock_blob": "ad21d2b9077ab4b5a90f8ce322a275186bd5c3ee",
+      "official_branches_checked": 10
+    },
+    {
+      "path": "docker/npu/driver/pas/npu-pas.c",
+      "audited_blob": "220ff7bd49beef99a8e191c808952d50793a7ba4",
+      "reason": "Use a new bounded implementation with explicit mainline mdt_loader attribution rather than importing a probe with incomplete derivative-source documentation."
+    }
+  ],
+  "clean_modules": {
+    "msm_npu": {
+      "directory": "drivers/misc/msm_npu",
+      "provenance_manifest": "drivers/misc/msm_npu/provenance.json",
+      "provenance_sha256": "ac437d2f0ccfe4476bd104beca8b2101c40b75747d022ba02551cb054e7fd504",
+      "module_sha256": "281d01378fd82018eaea36f6015ba51352c3eb9730a237cae4ebfe6dbdb1b62f",
+      "native_probe_sha256": "5da9bebc219cd19ebfdb6489a037b3cd3bcbcc65331adc5639ed6e353e6cab6d",
+      "imported_file_count": 23,
+      "static_dt": true,
+      "runtime_dt_mutation": false
+    },
+    "npu-power": {
+      "directory": "drivers/clk/qcom/kebab-npu-power",
+      "provenance_manifest": "drivers/clk/qcom/kebab-npu-power/provenance.json",
+      "module_sha256": "1021a72bcbcb5219cfa22fcd94e8880209909074d9ea3452b47707b257d7f2b8",
+      "permitted_clock_blob": "7972284ae8874c223192c294f28e4480cd5ba090",
+      "reference_probe_imported": false
+    },
+    "npu-pas": {
+      "directory": "drivers/soc/qcom/kebab-npu-pas",
+      "provenance_manifest": "drivers/soc/qcom/kebab-npu-pas/provenance.json",
+      "module_sha256": "22ede5778bd3983094616bcd9a5d2e9ba0a51ce2c10cc9a1e4f009e3847a99e6",
+      "reference_probe_imported": false,
+      "host_elf_tests": 51,
+      "host_hfi_tests": 64,
+      "hfi_table_and_queue_span": 18792,
+      "excluded_power_probe_used": false
+    }
+  },
+  "import_policy": {
+    "currently_imported_driver_files": [
+      "drivers/misc/msm_npu/Kconfig",
+      "drivers/misc/msm_npu/Makefile",
+      "drivers/misc/msm_npu/npu_common.h",
+      "drivers/misc/msm_npu/npu_dbg.c",
+      "drivers/misc/msm_npu/npu_debugfs.c",
+      "drivers/misc/msm_npu/npu_dev.c",
+      "drivers/misc/msm_npu/npu_firmware.h",
+      "drivers/misc/msm_npu/npu_host_ipc.c",
+      "drivers/misc/msm_npu/npu_host_ipc.h",
+      "drivers/misc/msm_npu/npu_hw.h",
+      "drivers/misc/msm_npu/npu_hw_access.c",
+      "drivers/misc/msm_npu/npu_hw_access.h",
+      "drivers/misc/msm_npu/npu_mgr.c",
+      "drivers/misc/msm_npu/npu_mgr.h",
+      "drivers/misc/msm_npu/compat/asm/dma-iommu.h",
+      "drivers/misc/msm_npu/compat/dt-bindings/msm/msm-bus-ids.h",
+      "drivers/misc/msm_npu/compat/linux/msm-bus.h",
+      "drivers/misc/msm_npu/compat/linux/msm_dma_iommu_mapping.h",
+      "drivers/misc/msm_npu/compat/soc/qcom/devfreq_devbw.h",
+      "drivers/misc/msm_npu/compat/soc/qcom/subsystem_notif.h",
+      "drivers/misc/msm_npu/compat/soc/qcom/subsystem_restart.h",
+      "drivers/misc/msm_npu/include/uapi/linux/msm_npu.h",
+      "drivers/misc/msm_npu/msm-npu-probe.c"
+    ],
+    "allowed": "Only the exact OnePlus baseline files above, separately reviewed reference deltas, and new implementations with complete licence and attribution records.",
+    "required": "Preserve all notices, update this manifest for every imported file, and ship corresponding source/build materials with every module.",
+    "prohibited": "No npu-power/npu-pas reference import, unlicensed binary, proprietary firmware, QAIRT binary, decompiled code, or unidentified compatibility source."
+  },
+  "licence_texts": {
+    "GPL-2.0": "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa",
+    "Linux-syscall-note": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f"
+  }
+}
