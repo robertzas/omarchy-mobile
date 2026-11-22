@@ -122,7 +122,7 @@
       "directory": "drivers/misc/msm_npu",
       "provenance_manifest": "drivers/misc/msm_npu/provenance.json",
       "provenance_sha256": "b3045bd4457ba86d4d25b139f98a2b7553ed3b3693fe26446d54fa6393615cd9",
-      "module_sha256": "0749906506d4e3061d6192016396a30a34b00c146cbf9a14f018f831f9479df4",
+      "module_sha256": "feca37cfa40e1c050633e14d890ff8c9db2606dc80a09b187a5a7b68c8830ebd",
       "native_probe_sha256": "5da9bebc219cd19ebfdb6489a037b3cd3bcbcc65331adc5639ed6e353e6cab6d",
       "native_probe_source": "tools/msm-npu-probe.c",
       "native_probe_source_sha256": "a0266db04454d696621bddf4cc647d38b18057c6aaf5c4a8ed11ac2cbd604847",
@@ -134,7 +134,7 @@
     "npu-power": {
       "directory": "drivers/clk/qcom/kebab-npu-power",
       "provenance_manifest": "drivers/clk/qcom/kebab-npu-power/provenance.json",
-      "module_sha256": "01d9bc5b860d45bbc9955717005ef707f801233af15337e4405dfac9715d63cc",
+      "module_sha256": "11f90acb61b65da083a229ee8fd921de8acfce982c6696c7bbf80516bd693e7c",
       "permitted_clock_blob": "7972284ae8874c223192c294f28e4480cd5ba090",
       "reference_probe_imported": false,
       "phase_result_required": "READY 0",
@@ -145,7 +145,7 @@
     "npu-pas": {
       "directory": "drivers/soc/qcom/kebab-npu-pas",
       "provenance_manifest": "drivers/soc/qcom/kebab-npu-pas/provenance.json",
-      "module_sha256": "c6d24e91dc0435c179cafb8b6b4c7eed1908de2baa219a54f0755378fe3e96f4",
+      "module_sha256": "aa735dbb4a342b66b68e74957772f34925e5af2b336525c6c4ffcb9f9c87b8cf",
       "reference_probe_imported": false,
       "host_elf_tests": 51,
       "host_hfi_tests": 64,
