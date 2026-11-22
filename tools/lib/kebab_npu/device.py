@@ -185,6 +185,8 @@ mkdir -p "$RUN"
 [ "$(tr -d '\000' < /proc/device-tree/soc/npu-power@9980000/status)" = okay ] || {
   echo 'kebab-npu: static attended power DT is not active' >&2; exit 59; }
 insmod "$BASE/modules/npu-power.ko" power=1 q6ss_clock=1 aop=1 rcg_restore=0 hfi=0
+[ "$(cat /sys/bus/platform/devices/npu-power@9980000/phase_result)" = 'READY 0' ] || {
+  echo 'kebab-npu: power phase did not reach READY' >&2; exit 62; }
 : > "$RUN/power.ok"
 '''
         elif phase == "pas":
@@ -197,6 +199,8 @@ sha256sum -c --quiet "$BASE/firmware/SHA256SUMS"
 [ "$(tr -d '\000' < /proc/device-tree/soc/npu-pas@9800000/status)" = okay ] || {
   echo 'kebab-npu: static attended PAS DT is not active' >&2; exit 60; }
 insmod "$BASE/modules/npu-pas.ko" load=1 no_init=0 pas_init=1 mem_setup=1 auth=1 hfi=1 gpr_wait=10000
+[ "$(cat /sys/bus/platform/devices/npu-pas@9800000/phase_result)" = 'READY 0' ] || {
+  echo 'kebab-npu: PAS/readiness phase did not reach READY' >&2; exit 63; }
 : > "$RUN/pas.ok"
 '''
         else:

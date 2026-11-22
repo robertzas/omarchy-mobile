@@ -92,10 +92,11 @@ class KebabKernelTests(unittest.TestCase):
             0, 0x9800000, 0, 0x800000,
             0, 0x9900000, 0, 0x20000,
             0, 0x99F0000, 0, 0x10000,
+            0, 0x9980000, 0, 0x10000,
             0, 0x1F40000, 0, 0x40000,
         ])
         self.assertEqual(strings(self.nodes[pas_path]["reg-names"]),
-                         ["pil", "tcm", "core", "tcsr"])
+                         ["pil", "tcm", "core", "cc", "tcsr"])
         iommus = cells(props["iommus"])
         self.assertEqual(len(iommus), 18)
         self.assertEqual([iommus[index] for index in range(1, 18, 3)],
@@ -134,7 +135,9 @@ class KebabKernelTests(unittest.TestCase):
             "drivers/remoteproc/qcom_q6v5_pas.ko", "drivers/soc/qcom/mdt_loader.ko",
         ):
             self.assertTrue((OUTPUT / artifact).is_file(), artifact)
-        self.assertIn("g26867fc4e826", (OUTPUT / "include/config/kernel.release").read_text())
+        head = subprocess.check_output(["git", "-C", str(KERNEL), "rev-parse", "--short=12", "HEAD"],
+                                       text=True).strip()
+        self.assertIn(f"g{head}", (OUTPUT / "include/config/kernel.release").read_text())
 
     def test_npu_modules_match_provenance_and_pinned_toolchain(self):
         self.assertIn("CONFIG_CLANG_VERSION=220002\n", self.config)
@@ -151,7 +154,9 @@ class KebabKernelTests(unittest.TestCase):
             self.assertEqual(digest, provenance["clean_modules"][name]["module_sha256"])
             info = subprocess.check_output(["modinfo", str(path)], text=True)
             self.assertIn("license:        GPL v2", info)
-            self.assertIn("vermagic:       7.3.0-rc6-omamobile-push1-g26867fc4e826-dirty", info)
+            head = subprocess.check_output(["git", "-C", str(KERNEL), "rev-parse", "--short=12", "HEAD"],
+                                           text=True).strip()
+            self.assertIn(f"vermagic:       7.3.0-rc6-omamobile-push1-g{head}-dirty", info)
             self.assertNotIn("\nalias:", info)
         manifest = KERNEL / "drivers/misc/msm_npu/provenance.json"
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
@@ -176,11 +181,25 @@ class KebabKernelTests(unittest.TestCase):
         self.assertIn("All 51 parser tests passed", result.stdout + result.stderr)
         self.assertIn("All 64 HFI parser tests passed", result.stdout + result.stderr)
         pas_source = (KERNEL / "drivers/soc/qcom/kebab-npu-pas/npu-pas-main.c").read_text()
-        self.assertLess(pas_source.index("kebab_npu_pas_hfi_prepare(npu);"),
-                        pas_source.index("qcom_pas_auth_and_reset(npu->pas_id);"))
+        run_start = pas_source.index("static int kebab_npu_pas_run(")
+        run = pas_source[run_start:pas_source.index("\nstatic int kebab_npu_pas_probe(", run_start)]
+        self.assertLess(run.index("kebab_npu_pas_check_idle(npu);"),
+                        run.index("kebab_npu_pas_load_segments(npu, &image);"))
+        self.assertLess(run.index("kebab_npu_pas_load_segments(npu, &image);"),
+                        run.index("qcom_pas_init_image(npu->pas_ctx);"))
+        self.assertLess(run.index("qcom_pas_mem_setup(npu->pas_ctx);"),
+                        run.index("kebab_npu_pas_hfi_prepare(npu);"))
+        self.assertLess(run.index("kebab_npu_pas_hfi_prepare(npu);"),
+                        run.index("qcom_pas_auth_and_reset(npu->pas_id);"))
+        self.assertLess(run.index("qcom_pas_auth_and_reset(npu->pas_id);"),
+                        run.index("kebab_npu_pas_wait_ready(npu);"))
         self.assertIn("KEBAB_NPU_FW_MAIN_READY", pas_source)
         self.assertIn("KEBAB_NPU_FW_STACK_CORRUPT", pas_source)
         self.assertIn("gpr_wait * 1000", pas_source)
+        self.assertIn("PROBE_FORCE_SYNCHRONOUS", pas_source)
+        power_source = (KERNEL / "drivers/clk/qcom/kebab-npu-power/npu-power.c").read_text()
+        self.assertIn("kebab_npu_hold_cc_reset", power_source)
+        self.assertIn("PROBE_FORCE_SYNCHRONOUS", power_source)
 
     def test_print_build_manifest(self):
         for artifact in ("arch/arm64/boot/Image.gz",

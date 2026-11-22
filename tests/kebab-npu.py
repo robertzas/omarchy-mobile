@@ -208,6 +208,9 @@ if "exec dmesg -w" in script:
     print("fake kernel log", flush=True)
     time.sleep(30)
     sys.exit(0)
+if "phase_result)" in script and os.environ.get("FAKE_PHASE_ERROR"):
+    print("simulated terminal phase failure")
+    sys.exit(int(os.environ["FAKE_PHASE_ERROR"]))
 if "qnn-net-run" in script and os.environ.get("FAKE_QNN_RC"):
     print("simulated QNN failure")
     sys.exit(int(os.environ["FAKE_QNN_RC"]))
@@ -402,6 +405,19 @@ class NpuTests(unittest.TestCase):
                             and "qcom,msm_npu@9900000/status" in script for script in scripts))
         self.assertTrue(all("watchdog.armed" in script for script in scripts
                             if "insmod" in script))
+        self.assertTrue(any("devices/npu-power@9980000/phase_result" in script
+                            and "READY 0" in script for script in scripts))
+        self.assertTrue(any("devices/npu-pas@9800000/phase_result" in script
+                            and "READY 0" in script for script in scripts))
+
+    def test_terminal_phase_status_failure_is_fatal(self):
+        for phase, error in (("power", "62"), ("pas", "63")):
+            result = self.run_tool("load", "--phase", phase, device=True,
+                                   confirm=f"load-{phase}",
+                                   extra_env={"FAKE_PHASE_ERROR": error})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"status {error}", result.stderr)
+            self.assertNotIn("phase completed", result.stdout)
 
     def test_identity_failure_propagates(self):
         result = self.run_tool("load", "--phase", "power", device=True,
