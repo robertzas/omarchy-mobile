@@ -17,7 +17,7 @@ Omarchy Mobile runs native Omarchy (Arch Linux ARM, Hyprland, Omarchy's packages
 - **Never read or write PMU registers from userspace** (no `devmem`, no `debugfs/regmap/*pmu*/registers`). PMU writes from userspace are silently ignored, and one read of a PMU G3D register crashed the phone. Use the kernel's SMC-backed `exynos-pmu` regmap.
 - **`devmem` is `devmem ADDR [VALUE]`.** A second argument is written, so `devmem ADDR 32` writes 0x20. This once clobbered live DSIM timing registers.
 - **Read only blocks that are known powered and clocked, one register per call on a first probe.** A read of an unpowered block aborts the SoC and kills the session.
-- **Read-only steps first, then one change per boot.** New DT nodes stay `disabled` and are enabled by an overlay in [`device/cheetah/overlays/`](device/cheetah/overlays). Blacklist a module before installing a DTB that enables its node. Two new things that fail together tell you nothing.
+- **Read-only steps first, then one change per boot.** New DT nodes stay `disabled` and are enabled by an overlay in [`device/cheetah/overlays/`](device/cheetah/overlays). Blacklist a module before installing a DTB that enables its node. Two new things that fail together tell you nothing. **Kebab NPU is the explicit exception to runtime overlays:** use separately built static base/attended DTs and never mutate the live DT with `of_changeset`.
 - **Arm a safety net before every risky step:**
   - for anything that loads drivers or pokes hardware, a log stream to the laptop first and `--watchdog` (the stage tools do both);
   - for anything that can cut USB, a dead-man switch: `tools/usbc-deadman`, or `systemd-run --unit=x-deadman --on-active=90 <undo>`, then confirm over a *fresh* SSH login (`tools/phone-ssh --fresh`) and stop the timer;
@@ -97,6 +97,7 @@ tools/phone-ssh CMD    -> run anything; stream files with  ssh 'cat > f' < f
 | `tools/kernel-pr-check [-C KERNEL] [--build OUT] [--merge] BASE [HEAD]` | The same gate for linux-omarchy-mobile pull requests: a human Signed-off-by from the author (a `Co-Authored-By` only warns; the kernel takes `Assisted-by`), subsystem prefixes, `checkpatch --strict`, identifiers, and with `--build` the `W=1` builds of touched C files, device trees (new warnings only, against the base) and bindings. `--merge` builds the pull request merged onto BASE, as CI does, and reports a conflict as "rebase needed". Build it in the project container with the Android clang on `PATH` |
 | `tools/phone-ssh [--fresh\|--stop] CMD` | Run a command on the phone. `OMAMOBILE_SSH_SHARE=1` shares one connection (kept 60 s), so a key that needs a touch per connection asks once rather than about 25 times in `push`. A shared connection survives what happens to new ones, so a check that SSH still works after a USB or firewall step uses `--fresh` (`tools/usbc-deadman` always does) |
 | `tools/phone-smoke` | Read-only smoke test of a running phone, with a report for the pull request: boot slot, storage guard, root, kernel health, USB, session, then display, GPU, touch, radios, battery, sound, sensors and cameras as evidence. `--here` on the phone, `--json` for a machine |
+| `tools/kebab-npu` | Offline manifest/firmware/native-tensor checks and attended, identity-pinned kebab direct-HTA staging/phases. Every device invocation needs fresh confirmation, an explicit key/known-hosts/target and pinned serial hash. Static attended DT only; no autoload, runtime DT mutation or unload rollback. Hardware gates remain human-approved |
 | `omamobile-update` (on the phone; `omamobile-omarchy`) | What `omarchy update` runs on the phone: Omarchy's own update with the phone's stand-ins (docs/RELEASES.md §5.4). `check --json` is read-only; an update changes the phone's packages and restarts the shell, so it is the human's call |
 | `omamobile-boot-update status\|preflight\|write\|rollback` (on the phone; `omamobile-boot-update`) | Turns the installed `linux-omamobile` into slot B's images and writes them, guarded and verified ([RELEASES](docs/RELEASES.md) §5.3, §5.5); its pacman hook does nothing unless `/etc/omamobile/boot-update.conf` says `AUTO_WRITE=yes`, which development phones don't. `status`, `preflight` and `--dry-run` are read-only; `write` and `rollback` write slot B, so they are the human's call, like `push` |
 | `omamobile-modem nv-overlay status\|diff\|capture\|reset [--all]` (on the phone; `omamobile-modem` 0.1.15+) | The modem's NV overlay (section 1): `status` and `diff` are read-only (`diff` lists what the modem changed since its start, names and sizes, and what would be kept); `capture` keeps the modem's allowed writes now (run it before a `reboot-to`, which skips the unit's stop); `reset` deletes the overlay, so the next boot runs from the backup alone. Turning it on (`/etc/omamobile/modem-nv-overlay-enable`) and resetting it are the human's call |
@@ -117,6 +118,8 @@ Logs from these tools land in `logs/` (gitignored). Quote the relevant lines in 
 ## 4. Gotchas we hit on gs201
 
 Each entry gives the gotcha, then the reason or the fix. Details are in the linked plan.
+
+> **Do not assume 172.16.42.1 is one particular phone.** That address is the USB Ethernet gadget interface and may belong to any connected device. Always verify the device identity first (`fastboot getvar product` or another device-specific indicator) before operating on it.
 
 ### Boot chain and device tree
 
@@ -227,6 +230,9 @@ Each entry gives the gotcha, then the reason or the fix. Details are in the link
 | `device/cheetah/NOTES.md` | Findings from real hardware, newest first |
 | `device/cheetah/*-PLAN.md`, `*-RESEARCH.md` | One plan per subsystem: facts, design, gated runbook, results |
 | `device/cheetah/overlays/*.dtso` | Bring-up overlays that turn on disabled nodes |
+| `device/kebab/BRINGUP-M1.md`, `NPU-PLAN.md`, `NOTES.md` | Kebab first-light and direct-HTA gates, exact evidence and remaining blockers |
+| `device/kebab/npu/provenance.json`, `npu/LICENSES/` | Clean NPU import lock, per-file history and exact GPL/UAPI licence texts |
+| `tools/lib/kebab_npu/`, `tests/kebab-*.py` | Offline firmware/FDT/manifest/numerics libraries and fake-device fixtures; no hardware access |
 | `initramfs/init` | Storage guard, USB gadget, SSH, switch to Arch |
 | `kernel/configs/omamobile.config` | Config fragment on top of arm64 `defconfig`, commented by plan |
 | `packages/omamobile-device-cheetah` | Boot-success marker, Wi-Fi and AoC start scripts, udev, modprobe and systemd policy |
