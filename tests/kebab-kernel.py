@@ -162,8 +162,8 @@ class KebabKernelTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
                          provenance["clean_modules"]["msm_npu"]["provenance_sha256"])
         imported = json.loads(manifest.read_text())
-        self.assertEqual(imported["file_count"], 23)
-        self.assertEqual(len(imported["files"]), 23)
+        self.assertEqual(imported["file_count"], 22)
+        self.assertEqual(len(imported["files"]), 22)
         for source in (KERNEL / "drivers/misc/msm_npu").glob("*.c"):
             text_source = source.read_text()
             self.assertNotIn("of_changeset", text_source)

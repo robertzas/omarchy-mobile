@@ -55,10 +55,17 @@ def _check_provenance() -> None:
         if _sha256(path) != expected:
             raise UsageError(f"licence text hash mismatch: {name}")
     imported = provenance["import_policy"]["currently_imported_driver_files"]
-    if len(imported) != 23 or len(set(imported)) != 23:
-        raise UsageError("the reviewed 23-file msm_npu import manifest is incomplete")
+    if len(imported) != 22 or len(set(imported)) != 22:
+        raise UsageError("the reviewed 22-file msm_npu import manifest is incomplete")
     if provenance["clean_modules"]["msm_npu"]["imported_file_count"] != len(imported):
         raise UsageError("msm_npu module and imported-file provenance disagree")
+    attach = provenance["clean_modules"]["msm_npu"]
+    for field, path in (
+        ("native_probe_source_sha256", ROOT / attach["native_probe_source"]),
+        ("native_probe_uapi_sha256", PROVENANCE.parent / "include/uapi/linux/msm_npu.h"),
+    ):
+        if _sha256(path) != attach[field]:
+            raise UsageError(f"native probe provenance mismatch: {path}")
 
 
 def _firmware(args) -> None:

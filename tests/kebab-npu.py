@@ -282,9 +282,9 @@ class NpuTests(unittest.TestCase):
         self.assertEqual(provenance["reference_kernel"]["commit"],
                          "3c5440e9dd3c3e3b5735ad8f1b22bdfd02c707d9")
         imported = provenance["import_policy"]["currently_imported_driver_files"]
-        self.assertEqual(len(imported), 23)
-        self.assertEqual(len(set(imported)), 23)
-        self.assertEqual(provenance["clean_modules"]["msm_npu"]["imported_file_count"], 23)
+        self.assertEqual(len(imported), 22)
+        self.assertEqual(len(set(imported)), 22)
+        self.assertEqual(provenance["clean_modules"]["msm_npu"]["imported_file_count"], 22)
         self.assertEqual(len(provenance["excluded_sources"]), 2)
         for name, expected in provenance["licence_texts"].items():
             data = (ROOT / "device/kebab/npu/LICENSES" / name).read_bytes()

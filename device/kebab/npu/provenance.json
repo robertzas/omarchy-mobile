@@ -121,10 +121,13 @@
     "msm_npu": {
       "directory": "drivers/misc/msm_npu",
       "provenance_manifest": "drivers/misc/msm_npu/provenance.json",
-      "provenance_sha256": "ac437d2f0ccfe4476bd104beca8b2101c40b75747d022ba02551cb054e7fd504",
+      "provenance_sha256": "b3045bd4457ba86d4d25b139f98a2b7553ed3b3693fe26446d54fa6393615cd9",
       "module_sha256": "0749906506d4e3061d6192016396a30a34b00c146cbf9a14f018f831f9479df4",
       "native_probe_sha256": "5da9bebc219cd19ebfdb6489a037b3cd3bcbcc65331adc5639ed6e353e6cab6d",
-      "imported_file_count": 23,
+      "native_probe_source": "tools/msm-npu-probe.c",
+      "native_probe_source_sha256": "a0266db04454d696621bddf4cc647d38b18057c6aaf5c4a8ed11ac2cbd604847",
+      "native_probe_uapi_sha256": "cabd1c473f25044a3477679e3fc0b976b7d182cc4aafad1f83b6220b4dc1734b",
+      "imported_file_count": 22,
       "static_dt": true,
       "runtime_dt_mutation": false
     },
@@ -179,8 +182,7 @@
       "drivers/misc/msm_npu/compat/soc/qcom/devfreq_devbw.h",
       "drivers/misc/msm_npu/compat/soc/qcom/subsystem_notif.h",
       "drivers/misc/msm_npu/compat/soc/qcom/subsystem_restart.h",
-      "drivers/misc/msm_npu/include/uapi/linux/msm_npu.h",
-      "drivers/misc/msm_npu/msm-npu-probe.c"
+      "drivers/misc/msm_npu/include/uapi/linux/msm_npu.h"
     ],
     "allowed": "Only the exact OnePlus baseline files above, separately reviewed reference deltas, and new implementations with complete licence and attribution records.",
     "required": "Preserve all notices, update this manifest for every imported file, and ship corresponding source/build materials with every module.",
