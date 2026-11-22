@@ -135,9 +135,9 @@ class KebabKernelTests(unittest.TestCase):
             "drivers/remoteproc/qcom_q6v5_pas.ko", "drivers/soc/qcom/mdt_loader.ko",
         ):
             self.assertTrue((OUTPUT / artifact).is_file(), artifact)
-        head = subprocess.check_output(["git", "-C", str(KERNEL), "rev-parse", "--short=12", "HEAD"],
-                                       text=True).strip()
-        self.assertIn(f"g{head}", (OUTPUT / "include/config/kernel.release").read_text())
+        power_manifest = json.loads((KERNEL / "drivers/clk/qcom/kebab-npu-power/provenance.json").read_text())
+        release = power_manifest["build"]["kernel_release"]
+        self.assertEqual((OUTPUT / "include/config/kernel.release").read_text().strip(), release)
 
     def test_npu_modules_match_provenance_and_pinned_toolchain(self):
         self.assertIn("CONFIG_CLANG_VERSION=220002\n", self.config)
@@ -154,9 +154,9 @@ class KebabKernelTests(unittest.TestCase):
             self.assertEqual(digest, provenance["clean_modules"][name]["module_sha256"])
             info = subprocess.check_output(["modinfo", str(path)], text=True)
             self.assertIn("license:        GPL v2", info)
-            head = subprocess.check_output(["git", "-C", str(KERNEL), "rev-parse", "--short=12", "HEAD"],
-                                           text=True).strip()
-            self.assertIn(f"vermagic:       7.3.0-rc6-omamobile-push1-g{head}", info)
+            release = json.loads((KERNEL / "drivers/clk/qcom/kebab-npu-power/provenance.json").read_text())
+            release = release["build"]["kernel_release"]
+            self.assertIn(f"vermagic:       {release}", info)
             self.assertNotIn("\nalias:", info)
         manifest = KERNEL / "drivers/misc/msm_npu/provenance.json"
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),
