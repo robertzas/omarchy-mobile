@@ -10,9 +10,10 @@ package has run on kebab**. The combined first-light/NPU work is in
 `~/omamobile-kernel/out-kebab-npu`. The final boot image still requires an
 approved stock `LIVE_DTB`; no final boot image, flash, wipe or partition write
 has been made. A fastboot candidate reported `kona` and unlocked but no model;
-it was rebooted with approval for identification and did not re-enumerate, so
-the boot state and independent OnePlus 8T identity remain unverified. The
-rootfs is
+it was rebooted with approval for identification and did not re-enumerate. The
+owner has confirmed `kona` as a valid OnePlus 8T identifier, so fastboot
+identity is accepted; the candidate is currently absent and its boot state and
+stock provenance remain unverified. The rootfs is
 `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst`, SHA-256
 `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`.
 The NPU has a separate plan in [NPU-PLAN.md](NPU-PLAN.md), and no NPU
@@ -262,7 +263,7 @@ row, including rows labelled read-only when a device is accessed.
 | --- | --- | --- | --- | --- | --- |
 | H0 | Inspect stock Android over one pinned ADB connection; capture only the required model, device, build, slot, and unlock properties privately | Two independent properties identify kebab; exact stock build and active slot recorded | Wrong/ambiguous device, locked bootloader, or missing recovery image | None; no state change | Low |
 | H1 | Capture stock facts and rooted live FDT, dmesg, iomem, interrupts, modules, partition names, and firmware list into private storage | Capture is complete, kebab-compatible, and contains no unexpected second device | Any read requires an unsafe register access; capture is incomplete | None; do not run raw register probes | Low |
-| H2 | Enter fastboot with the human, then read product, unlock state, current slot, slot flags, partition sizes, and bootloader variables using the pinned serial | Same physical kebab; stock slot and all recovery facts recorded | Identity is only `kona`, values differ from stock, or any requested write appears | Stay in fastboot or boot verified stock with the human | Low |
+| H2 | Enter fastboot with the human, then read product, unlock state, current slot, slot flags, partition sizes, and bootloader variables using the pinned serial | Same physical kebab; stock slot and all recovery facts recorded | `kona` is not corroborated by the owner's explicit target confirmation and pinned serial, values differ from stock, or any requested write appears | Stay in fastboot or boot verified stock with the human | Low |
 | H3 | After O0-O4 and a separate approval, RAM-boot exactly the hashed `$KERNEL_OUT/images/boot.img` with `fastboot -s <serial> boot ...` | Mainline console appears; USB NCM/ACM and fresh SSH come up; no partition was flashed | No USB, wrong DT, memory-map mismatch, watchdog/reset loop, storage error, or unexpected slot change | Human uses kebab's verified button path to fastboot and boots verified stock; do not repeatedly spend slot retries | Medium |
 | H4 | On a fresh SSH connection, recheck compatible/model, kernel release, UDC state, mount table, and every UFS disk/partition `ro` flag | `oneplus,kebab`; no unexpected writable node; no Android filesystem mounted; no kernel/SMMU/UFS errors | Any unexpected writable partition, guard failure, oops, or identity mismatch | Stop all driver work; return to stock through the attended recovery path | Low |
 | H5 | Take a complete private, read-only recovery/NV backup and verify each copy against a second read and SHA-256 | All required partitions copied and checked; stock boot images restorable | Missing partition, changing hash, I/O error, or non-read-only source | No further bring-up; preserve the partial copy only as diagnostics, never as a valid backup | Low |

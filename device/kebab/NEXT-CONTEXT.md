@@ -141,9 +141,11 @@ env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
   has not been built. The kernel/Image/DTB builds themselves pass. A later
   fastboot candidate reported `kona` and unlocked but no model, current slot or
   partition sizes. It was rebooted with approval for identification and did not
-  re-enumerate over ADB or fastboot; its boot state is unknown and independent
-  OnePlus 8T identity remains unverified. No flash, wipe or partition write
-  occurred. The separate Pixel 7 Pro gadget and wireless `ceres-aw` device are
+  re-enumerate over ADB or fastboot; its boot state is unknown. The owner has
+  confirmed `kona` as a valid OnePlus 8T identifier, so fastboot identity is
+  accepted, but the candidate is currently absent and stock evidence is missing.
+  No flash, wipe or partition write occurred. The separate Pixel 7 Pro gadget
+  and wireless `ceres-aw` device are
   non-target and were not modified.
 - AArch64 code/data reproduces under `LC_ALL=C`; only the original 20-byte GNU
   build ID is unrecovered. Accepted artifacts are unchanged and no build ID was
@@ -245,8 +247,9 @@ hardware-validated NPU artifact exists.
    qcom repository installer's fake-fastboot dry-run and retained payload
    inspection (`tools/install-phone`, `kona`, only `boot_b` and raw `userdata`).
    A real dry-run still needs the final non-synthetic boot image and a uniquely
-   identified OnePlus 8T. The `kona` fastboot candidate's model and post-reboot
-   state are unverified, and it is not currently discoverable. Qcom release
+   identified OnePlus 8T. The owner confirmed `kona` as valid target identity;
+   the candidate's post-reboot state is unknown and it is not currently
+   discoverable. Qcom release
    bundles/provisioning profiles are not implemented and remain refused.
 4. **NPU:** obtain real stock firmware evidence, generate HTA contexts and run
    N5-N15 on the attended OnePlus 8T. CPU reproduction and application schemas

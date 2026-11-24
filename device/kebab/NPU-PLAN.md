@@ -14,9 +14,11 @@ device acceptance gate remain open.** The recorded kernel build is
 `7.3.0-rc6-omamobile-push1-g8d50231ca275`; later commits are provenance or
 host-test-only. The CPU detector remains the default. No Omarchy NPU module,
 firmware, or QAIRT binary has run on kebab in this repository. A fastboot
-candidate reported `kona` and unlocked, but exposed no model and did not
-re-enumerate after an approved identification reboot, so independent OnePlus 8T
-identity and stock provenance remain unverified. The attached USB gadget is a
+candidate reported `kona` and unlocked but did not re-enumerate after an
+approved identification reboot. The owner has confirmed that `kona` is a valid
+OnePlus 8T identifier, so fastboot identity is accepted; the candidate is
+currently absent and stock provenance remains unverified. The attached USB
+gadget is a
 non-target Pixel 7 Pro and was not queried or modified. The reference
 implementation is experimentally functional but is **not fully optimized or
 production-ready**.
@@ -1260,9 +1262,12 @@ discovery. Its current boot state is therefore unknown; independent OnePlus 8T
 model identity, stock build provenance and `LIVE_DTB` were not obtained. No
 flash, wipe, slot switch or partition write occurred.
 
-The exact next requirement is for that `kona` fastboot candidate to reappear in
-an independently identifiable stock-Android/ADB or fastboot state. Only then
-can model, stock build and live-DT evidence be captured and the real qcom image
-be built and inspected. No Omarchy or NPU hardware result is claimed. Evidence
+The owner has since confirmed that `kona` is a valid OnePlus 8T identifier, so
+`product: kona` plus that explicit confirmation is accepted for the pinned
+fastboot candidate; a separate model string is not required. A ten-minute
+serial-pinned read-only wait then found no device. The exact next requirement is
+for that accepted candidate to reappear in stock-Android/ADB or fastboot so stock
+build and live-DT evidence can be captured and the real qcom image built and
+inspected. No Omarchy or NPU hardware result is claimed. Evidence
 is in `out/kebab/review/device-20261124/report.json`; serials and network
 identifiers remain confined to ignored private files.

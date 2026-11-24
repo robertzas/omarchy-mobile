@@ -24,6 +24,11 @@ support (a working Linux on this hardware), and mainline
   flash, wipe, slot switch or partition write occurred. The next step requires
   that candidate to reappear in an identifiable stock-Android/ADB or fastboot
   state. Private serial/network evidence stays out of the repository.
+- The owner subsequently confirmed that `kona` is a valid OnePlus 8T identifier.
+  `product: kona` plus that explicit confirmation is now accepted for the pinned
+  fastboot candidate; a separate model string is not required. A ten-minute
+  serial-pinned read-only wait found no device, so stock build/LIVE_DTB capture
+  and every write remain blocked on the candidate reappearing.
 
 ## 2026-11-24 (final offline pass): real-rootfs installer evidence and target boundary
 
