@@ -239,4 +239,32 @@ To come back to Omarchy Mobile later, run the installer again (step 3). Take a n
 - **The phone doesn't answer at all:** hold **Volume Down** and **Power** for about 20 seconds to reach Fastboot Mode. From there you can run the installer again, or go back to Android.
 - **To ask for help,** [open an issue](https://github.com/derekross/omarchy-mobile/issues) with what you ran and what it printed. Remove serial numbers, your IMEI, your Wi-Fi network's name and MAC addresses before you post, and never attach the radio backup.
 
+## OnePlus 8T (kebab): development installer
+
+Kebab is not a release device yet. A signature-verified offline rootfs is
+built, but a real install still needs an approved stock `LIVE_DTB` and a
+uniquely identified OnePlus 8T; a synthetic chain image is only a host test
+fixture. `tools/make-bundle` refuses qcom-abl until a qcom-specific release
+bundle and provisioning profile exists.
+
+When those inputs exist, `bin/omamobile images` records `images/DEVICE` and
+`images/TOOLCHAIN` (compiler, chain inputs and the `LIVE_DTB` hash). Use the
+repository installer in dry-run mode first:
+
+```sh
+tools/install-phone --device kebab \
+  --images "$KERNEL_OUT/images" --rootfs /path/to/rootfs.img.zst --dry-run
+```
+
+The qcom path checks `FASTBOOT_PRODUCT=kona`, the unlocked bootloader and the
+storage allowlist. Its complete write plan is only `fastboot flash boot_b` and
+`fastboot flash userdata`. It then leaves the phone in fastboot: it does not
+run `--set-active` or reboot until an attended, verified ABL slot-B boot
+procedure exists, and it does not claim slot B has booted. It does not make an
+Android sparse image, does not write
+`AUTO_WRITE=yes`, and does not offer Google/Pixel provisioning. It never flashes
+xbl, ABL, vbmeta, modem, calibration or identity partitions. The typed
+confirmation, the exact-image checks, and human approval before every real
+write or reboot are still mandatory.
+
 The full developer runbook behind this guide, with every check, is [device/cheetah/REINSTALL-RUNBOOK.md](https://github.com/derekross/omarchy-mobile/blob/main/device/cheetah/REINSTALL-RUNBOOK.md).

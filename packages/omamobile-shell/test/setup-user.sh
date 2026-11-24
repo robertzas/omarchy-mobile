@@ -53,6 +53,8 @@ printf '[Desktop Entry]\nType=Application\nName=Papers\nExec=papers\n' >"$A/org.
 for b in gs201-cheetah:gs201 zumapro-tegu:zumapro; do
   mkdir -p "$t/dt-${b%%:*}"; printf 'google,%s\0google,%s\0' "${b%%:*}" "${b#*:}" >"$t/dt-${b%%:*}/compatible"
 done
+mkdir -p "$t/dt-kebab"
+printf 'oneplus,kebab\0qcom,sm8250\0qcom,kona\0' >"$t/dt-kebab/compatible"
 # Omarchy's default-keyring step, as Omarchy ships it (only what's missing)
 mkdir -p "$t/omarchy/install/user"
 cat >"$t/omarchy/install/user/default-keyring.sh" <<'KR'
@@ -219,6 +221,15 @@ RUN_HOME=$h9 RUN_DT=$t/dt-zumapro-tegu run
 grep -cx 'local omarchy_monitor_scale = 8 / 3' "$h9/.config/hypr/monitors.lua" >/dev/null || fail "the 9a's monitor scale is 8 / 3"
 grep -cx 'local omarchy_gdk_scale = 2' "$h9/.config/hypr/monitors.lua" >/dev/null || fail "the 9a's GDK_SCALE step is skipped"
 pass "the Pixel 9a's scale: 8 / 3, GDK_SCALE left at 2"
+
+# OnePlus 8T: oneplus,kebab uses the normal phone scale 3 (360x800 logical).
+h8=$t/kebab; mkdir -p "$h8/.config/hypr" "$h8/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$h8/.config/hypr/"
+printf 'local omarchy_gdk_scale = 2\nlocal omarchy_monitor_scale = "auto"\n' >"$h8/.config/hypr/monitors.lua"
+RUN_HOME=$h8 RUN_DT=$t/dt-kebab run
+grep -cx 'local omarchy_monitor_scale = 3' "$h8/.config/hypr/monitors.lua" >/dev/null || fail "kebab's monitor scale is 3"
+grep -cx 'local omarchy_gdk_scale = 3' "$h8/.config/hypr/monitors.lua" >/dev/null || fail "kebab's GDK_SCALE follows the normal phone scale"
+pass "the OnePlus 8T's normal phone scale is 3 (360x800 logical)"
 
 # Voxtype (phase 3): base.en stays the model, and Whisper's context is cut to
 # the clip (context_window_optimization) once; 0.2.58-0.2.62's tiny.en is

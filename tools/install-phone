@@ -127,17 +127,21 @@ done < "$conf"
 CODENAME=${D[CODENAME]:-}
 [[ $CODENAME =~ ^[a-z0-9]+$ ]] || die "$conf: no CODENAME"
 [[ $mode == bundle || $CODENAME == "$device" ]] || die "$conf: CODENAME=$CODENAME, expected $device"
-# Legacy descriptors omit BOOT_METHOD; only their Android v4 path is installable.
-# Refuse before image preparation or any fastboot query/write.
+# Legacy descriptors omit BOOT_METHOD and use Android v4. qcom-abl has a
+# separate chain path below; it never enters the Pixel DTB or bundle logic.
 BOOT_METHOD=${D[BOOT_METHOD]-android-v4}
-[[ $BOOT_METHOD == android-v4 ]] || die "$conf: unsupported BOOT_METHOD=$BOOT_METHOD; install-phone supports only android-v4"
-# The descriptor names how ABL picks the base DTB: SOC_IDS (/soc_id, gs101
-# and gs201) or SOC_COMPATIBLE (/soc_compatible, zuma), exactly one, as
-# bin/omamobile checks. A staged descriptor names neither and is refused.
-if [[ -n ${D[SOC_IDS]:-} && -n ${D[SOC_COMPATIBLE]:-} ]]; then
-  die "$conf: SOC_IDS and SOC_COMPATIBLE are exclusive"
-elif [[ -z ${D[SOC_IDS]:-} && -z ${D[SOC_COMPATIBLE]:-} ]]; then
-  die "$conf: SOC_IDS is missing (or SOC_COMPATIBLE); this device can't be installed yet"
+QCOM=0
+[[ $BOOT_METHOD == qcom-abl ]] && QCOM=1
+[[ $BOOT_METHOD == android-v4 || $QCOM == 1 ]] ||
+  die "$conf: unsupported BOOT_METHOD=$BOOT_METHOD; install-phone supports only android-v4"
+if (( ! QCOM )); then
+  # The descriptor names how ABL picks the base DTB: SOC_IDS (/soc_id, gs101
+  # and gs201) or SOC_COMPATIBLE (/soc_compatible, zuma), exactly one.
+  if [[ -n ${D[SOC_IDS]:-} && -n ${D[SOC_COMPATIBLE]:-} ]]; then
+    die "$conf: SOC_IDS and SOC_COMPATIBLE are exclusive"
+  elif [[ -z ${D[SOC_IDS]:-} && -z ${D[SOC_COMPATIBLE]:-} ]]; then
+    die "$conf: SOC_IDS is missing (or SOC_COMPATIBLE); this device can't be installed yet"
+  fi
 fi
 # Images record the device they were built for, as flash and push check:
 # out-int/images holds whichever device was built last.
@@ -387,7 +391,10 @@ fb() { "$FASTBOOT" -s "$serial" "$@"; }
 vars=$(fb getvar all 2>&1 | sed -E 's/^\(bootloader\) //')
 var() { awk -F: -v k="$1" '$1 == k { sub(/^[^:]*:[ ]*/, ""); print; exit }' <<<"$vars"; }
 product=$(var product)
-[[ $product == "$CODENAME" ]] || die "the phone is '${product:-unknown}', not $CODENAME (${D[NAME]:-}): wrong descriptor or wrong phone"
+expected_product=$CODENAME
+(( QCOM )) && expected_product=${D[FASTBOOT_PRODUCT]:-}
+[[ -n $expected_product ]] || die "$conf: FASTBOOT_PRODUCT is required for qcom-abl"
+[[ $product == "$expected_product" ]] || die "the phone is '${product:-unknown}', not $expected_product (${D[NAME]:-}): wrong descriptor or wrong phone"
 [[ $(var unlocked) == yes ]] || die "the bootloader is locked: unlock it first (this erases the phone; see CONTRIBUTING.md)"
 current_slot=$(var current-slot)
 current_bl=$(var version-bootloader)
@@ -511,9 +518,11 @@ trap cleanup EXIT
     fi
   } > "$conf_file"
   printf '%s\n' "$ssh_key" > "$keys_file"
-  printf '%s\n' "# Written by install-phone: a release install takes kernel updates through" \
-    "# omamobile-boot-update's pacman hook (docs/RELEASES.md §5.3). AUTO_WRITE=no stops it." \
-    "AUTO_WRITE=yes" > "$boot_conf"
+  if (( ! QCOM )); then
+    printf '%s\n' "# Written by install-phone: a release install takes kernel updates through" \
+      "# omamobile-boot-update's pacman hook (docs/RELEASES.md §5.3). AUTO_WRITE=no stops it." \
+      "AUTO_WRITE=yes" > "$boot_conf"
+  fi
 )
 unset wifi_psk
 
@@ -522,6 +531,14 @@ rm -f "$copy" "$sparse"
 zstd -q -d --sparse -f "$rootfs" -o "$copy"
 [[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] ||
   die "$rootfs is not an Omarchy Mobile root image (label omamobile-root)"
+boot_update_cmds="rm /etc/omamobile/boot-update.conf"
+if (( ! QCOM )); then
+  boot_update_cmds="$boot_update_cmds
+write $boot_conf /etc/omamobile/boot-update.conf
+sif /etc/omamobile/boot-update.conf mode 0100644
+sif /etc/omamobile/boot-update.conf uid 0
+sif /etc/omamobile/boot-update.conf gid 0"
+fi
 debugfs -w -f - "$copy" >/dev/null 2>&1 <<EOF || true
 mkdir /etc/omamobile
 rm /etc/omamobile/firstboot.conf
@@ -529,11 +546,7 @@ write $conf_file /etc/omamobile/firstboot.conf
 sif /etc/omamobile/firstboot.conf mode 0100600
 sif /etc/omamobile/firstboot.conf uid 0
 sif /etc/omamobile/firstboot.conf gid 0
-rm /etc/omamobile/boot-update.conf
-write $boot_conf /etc/omamobile/boot-update.conf
-sif /etc/omamobile/boot-update.conf mode 0100644
-sif /etc/omamobile/boot-update.conf uid 0
-sif /etc/omamobile/boot-update.conf gid 0
+$boot_update_cmds
 mkdir /root/.ssh
 sif /root/.ssh mode 040700
 sif /root/.ssh uid 0
@@ -546,11 +559,17 @@ sif /root/.ssh/authorized_keys gid 0
 EOF
 cmp -s <(debugfs -R "cat /etc/omamobile/firstboot.conf" "$copy" 2>/dev/null) "$conf_file" || die "writing firstboot.conf into the image copy failed"
 cmp -s <(debugfs -R "cat /root/.ssh/authorized_keys" "$copy" 2>/dev/null) "$keys_file" || die "writing authorized_keys into the image copy failed"
-cmp -s <(debugfs -R "cat /etc/omamobile/boot-update.conf" "$copy" 2>/dev/null) "$boot_conf" || die "writing boot-update.conf into the image copy failed"
+if (( ! QCOM )); then
+  cmp -s <(debugfs -R "cat /etc/omamobile/boot-update.conf" "$copy" 2>/dev/null) "$boot_conf" || die "writing boot-update.conf into the image copy failed"
+fi
 e2fsck -fn "$copy" >/dev/null 2>&1 || die "the image copy doesn't check clean after the writes"
-note "firstboot.conf, root's authorized_keys and boot-update.conf (AUTO_WRITE=yes) written, file system checks clean"
+if (( QCOM )); then
+  note "firstboot.conf and root's authorized_keys written; qcom has no automatic boot-update hook"
+else
+  note "firstboot.conf, root's authorized_keys and boot-update.conf (AUTO_WRITE=yes) written, file system checks clean"
+fi
 userdata_image=$copy
-if command -v img2simg >/dev/null; then
+if (( ! QCOM )) && command -v img2simg >/dev/null; then
   img2simg "$copy" "$sparse"
   rm -f "$copy"
   userdata_image=$sparse
@@ -586,8 +605,12 @@ echo
 echo "These commands, and only these, will run:"
 for p in $BOOT_IMAGES; do echo "    fastboot flash ${p}_b $images/$p.img"; done
 echo "    fastboot flash userdata $userdata_image"
-echo "    fastboot --set-active=b"
-echo "    fastboot reboot"
+if (( ! QCOM )); then
+  echo "    fastboot --set-active=b"
+  echo "    fastboot reboot"
+else
+  echo "    qcom-abl: no slot switch and no reboot; the phone remains in fastboot"
+fi
 echo
 echo "userdata will be ERASED: stock Android's data is lost, and stock Android on"
 echo "slot A will need a factory reset if you ever boot it again. Slot A itself,"
@@ -599,10 +622,16 @@ answer=$(ask "Type the phone's codename ($CODENAME) to go ahead")
 ((dry)) && say "Dry run: printing the commands instead of running them" || say "Flashing"
 for p in $BOOT_IMAGES; do flash "${p}_b" "$images/$p.img"; done
 flash userdata "$userdata_image"
-run --set-active=b
-run reboot
+if (( ! QCOM )); then
+  run --set-active=b
+  run reboot
+fi
 if ((dry)); then
   say "Dry run done: nothing was written to the phone"
+elif (( QCOM )); then
+  say "Writes complete. The phone remains in fastboot; slot B was NOT selected and no reboot was issued."
+  echo "    Use an attended, verified qcom-abl slot-B boot procedure before rebooting."
+  echo "    Do not reboot into slot A with this userdata."
 else
   say "Done. The phone boots slot B; the first boot sets up $username (a few minutes)."
   echo "    Watch it:  tools/phone-ssh 'journalctl -fu omamobile-firstboot'"

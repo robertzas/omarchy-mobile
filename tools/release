@@ -279,6 +279,10 @@ st_kernel() {
 st_build() {
   local commit want got old
   commit=$(need kernel_commit kernel)
+  if [[ $(sed -n 's/^BOOT_METHOD="\([^"]*\)"$/\1/p; s/^BOOT_METHOD=\([^" ]*\)$/\1/p' "$conf") == qcom-abl ]]; then
+    [[ -n ${LIVE_DTB:-} && -f ${LIVE_DTB:-} ]] ||
+      die "qcom-abl release needs an approved stock LIVE_DTB before the kernel build"
+  fi
   # The release output directory holds release builds only: never build over
   # a development kernel someone else uses (a phone's push set, a fallback)
   if [[ -f $RELEASE_KERNEL_OUT/include/config/kernel.release ]]; then

@@ -8,10 +8,13 @@ arch=(aarch64)
 url="https://github.com/derekross/omarchy-mobile"
 license=(MIT)
 depends=(bash systemd)
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+options=(!lto !strip)
 
 build() {
-  # Same syscall as device/dodge/initramfs/reboot-to.c. No libc.
-  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+  export LC_ALL=C LANG=C TZ=UTC SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+  ${CC:-gcc} ${CPPFLAGS:-} ${CFLAGS:-} -nostdlib -static -ffreestanding -fno-stack-protector \
     -fno-asynchronous-unwind-tables -Oz \
     -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
 }
@@ -33,6 +36,7 @@ package() {
   ln -s /dev/null "$pkgdir/etc/systemd/system/systemd-firstboot.service"
   install -Dm644 "$startdir/omamobile-mirrorlist" \
     "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+  install -Dm644 "$startdir/../../device/kebab/device.conf" "$pkgdir/usr/share/omamobile/device.conf"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd and networkd. Nothing else starts.

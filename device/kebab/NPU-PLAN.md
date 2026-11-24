@@ -1,17 +1,23 @@
 <!-- SPDX-License-Identifier: MIT -->
 # OnePlus 8T (kebab): direct HTA/NPU bring-up and optimization plan
 
-Status (2026-11-22): **all remaining source-level offline work through HFI,
-PAS authentication and attach preparation is complete and independently
-reviewed. O3's kernel build passed, but its final boot image still requires an
-approved stock `LIVE_DTB`. Exact stock firmware provenance, new HTA contexts,
-and every device acceptance gate remain open.** The recorded build is
+Status (2026-11-24): **the reviewed power/PAS/HFI/attach implementation is
+unchanged. The complete ONNX-to-CPU model pipeline reproduces offline; AArch64
+code/data matches the accepted libraries under C collation, with only the
+original GNU build ID unrecovered. Base modules, a byte-reproducible release
+initramfs, the device package and a signature-verified offline rootfs are built.
+The rootfs passes its smoke test and the qcom installer's fake-fastboot dry-run
+and payload inspection. O3's final boot image still requires an approved stock
+`LIVE_DTB` and the correctly identified OnePlus 8T; exact stock firmware
+provenance, a real 300-scene application corpus, new HTA contexts, and every
+device acceptance gate remain open.** The recorded kernel build is
 `7.3.0-rc6-omamobile-push1-g8d50231ca275`; later commits are provenance or
-host-test-only. No device has been contacted and the CPU detector remains the
-default. No Omarchy NPU
-module, firmware, or QAIRT binary has run on kebab in this repository, and no
-device was contacted for this work. The reference implementation is
-experimentally functional but is **not fully optimized or production-ready**.
+host-test-only. The CPU detector remains the default. No Omarchy NPU module,
+firmware, or QAIRT binary has run on kebab in this repository, and no OnePlus 8T
+was contacted for this work. The only attached gadget identifies itself as a
+non-target Pixel 7 Pro and was not queried or modified. The reference
+implementation is experimentally functional but is **not fully optimized or
+production-ready**.
 The kernel topic is `omamobile-kebab-npu`, based on `origin/omamobile` at
 `26867fc4e826a03d1095341af50b6165d4ea5164`, with worktree
 `~/omamobile-kernel/wt-kebab-npu` and output `~/omamobile-kernel/out-kebab-npu`.
@@ -670,3 +676,545 @@ CPU-to-NPU inference switch.
 - Can unload/reload, runtime PM, subsystem restart, and system resume be made
   deterministic, or must the first functional release remain reboot-only and
   explicitly document that limitation?
+
+## 13. Host-only reproduction and acceptance evidence (2026-11-23)
+
+### Persisted-state revalidation and stronger offline gates
+
+- The starting state matched the handoff: main port `fca33018`, kernel branch
+  `omamobile-kebab-npu` at `89f11512e`, and audited reference
+  `a22cf8ecf228dae34ba6961c0eab026e03c4027c`. `tools/pr-check origin/main`
+  passed. Full `tests/all` passed with the existing kernel/build fixtures and
+  the kernel-built `dtc`; this included 6 chainload, 7 kernel, 16 then-current
+  NPU/fake-device, 51 ELF and 64 HFI fixtures. No kernel source was changed.
+- The focused offline suites now contain 21 core NPU, 15 reproduction and 18
+  application-acceptance tests. New gates reject a CPU backend or unbound
+  context/input masquerading as HTA, NaN/infinite tolerances, extra or
+  overlapping firmware PT_LOADs, stale segment/entry manifests, duplicate
+  outputs, wrong native shape/dtype/quantization, and ambiguous benchmark text.
+  Benchmark remains blocked because no real structured per-iteration producer
+  or raw N12 evidence schema exists; fake logs cannot create a report. These
+  remain host/fake-device tests, not hardware evidence. After all changes,
+  full `tests/all` passed with the existing kernel fixtures and kernel-built
+  `dtc`, and `tools/pr-check origin/main` passed again.
+- `tools/kebab-npu fixtures elf-closure` checks the actual private chroot and
+  QAIRT manifest together with `readelf`: all 32 ELF files are AArch64 ELF64,
+  every interpreter is recorded, and direct/transitive `DT_NEEDED` dependencies
+  close through normalized RPATH/RUNPATH and the explicit system/vendor paths.
+  Sibling-only and non-ELF dependencies do not pass.
+
+### Exact QAIRT CPU reproduction
+
+`fixtures reproduce` starts from hashed model.cpp/model.bin inputs, builds into
+two fresh directories, requires expected outputs even when a generator returns
+zero, and compares both runs. It never calls `libQnnHta.so`, emits
+`"backend": "QnnCpu"` and `"hta_context_generated": false`, and writes
+`report.json` only after both runs match. The ordinary `fixtures` command stays
+validation-only.
+
+The successful host-only command used explicit private paths in this form:
+
+```sh
+tools/kebab-npu --manifest out/npu/model-fixtures.json fixtures reproduce \
+  --qairt-root "$QAIRT_ROOT" --ndk-root "$ANDROID_NDK_ROOT" \
+  --unwind-library "$HOST_LIBUNWIND" --host-cxx /usr/bin/clang-23 \
+  --output-root out/npu/reproduction-cpu-20261123-final-verified \
+  --target x86_64-linux-clang
+```
+
+The private, ignored reproduction contract pins QAIRT tree SHA-256
+`b54da035cec5e7b36e4997f9f6366e5787bc5c28e5983f85b2c6e649325ca9b1`,
+NDK r26d tree SHA-256
+`095530d5b5e5cad25bac944821517f65bc65f2419f2261149b59b1f0e83f8af6`,
+and system clang 23.1.5 binary SHA-256
+`ca0d2f7fbe94836762f36c7e73292289bc4d5e4b9b5defc320ef0856259a2855`.
+The kernel's separate pinned Android clang was not substituted: an attempted
+x86 build with it correctly failed the exact-library gate. The final report is
+`out/npu/reproduction-cpu-20261123-final-verified/report.json`, with private
+manifest SHA-256
+`cb380aa594c0cad378fb1524a4ccbc945fe228cca7c9fbd5ec437cd16edfaf58`.
+Compiler/preload/flag environment is scrubbed and `en_US.UTF-8` collation is
+pinned explicitly; forcing `C` changed GNU Make's object/link order and was
+correctly rejected rather than accepted as the same binary.
+
+Both clean runs produced these exact, byte-identical artifacts:
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| conv1x1 x86 `libmodel.so` | 43,224 | `930fcfe125301cb8a7bf1b881a34d11d038c285c7ee25fb24377719c41123fa0` |
+| conv1x1 CPU context | 2,832 | `e1e10a9771e6274ccd2c6506e2baef63cfcfbf9215e1b240f93bd67c70ddd1df` |
+| conv1x1 native float output | 32 | `9b666e082dcad9d8d633a740ff6764c122eed42259e122099fe521cd1cc9f05d` |
+| full-model x86 `libmodel.so` | 1,028,872 | `3b0b9bf344ae1073d73e42115137b27684b0907f0fc12605919e3c43c7e95024` |
+| full-model CPU context | 521,056 | `b060328e910a2e138f58a69bc9fec3fd14be830571c5684203a0935412cae686` |
+| full-model stride-16 native uint8 head | 12,495 | `00f83b15a64b768796c57d58e726aefdbc4bdb41e83f083421f1233cf47ca190` |
+| full-model stride-32 native uint8 head | 49,980 | `bafd88ec8914ea51ae45727157249113ba99a983e78e6e0cbab00fcabc0f1ae6` |
+
+The two heads' QNN sidecars are hash-bound and checked for name, NHWC shape,
+uint8 dtype and scale/offset. Native input and output layouts and quantization
+metadata are unchanged. These are QAIRT CPU results only, not HTA contexts,
+execution, accuracy, latency, energy, or application acceptance.
+
+### Reproduction limits that remain explicit
+
+- The accepted AArch64 libraries are **not reproduced**. The integrated gate
+  preserved the failed outputs and wrote no success report. Conv1x1 produced
+  `4b0c5baa46581a338bb32cc5910afd15b6f30c044378766075fad055381043bd`
+  instead of accepted
+  `b3fe73fbd9618662d0a939f89ee6bb34d468d7daf5d950ea9bfd2bbc317e88bf`;
+  full-model produced
+  `98a11909bbdce35bffe0b93a751037d1cdfa0ce76023963e555def6fcc6a61c3`
+  instead of accepted
+  `d87b31d0754ef52f7ee95c01d10f9d9d7d5ff747b41fc2350b940a9cbd2b438e`.
+  Their `.text` hashes also differ, so this is not just a build-ID mismatch.
+  The accepted binaries are not overwritten or rehashed to conceal the gap;
+  any replacement candidate still needs the normal attended HTA gates.
+- ONNX conversion was not run. The local SDK converter requires Python 3.12,
+  while this host has Python 3.14.10 and no compatible converter container or
+  pinned Python 3.12 interpreter. The reproduction therefore starts at the
+  already hashed converter outputs and reports exactly
+  `not run; hashed model.cpp/model.bin inputs`. It does not claim end-to-end
+  ONNX reproducibility. The full model's original ordered 16-file calibration
+  inputs were verified byte-for-byte against the offline reference set.
+- Exact stock firmware build and source-image SHA-256 remain absent. The
+  custom runtime is not stock evidence. `firmware check` still fails with
+  `manifest lacks exact stock build provenance and image SHA-256`.
+- No approved stock `LIVE_DTB` exists in the offline evidence. Existing
+  base/attended/generated DTBs are not promoted to that role. No final
+  qcom-abl `boot.img` was built, flashed, or booted.
+
+### Application-acceptance harness, not an application result
+
+`acceptance check` and `acceptance evaluate` now implement the offline contract
+in `tools/lib/kebab_npu/acceptance.py`:
+
+- at least 300 original scene IDs and unique source-image hashes, with
+  annotations, dimensions, lighting/motion labels, explicit native
+  dtype/layout/shape/quantization/preprocessing records, and owner approval of
+  the canonical dataset hash (only the approval-reference field is excluded,
+  avoiding an approval/document hash cycle);
+- disjoint calibration and application scene IDs/source hashes even when
+  native tensor hashes differ, at least 16 paired calibration scenes, and a
+  hash-bound map to the selected model's actual calibration manifest. Each
+  scene's native metadata must match the selected stack model;
+- per-backend evidence manifests approved under the same canonical-hash rule,
+  binding exact collection commands, stack/firmware/model/context/backend identities, raw per-scene
+  outputs, normalized prediction hashes, timing logs, per-scene energy records,
+  camera integration, a 30-minute instrumented thermal soak, and repeated
+  cold-start recovery. The host proves consistency of those records; the
+  owner's review is the explicit physical-collection trust boundary;
+- original-image detections matched independently per scene, maximum bipartite
+  matching within equal-score groups, per-class precision/recall, and 101-point
+  interpolated mAP50/mAP50-95. Empty-ground-truth classes are excluded from
+  mAP and reported as null rather than zero;
+- separate same-model CPU and production-CPU roles. The adoption decision
+  requires zero accuracy-regression allowance (a candidate cannot supply its
+  own budget), at least 2x **end-to-end application** speed, real camera
+  integration, thermal and recovery evidence, and recorded energy evidence.
+  Accelerator-only timing is invalid. Missing evidence returns `incomplete`;
+  insufficient speed or accuracy returns `keep_cpu`.
+
+Synthetic descriptors test the schema and arithmetic, including rejection of
+299 scenes and all matching/adoption edge cases. The production loader rejects
+synthetic corpora/results. No real 300-scene corpus, annotations, HTA
+predictions, end-to-end timings, energy measurements, or integration evidence
+exists offline, so no application evaluation or adoption pass was produced.
+The existing 16 calibration and 30 disjoint numerical held-out tensors remain
+unchanged and were not relabelled as scenes. The CPU detector remains default.
+
+No N5-N15 step ran. §13's Python and AArch64 code-generation blockers are
+superseded by §14. Owner stock build/image evidence, approved `LIVE_DTB`, exact
+historical build IDs and real curated application/device evidence remain open.
+No phone operation is authorized by these host results.
+
+## 14. Offline build closure (later on 2026-11-23)
+
+### Complete model conversion and CPU execution
+
+An isolated CPython 3.12.15 environment now runs the QAIRT ONNX converter
+entirely offline. Its interpreter SHA-256 is
+`708fefcd7df61b1327cb7b9740fafd42cb2f6cd1d387378892d4a28b7479fb78`;
+the pinned isolated site-packages tree SHA-256 is
+`b834fa2ee16252200a80f5214b1f84da4c284b1813b16b4b6f4d5e44ecc1631a`.
+It contains only cached packages, plus a local compatibility shim for ONNX
+1.23's removed `onnx.version.version` attribute and direct-interpreter
+setuptools/distutils activation. Bytecode writes are disabled. Optional
+ONNX Runtime/simplifier packages were not needed to reproduce these models.
+
+`out/npu/reproduction-full-offline-20261123-v5/report.json` records two clean
+complete runs with manifest SHA-256
+`a62a81c2cb99cc2c593c21a883ebdec16d917bf0c474e8eceb82ca8f575254a5`.
+Each run performs ONNX conversion, x86 model-library generation, CPU context
+generation and native CPU inference. All libraries, contexts and output tensors
+remain byte-identical to the accepted artifacts:
+
+- conv1x1 `model.cpp` and `model.bin` are exact;
+- full-model `model.bin` is exact;
+- full-model `model.cpp` differs only in the command comment's `input_list`
+  path. The accepted original is
+  `/work/downloads/npu/qnn-model/calib224/inputs.txt`; all code, quantization
+  values and other command fields are identical. Canonicalizing only that path
+  produces SHA-256
+  `d99432646bd258f5961979ea1e4a4fe61d1b6a35f03b58d29bfa994d4dc56256`.
+  `exact_converter_outputs` is explicitly `false`; this is not presented as a
+  byte-exact full-model source reproduction.
+
+The Python runtime is now a solved offline dependency, not a reason to skip
+conversion. No HTA context or execution was created by this work.
+
+### AArch64 code/data identity and remaining build-ID provenance
+
+The accepted Android libraries' code/data mismatch was caused by GNU Make
+collation, not source or compiler differences. `LC_ALL=C` (or equivalently
+`C.UTF-8` here) reproduces the accepted object order; `en_US.UTF-8` remains the
+required x86 collation. The reproduction harness now selects locale per target
+and pins `PYTHONHASHSEED=0`.
+
+For conv1x1, the accepted library and C-locale candidate have identical bytes
+in every section except `.note.gnu.build-id`. For full YOLO, the same is true:
+`.text` and `.rodata` match, and a complete section comparison leaves only the
+20-byte build-ID note. Candidate whole-file SHA-256 values are
+`3daac048e22847632f27d17c3b590af3e45d2520436039fd508b2d1607f5a38a` for conv
+and `8d69300e36b5a62d88641022ed0b5a756c9b868bad242a8cf52ffcaef46429a4` for
+full YOLO. Accepted values remain
+`b3fe73fbd9618662d0a939f89ee6bb34d468d7daf5d950ea9bfd2bbc317e88bf` and
+`d87b31d0754ef52f7ee95c01d10f9d9d7d5ff747b41fc2350b940a9cbd2b438e`.
+No build ID was copied or patched. The original pre-strip build directory and
+absolute SDK include path are not recorded, so exact historical build-ID
+provenance remains open, but code/data is no longer an unexplained mismatch.
+Accepted artifacts were not replaced.
+
+### Base modules and release initramfs built offline
+
+`OMAMOBILE_HOST_MODULES=1` in `bin/omamobile` performs the same stripped
+`modules_install` with the pinned host clang when the build container is absent.
+The kernel `Image` hash was unchanged by installation. The resulting base
+archive contains 1,812 modules and no external NPU modules (those remain in
+`out/npu/kernel/modules/`):
+
+- `modules-7.3.0-rc6-omamobile-push1-g8d50231ca275.tar.zst`
+- 17,126,280 bytes, SHA-256
+  `f4777fbea63f36ed861601b6d4efbd570d1c4ab6b38765aa856c542d0d87490c`.
+
+`ALPINE_OFFLINE=1` now makes `tools/alpine-fetch.py` resolve cached APK
+`.PKGINFO` records and the minirootfs installed database with no network calls.
+It handles virtual provides, exact versions, dependency closure and ambiguous
+or missing providers. The real 13-APK initramfs closure resolves successfully;
+`musl-dev=1.2.6-r3` correctly fails against the minirootfs's `musl=1.2.6-r2`.
+Four synthetic tests cover network prohibition, virtual/transitive dependencies,
+duplicate versions, missing dependencies and filename metadata mismatches.
+
+The release initramfs built twice with identical SHA-256
+`3c0741b4ff8d41039663c9d4cf14a755ed44504ed08953c7c1e67e7ecd6b5870`
+(6,620,009 bytes). Its 576 entries contain no builder SSH keys or dropbear host
+keys, `init` matches `initramfs/init`, `etc/omamobile-ufs-rw` is exactly
+`boot_b userdata`, and devmem/reboot-to/dropbear are AArch64. This closes the
+release-initramfs part of O3 without a container or network.
+
+### Device package
+
+`packages/omamobile-device-kebab` now honors `CC`/`CPPFLAGS`/`CFLAGS` and
+disables LTO and host stripping for its freestanding syscall wrapper. A clean
+cross-build with `clang --target=aarch64-linux-gnu -fuse-ld=lld` produced an
+AArch64 static reboot-to and all expected USB/sshd/systemd files:
+
+- `omamobile-device-kebab-0.1.0-1-aarch64.pkg.tar.zst`
+- 18,765 bytes, SHA-256
+  `84fb37c5d205ac45a349169363a6d0e6ebc7d055c30c9fc43c36883e1905f89e`.
+
+A local unsigned repository index was generated for offline validation only;
+it is not a signed release repository.
+
+### Remaining boundary
+
+No approved stock `LIVE_DTB` exists, so `tools/dodge-chain pack` and the final
+qcom-abl boot image were not run. A signed complete package repository and
+verified offline rootfs dependency closure do not exist, and qcom release
+installer/bundle support remains a separate source/review task. No rootfs,
+release bundle, flash or device operation was fabricated. Real application
+scenes/results, new HTA contexts and all N5-N15 hardware gates still require
+owner evidence or the attended OnePlus 8T.
+
+## 15. Chain, installer and shell integration (2026-11-24)
+
+The final paragraph of §14 predates these chain and installer results and is
+superseded only by this section.
+
+### Reproducible synthetic chain image
+
+The complete header-v4 chain was built and inspected with an explicitly
+synthetic kebab `LIVE_DTB` fixture. This fixture is never an installation input.
+Two independent direct chain builds are byte-identical at SHA-256
+`45643bfa2ec0a82e5221e9c390336ab8b4652a0eed0cb177aeb47f5988e83bfd`.
+Repeated `bin/omamobile images` builds are also byte-identical at
+`b1ae336bad3ca1e8c45ea7f999aa1e533b532286b38582b3a9c2b7dedfea197b`; the
+stage-2 `Image` used by that command differs from the direct development image,
+so cross-invocation hashes are not conflated. Nine chainload tests cover real
+stage-1 slot logic, DT transformation, complete payloads and offline refusal.
+
+The embedded cpio contains the stage-2 `Image`, DTB, release initrd, cmdline,
+slot suffix, live memory reg, busybox, kexec, musl and compression libraries.
+The boot image has header v4, no external ramdisk, and no enabled UFS driver.
+Absolute build paths and VDSO build IDs no longer change the image: stage 1
+omits ikconfig and build IDs while retaining the nested-stage-1 marker guard.
+`ALPINE_OFFLINE=1` and `OMAMOBILE_OFFLINE=1` forbid network/package downloads and
+container pulls. `STAGE1_ROOT` requires `ALPINE_OFFLINE=1` and its tree digest.
+`OMAMOBILE_HOST_CHAIN=1` selects the host-only path.
+
+`images/TOOLCHAIN` now records clang, mkbootimg, `dodge-chain`, chainload/init,
+stage2-dtb.py, descriptor, stage-2 Image/DTB/initrd, stage-1 config/cmdline,
+stage-1 root and `LIVE_DTB` SHA-256 values. No DTB path or contents is exposed.
+
+### Guarded qcom installer and bundle policy
+
+`tools/install-phone` now has a descriptor-driven qcom path, without duplicating
+its safety-critical write logic. It checks `FASTBOOT_PRODUCT=kona`, the unlocked
+bootloader and exact images. Its complete write plan is only `boot_b` and raw
+`userdata`; it then leaves the phone in fastboot with no `set-active` or reboot
+until an attended, verified ABL slot-B boot procedure exists. It never claims
+slot B booted, and has no sparse conversion, `AUTO_WRITE=yes` or Google
+provisioning. Fake-fastboot tests cover dry-run, the complete write sequence,
+the no-reboot boundary, wrong-product refusal, firstboot/key preparation and
+absence of a boot updater. No real OnePlus 8T was contacted.
+
+`tools/make-bundle` and `tools/bundle-manifest` reject qcom-abl, including its
+actual unquoted descriptor syntax, so they cannot emit a Pixel-specific qcom
+bundle. `tools/release` checks `LIVE_DTB` before the kernel build. A real qcom
+release bundle/profile remains future work; the direct repository installer is
+the only implemented qcom install path.
+
+### Device package and shell board model
+
+The device package installs `/usr/share/omamobile/device.conf`, declares
+`provides=(omamobile-device)` and `conflicts=(omamobile-device)`, and has a real
+compile/payload test for AArch64 static reboot-to, descriptor, mirrorlist,
+network/SSH files and exact wants links. The final contributor-signed package
+has SHA-256
+`67a70d3fc2eccf90790af6d5292d5f8c9b7b480055f21b1b7216c47cddb91bd0`.
+The local kebab contributor key signs it; no maintainer key was used.
+
+The shell recognizes `oneplus,kebab`, `qcom,sm8250`, OnePlus maker and the
+1080x2400/120 Hz panel. Setup-user records the normal scale 3 (360x800 logical).
+The OWL tests pass under Bun, and the full setup-user suite passes. Fingerprint
+fallback geometry is now read from `/proc/device-tree/compatible` and is used
+only for `google,gs201-cheetah`; kebab does not inherit cheetah's sensor circle.
+No new hardware service is enabled.
+
+### Rootfs trust boundary reached without an image
+
+`ALARM_OFFLINE=1` and a local file repository allowed the rootfs image setup and
+package installation to run offline. The device package is signed with the
+existing kebab contributor key. All 1,094 intact package archives were checked;
+only `mise-bin-2026.11.7` was corrupt and was excluded. A trusted-signature
+audit then validated only 95 of 1,094 archives. In particular:
+
+- many Arch Linux ARM packages require signing subkey
+  `77193F152BDBE6A6`, which is absent from the cached Arch Linux ARM public
+  keyring and `alarm-builder.asc`;
+- published Omarchy Mobile packages, including the shell, use signer
+  `92673F1ED54C9977` (primary fingerprint
+  `5260322A6183EC4052BB5F0992673F1ED54C9977`), which is absent from the current
+  trusted Omarchy Mobile keyring.
+
+No unknown public key was imported and no untrusted package was resigned. The
+remaining package cache therefore cannot produce a verified rootfs. There is
+no rootfs image or release bundle. Advancing it requires owner-approved,
+updated public-key evidence (or a complete package repository with signatures
+verifiable by the existing trusted keys), not a device.
+
+All remaining implementation work now needs either that external evidence, an
+approved stock `LIVE_DTB` and stock build/image hash, real application evidence,
+or the attended OnePlus 8T. The NPU is still not working or verified on this
+port; N5-N15 and every hardware feature gate remain open.
+
+## 16. Verified offline rootfs (later on 2026-11-24)
+
+### Trusted-key correction and package provenance
+
+The rootfs trust blocker in §15 was re-evaluated with `gpgv` and binary,
+dearmored copies of the existing public keyrings. The full Arch Linux ARM Build
+System fingerprint `68B3537F39A313B3E574D06777193F152BDBE6A6` is already pinned
+in `tools/lib/alarm.sh`, present in the cached `alarm-builder.asc`, and present
+with ownertrust in the cached, signed `archlinuxarm-keyring-20240419-2` package.
+The earlier 95-of-1,094 audit omitted this signer. Independent verification
+accepted 992 Arch Linux ARM archives with it; no key was imported.
+
+Seven archives still require the absent Omarchy Mobile signer
+`92673F1ED54C9977` (primary
+`5260322A6183EC4052BB5F0992673F1ED54C9977`). They and the original audit and
+repository metadata are preserved under `out/kebab/review/rootfs-20261124/`.
+The seven archives were quarantined, not imported, trusted, re-signed or used.
+The final repository audit is `out/kebab/review/signature-audit.json`: all 1,087
+remaining archives verify, comprising 992 Arch Linux ARM, 53 Omarchy, 38
+Omarchy Mobile release-signed and four contributor-built packages. The corrupt
+`mise-bin-2026.11.7` archive remains excluded.
+
+The four contributor-built packages are the previously reviewed kebab device
+package plus:
+
+| Package | Exact source | Native checks | SHA-256 |
+| --- | --- | --- | --- |
+| `omamobile-shell-0.2.100-1-any.pkg.tar.zst` | current working tree, including kebab identity, scale 3 and cheetah-only fingerprint fallback | 150 | `aecfc58d4bd5694bb58031b6a0a5c8540b2ca98d7614429b20eddd0137e7cbe9` |
+| `omamobile-omarchy-0.1.49-1-any.pkg.tar.zst` | local Git commit `62b1c5aa8959b32562e58d81c47bd19bf5fcb974` | 244 | `fcafa9c473834eef5ad7984e2926417dc3c4f62240d5f33ec0bffbc88c182d1d` |
+| `omamobile-firstboot-0.1.4-1-any.pkg.tar.zst` | local Git commit `41ad322c` | 13 | `2284e35d8df301f37adbcb40ae23384030d8cf729df20b0255baed862a5066d7` |
+
+The 0.1.49 test-only source copy is preserved in the review directory. Its QML
+check reports a `qmlformat` failure already present in Omarchy's pristine
+`Background.qml` and fails only a newly introduced parse error. This does not
+bypass a runtime patch or QML check: all 30 runtime patches applied with
+`--fuzz=0`, all 16 touched QML files passed the regression-aware gate, and the
+complete native updater suite passed. Building in the AArch64 container was
+also attempted, but its environment-specific updater failure was not hidden or
+used to skip checks. An earlier same-version shell cache/signature collision
+failed closed and was removed before the final isolated-cache build.
+
+### Rootfs artifact and inspection
+
+The final build used `ALARM_OFFLINE=1`, the verified combined repository and an
+empty isolated pacman cache under the review directory. No network access was
+used. The resulting artifact is:
+
+- `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst`
+- 6,753,368,897 bytes compressed; 16,307,453,952 bytes uncompressed;
+- SHA-256
+  `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`;
+- companion `.img.zst.sha256` and `.MANIFEST` files.
+
+The image contains 12,284 MiB of installed files in a 15,552 MiB ext4
+filesystem. `tests/rootfs-smoke` passed: checksum, ext4 label and structure,
+locked root-only account, trusted keyrings, repository order and local channel,
+firstboot/SSH/network/SDDM units, matching device package and kernel modules,
+all 30 Omarchy patches, lock PAM, voice and messaging payloads, no modem at
+boot, no per-machine state, and no vendor or per-phone data. The manifest names
+`omarchy 4.5.0-3`, `omamobile-omarchy 0.1.49-1`, `omamobile-firstboot 0.1.4-1`,
+`omamobile-shell 0.2.100-1` and `omamobile-device-kebab 0.1.0-1`, with no
+allowed-missing packages. An independent SHA-256 check and `zstd -t` also
+passed.
+
+This is a verified host-built rootfs, not a boot or installation result. No
+approved stock `LIVE_DTB` or exact stock build/source-image SHA-256 appeared,
+so no final qcom-abl image was built. The synthetic chain image was not used as
+an installation input. No real installer dry-run was invoked: it requires the
+final boot image and reads attended fastboot identity variables even with
+`--dry-run`. The already passing fake-fastboot tests do not remove those gates.
+No phone was contacted, and real application evidence, new HTA contexts and
+N5-N15 remain unchanged and open.
+
+## 17. Real-rootfs installer inspection and identity-first device boundary
+
+### Verified rootfs through the qcom dry-run
+
+The verified rootfs was subsequently exercised through `tools/install-phone`
+in repository mode using the existing fake-fastboot method, not a real device.
+The boot input was a newly created, explicitly non-installable test fixture;
+the synthetic qcom chain image was not promoted to an installation input.
+Reports and logs are under `out/kebab/review/installer-20261124/`.
+
+The dry-run verified the real rootfs checksum and matching module release,
+wrote and checked a local personalized copy, removed that copy, and sent only
+`devices` and `getvar all` to fake fastboot. Its exact plan was `flash boot_b`
+and raw `flash userdata`, then remain in fastboot: no slot activation, reboot,
+sparse conversion, provisioning, other partition or real phone operation. A
+full fake run then
+retained the local userdata copy. It has SHA-256
+`41688ea2a64ff6ed66a7fa321ace9461419f83991423dbba89782e85133729ea`, differs
+from the pristine rootfs only by the test personalization, and passes `e2fsck
+-fn`. Read-only `debugfs` inspection verified the root-only fake firstboot
+configuration and SSH key, exact kebab descriptor, OnePlus/SM8250 shell model,
+cheetah-only fingerprint fallback, normal phone scale 3, and absence of the
+qcom-inapplicable automatic boot updater. The standalone installer suite also
+passes all legacy and qcom tests. This is installer and payload evidence, not
+an installation or boot result.
+
+### Correct target is not attached
+
+Hardware enumeration on 2026-11-24 found no OnePlus 8T over USB ADB, fastboot
+or wireless ADB. The one attached USB multifunction gadget identifies itself as
+**Pixel 7 Pro (M1)**, not OnePlus 8T. It was not queried over SSH, reset, flashed
+or otherwise modified, and its serial and network identifiers are confined to
+ignored private review files. A wireless ADB candidate was also read-only
+identified as non-target (`ceres-aw`, platform `ceres`, model `JT215M-H01`) and
+disconnected; it was not modified. No OnePlus 8T identity could be established,
+so no stock capture,
+`LIVE_DTB` extraction, bootloader query, installer run or device gate was
+attempted. Every later hardware operation must again enumerate attached
+devices, pin commands to the selected serial, and require two independent
+OnePlus 8T identifiers; the non-target gadget's USB/IP address is not evidence
+of the correct phone.
+
+### Optional build-ID provenance remains unresolved
+
+The preserved C-locale Android candidates differ from their accepted libraries
+only in the 20-byte `.note.gnu.build-id`. Two additional bounded namespace
+probes remapped the SDK, NDK and accepted model inputs read-only, disabled
+network access, and wrote only to the candidate directory:
+
+| Case | Candidate build directory | Candidate SHA-256 / build ID | Result |
+| --- | --- | --- | --- |
+| conv1x1 | `/work/downloads/npu/qnn-model` | `9b66ecb902af6f56dba05b524ed5342d3af5afcb0075f9cce7ec624b002a9c85`; `435a70f8b5744ae543ef7a16e0dfa79e0bc3c5b1` | code/data match, not the accepted build ID |
+| full_yolo | `/work/downloads/npu/qnn-model/lib-yf224-q8` | `134c455c8956ddffb866848b0266e4bd37edebd1f7012fbd5fe721c2ddae3ac7`; `5ef87247936113c385494d814ec70776412129ee` | code/data match, not the accepted build ID |
+
+The full model's historical directory exactly supplies its accepted converter
+inputs, but its older `libyf224_full.so` is code-different, so that directory
+does not prove the accepted library's link path. No exact historical conv
+source directory was found. These are negative provenance results, not a reason
+to replace accepted libraries or guess more paths. The optional original
+pre-strip build directory or SDK include path remains unknown. Details are in
+`out/npu/probe/build-id/report.json`.
+
+The verified rootfs and offline installer work are complete. Further progress
+now requires the correctly identified OnePlus 8T for stock provenance and
+hardware gates, or new owner-supplied provenance/application evidence.
+
+## 18. Independent-review fixes and revalidation
+
+An independent read-only review of the 37-file integration found three concrete
+source defects and a policy issue. They were corrected before the local commit:
+
+- **Qcom cannot reboot into an unselected slot.** The initial qcom installer
+  wrote `boot_b` and `userdata` but did not select B, then rebooted and falsely
+  claimed B would boot. It now performs only those two writes, leaves the phone
+  in fastboot, issues no slot switch or reboot, and requires an attended,
+  verified ABL slot-B boot procedure. Legacy devices retain their existing
+  activation/reboot path. The complete installer suite and the real-rootfs fake
+  dry-run/full-run were repeated. The new safe logs contain only `getvar` and
+  the two fake writes; the retained image passes ext4 and has SHA-256
+  `41688ea2a64ff6ed66a7fa321ace9461419f83991423dbba89782e85133729ea`.
+- **Offline Alpine constraints now use apk semantics.** The resolver implements
+  apk's token parser, prerelease/post-release ordering, leading-zero handling,
+  letter components, commit hashes, revisions, invalid-version refusal and
+  fuzzy-prefix constraints. Eight offline tests cover dependency resolution and
+  these cases. A differential check against the checksum-pinned minirootfs's
+  apk-tools 3.0.8 matched all 289 pairs in a 17-version matrix. In particular,
+  `1.0_alpha1 < 1.0`, so a prerelease cannot satisfy `>=1.0`.
+- **Host-chain tools and provenance are pinned.** Host-only stage-1 builds put
+  `CLANG_DIR/bin` ahead of ambient tools before invoking the compiler and record
+  the resolved clang and real linker. The mkbootimg selection now records the
+  actual executable or tree-local script, plus Python when used; `bin/omamobile`
+  requires these records instead of hashing a possibly absent ambient command.
+  A fresh single-job build with pinned clang 22.0.2 and an incremental rebuild
+  both pass. A first parallel test failed during compilation, so the successful
+  complete build and its log are the provenance fixture. An end-of-file parser
+  message came from editing the script while Bash was reading it; the unchanged
+  current script passes `bash -n` and the incremental rebuild. These failures
+  are not hidden or represented as successful test runs.
+- **No account-identifying absolute paths remain in new source lines.** The
+  documented cache and test defaults use `$HOME`/`~`, and the rootfs/device
+  status text was refreshed.
+
+The fresh direct synthetic chain image has SHA-256
+`4c914bee386e87e98bc3fcdc31038af7393c68ef84df437153fcf91be3439911`; an
+incremental rebuild retained that hash. The new tree-script/pinned-tools
+integration regression passes. A separate staged `bin/omamobile images` run
+produced synthetic image
+`22ad52a67862f648ecc94476401fcf90f16e2823b6d7205a5f0c465e8800b6ea` and a
+complete `TOOLCHAIN` naming the tree-local script, its Python interpreter,
+pinned clang and pinned linker, with no empty-input hash. Evidence is in
+`out/kebab/review/chain-provenance/`. These remain synthetic host fixtures,
+not stock-backed or installable qcom images.
+
+No OnePlus 8T is available over USB ADB, fastboot or wireless ADB. The USB
+gadget is a non-target Pixel 7 Pro; the wireless candidate reported
+`ceres-aw`/`ceres`/`JT215M-H01` and was disconnected after read-only
+identification. Neither non-target device was modified. The final boot image,
+stock capture, real installer dry-run and all hardware/NPU gates therefore stay
+blocked on the correctly identified target phone.

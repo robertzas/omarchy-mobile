@@ -84,6 +84,8 @@ def main():
     codename = d.get("CODENAME", "")
     if not re.match(r"^[a-z0-9]+$", codename):
         die("device.conf has no CODENAME")
+    if d.get("BOOT_METHOD", "android-v4") == "qcom-abl":
+        die("qcom-abl manifests are not implemented: no qcom installer/provisioning path exists")
     boot_images = d.get("BOOT_IMAGES", "").split()
     allow = d.get("UFS_RW", "").split()
     if not boot_images or not allow:

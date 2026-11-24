@@ -50,6 +50,12 @@ Include = /etc/pacman.d/mirrorlist
 Include = /etc/pacman.d/mirrorlist
 CONF
 
+if [[ ${ALARM_OFFLINE:-0} == 1 ]]; then
+  [[ -f /repo/aarch64/omamobile.db ]] || { echo "ALARM_OFFLINE=1: /repo/aarch64/omamobile.db is missing" >&2; exit 1; }
+  sed -i 's|https://pkgs.omarchy.org/${OMARCHY_CHANNEL}/\$arch|file:///repo/$arch|' /etc/pacman.conf
+  sed -i 's|Include = /etc/pacman.d/mirrorlist|Server = file:///repo/$arch|g' /etc/pacman.conf
+fi
+
 pacman -Syu --noconfirm --needed base-devel arch-install-scripts git sudo e2fsprogs >/dev/null
 # The tarball's own kernel and its "alarm" account are not needed to build
 pacman -Rns --noconfirm linux-aarch64 >/dev/null 2>&1 || true

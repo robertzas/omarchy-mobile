@@ -86,6 +86,9 @@ if ((unsigned == 0)); then
 fi
 conf=device/$DEVICE/device.conf
 [[ -f $conf ]] || die "no $conf"
+boot_method=$(sed -n 's/^BOOT_METHOD="\([^"]*\)"$/\1/p; s/^BOOT_METHOD=\([^" ]*\)$/\1/p' "$conf")
+[[ ${boot_method:-android-v4} != qcom-abl ]] ||
+  die "qcom-abl bundles are not implemented: no qcom installer/provisioning path exists (use bin/omamobile images for host inspection only)"
 provision_tools="phone-provision nv-backup phone-ssh extract-vendor-firmware extract-vendor-chroot extract-fingerprint-vendor extract-camera-data"
 for f in $provision_tools; do [[ -f tools/$f ]] || die "no tools/$f"; done
 [[ -f docs/INSTALL.md ]] || die "no docs/INSTALL.md"

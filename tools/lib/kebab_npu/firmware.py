@@ -68,6 +68,11 @@ def inspect_firmware(directory: Path) -> dict[str, object]:
     header, phdrs = _program_headers(data)
     if len(phdrs) <= max(EXPECTED_LOAD_INDICES):
         raise FirmwareError("metadata has no six-segment kebab NPU layout")
+    load_indices = tuple(index for index, phdr in enumerate(phdrs) if phdr[0] == PT_LOAD)
+    if load_indices != EXPECTED_LOAD_INDICES:
+        raise FirmwareError(
+            f"exactly six PT_LOAD headers at indices 2-7 are required, got {load_indices}"
+        )
 
     segments = []
     for index in EXPECTED_LOAD_INDICES:
@@ -85,15 +90,17 @@ def inspect_firmware(directory: Path) -> dict[str, object]:
             "filesz": filesz,
             "memsz": memsz,
         })
-    if len(segments) != 6:
-        raise FirmwareError("exactly six loadable segments are required")
-
     linked_base = min(segment["paddr"] for segment in segments)
     linked_end = max(segment["paddr"] + segment["memsz"] for segment in segments)
     if linked_base != segments[0]["paddr"] or linked_base & 0xFFF:
         raise FirmwareError("load segments do not start at an aligned common base")
     if linked_end - linked_base > RESERVED_SIZE:
         raise FirmwareError("relocated segments exceed the 5 MiB reserved window")
+    previous_end = None
+    for segment in sorted(segments, key=lambda item: item["paddr"]):
+        if previous_end is not None and segment["paddr"] < previous_end:
+            raise FirmwareError(f"segment {segment['index']} overlaps an earlier load segment")
+        previous_end = segment["paddr"] + segment["memsz"]
     for segment in segments:
         offset = segment["paddr"] - linked_base
         if offset < 0 or offset + segment["memsz"] > RESERVED_SIZE:
@@ -140,7 +147,7 @@ def validate_manifest(report: dict[str, object], expected: dict[str, object]) ->
             or len(source["stock_image_sha256"]) != 64
             or any(c not in "0123456789abcdef" for c in source["stock_image_sha256"])):
         raise FirmwareError("manifest lacks exact stock build provenance and image SHA-256")
-    for key in ("reserved_base", "reserved_size", "linked_base", "linked_end"):
+    for key in ("entry", "reserved_base", "reserved_size", "linked_base", "linked_end", "segments"):
         if expected.get(key) != report[key]:
             raise FirmwareError(f"manifest mismatch for {key}")
     expected_files = expected.get("files")

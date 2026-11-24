@@ -314,18 +314,24 @@ var DEVICE_COMMAND = "tr -d '\\0' < /proc/device-tree/model 2>/dev/null; echo; e
 var BOARDS = {
   cheetah: { model: "Pixel 7 Pro", soc: "gs201", display: { width: 1440, height: 3120, hz: 120, dpi: 512 } },
   tegu: { model: "Pixel 9a", soc: "zumapro", display: { width: 1080, height: 2424, hz: 120, dpi: 422 } },
-  husky: { model: "Pixel 8 Pro", soc: "zuma", display: { width: 1344, height: 2992, hz: 120, dpi: 489 } }
+  husky: { model: "Pixel 8 Pro", soc: "zuma", display: { width: 1344, height: 2992, hz: 120, dpi: 489 } },
+  kebab: { model: "OnePlus 8T", soc: "sm8250", display: { width: 1080, height: 2400, hz: 120 } }
 }
-// "google,gs201-cheetah" or "google,zumapro-tegu" -> codename and SoC.
+// "google,gs201-cheetah", "google,zumapro-tegu" or "oneplus,kebab" -> board.
 function boardFrom(text) {
   var parts = String(text || "").split("@@\n")
   var model = String(parts[0] || "").trim()
   var compat = String(parts[1] || "").split("\n").map(function(c) { return c.trim() }).filter(function(c) { return c })
-  var m = /^[^,]+,([^-]+)-(.+)$/.exec(compat[0] || "")
-  var codename = m ? m[2] : null
+  var first = compat[0] || ""
+  var m = /^[^,]+,([^-]+)-(.+)$/.exec(first)
+  var codename = first === "oneplus,kebab" ? "kebab" : (m ? m[2] : null)
   var known = (codename && BOARDS[codename]) || {}
-  return { model: known.model || model.replace(/^Google\s+/, "") || null, maker: /^Google\b/.test(model) || /^google,/.test(compat[0] || "") ? "Google" : null,
-           codename: codename, soc: known.soc || (m ? m[1] : null), display: known.display || null }
+  var soc = known.soc || (m ? m[1] : null)
+  if (!soc && compat.indexOf("qcom,sm8250") >= 0) soc = "sm8250"
+  var maker = /^Google\b/.test(model) || /^google,/.test(first) ? "Google"
+    : codename === "kebab" ? "OnePlus" : null
+  return { model: known.model || model.replace(/^Google\s+/, "") || null, maker: maker,
+           codename: codename, soc: soc, display: known.display || null }
 }
 
 // /proc/meminfo, /proc/uptime, uname and df (and the board) -> android.system.

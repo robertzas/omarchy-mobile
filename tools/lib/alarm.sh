@@ -59,6 +59,15 @@ alarm_fetch() {
   mkdir -p "$ALARM_CACHE/pkg" "$ALARM_CACHE/src"
   command -v docker >/dev/null || alarm_die "docker is needed"
   alarm_require_binfmt
+  if [[ ! -f $ALARM_TARBALL && ${ALARM_OFFLINE:-0} == 1 ]]; then
+    alarm_die "ALARM_OFFLINE=1: cached $ALARM_TARBALL is missing"
+  fi
+  if [[ ! -f $ALARM_CACHE/alarm-builder.asc && ${ALARM_OFFLINE:-0} == 1 ]]; then
+    alarm_die "ALARM_OFFLINE=1: cached $ALARM_CACHE/alarm-builder.asc is missing"
+  fi
+  if [[ ${ALARM_REFRESH:-} == 1 && ${ALARM_OFFLINE:-0} == 1 ]]; then
+    alarm_die "ALARM_OFFLINE=1 forbids ALARM_REFRESH=1"
+  fi
   if [[ ! -f $ALARM_TARBALL || ${ALARM_REFRESH:-} == 1 ]]; then
     alarm_say "Downloading the Arch Linux ARM aarch64 root tarball"
     curl -fsSL -o "$ALARM_TARBALL.part" "$ALARM_URL"
@@ -113,13 +122,20 @@ alarm_build_image() {
     cp "$ALARM_LOCAL_KEY" "$ctx/local.asc"
   fi
   cp "$root/tools/lib/alarm-setup" "$ctx/setup"
-  hash=$( (echo "$base $OMARCHY_CHANNEL $(id -u)"; cat "$ctx"/*) | sha256sum | cut -c1-16)
+  hash=$( (echo "$base $OMARCHY_CHANNEL $(id -u) ${ALARM_OFFLINE:-0} ${ALARM_REPO_DIR:-}"; cat "$ctx"/*) | sha256sum | cut -c1-16)
   tag=omamobile-alarm-build:$hash
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
     alarm_say "Preparing the build image $tag (keyrings, base-devel)" >&2
     name=omamobile-alarm-setup-$$
+    local -a repo_mount=()
+    if [[ -n ${ALARM_REPO_DIR:-} ]]; then
+      [[ -f $ALARM_REPO_DIR/aarch64/omamobile.db ]] || alarm_die "ALARM_REPO_DIR has no aarch64/omamobile.db"
+      repo_mount=(-v "$ALARM_REPO_DIR:/repo:ro")
+    fi
     docker run --platform linux/arm64 --name "$name" -v "$ctx:/setup:ro" -v "$ALARM_CACHE/pkg:/var/cache/pacman/pkg" \
+      "${repo_mount[@]}" \
       -e OMARCHY_CHANNEL="$OMARCHY_CHANNEL" -e BUILDER_UID="$(id -u)" -e BUILDER_GID="$(id -g)" \
+      -e ALARM_OFFLINE="${ALARM_OFFLINE:-0}" \
       "$base" bash /setup/setup >&2 || { docker rm -f "$name" >/dev/null 2>&1; rm -rf "$ctx"; alarm_die "build image setup failed"; }
     # Not under set -e here (callers run this in a command substitution), so
     # a failed commit must be caught by hand or the build runs on no image.

@@ -375,3 +375,51 @@ a=$(sed -n "s/^RESERVED='\(.*\)'$/\1/p" tools/install-phone)
 b=$(sed -n "s/^RESERVED='\(.*\)'$/\1/p" packages/omamobile-firstboot/bin/omamobile-firstboot)
 [[ -n $a && $a == "$b" ]] || fail "install-phone and omamobile-firstboot reserve the same names"
 pass "install-phone and omamobile-firstboot agree on reserved names"
+
+# qcom-abl: the descriptor's fastboot product is kona, not the board codename.
+mkdir -p "$R/device/kebab"
+cat > "$R/device/kebab/device.conf" <<'EOF'
+CODENAME=kebab
+FASTBOOT_PRODUCT=kona
+NAME="OnePlus 8T"
+BOOT_METHOD=qcom-abl
+BOOT_IMAGES=boot
+UFS_RW="boot_b userdata"
+EOF
+qimg=$R/out/omamobile-rootfs-kebab-2026.11.23-aarch64.img.zst
+cp "$img" "$qimg"
+cp "$img.sha256" "$qimg.sha256"
+printf 'version: 2026.11.23\ndevice: kebab (omamobile-device-kebab)\nkernel modules: 7.3.0-test-1 (tarball sha256 0)\n' > "${qimg%.img.zst}.MANIFEST"
+echo kebab > "$t/images/DEVICE"
+qinstall() {
+  : > "$t/fastboot.log"
+  CONFIRM=kebab answers | HOME=$t/home PATH="$t/bin:$PATH" "$R/tools/install-phone" --device kebab \
+    --images "$t/images" --rootfs "$qimg" --work "$t/work" "$@" > "$t/out" 2>&1
+}
+CURRENT_SLOT=a vars kona "" $'version-bootloader-a:x\nversion-bootloader-b:x'
+qinstall --dry-run || { cat "$t/out"; fail "qcom dry run succeeds"; }
+expected="    would run: fastboot -s FAKE123 flash boot_b $t/images/boot.img
+    would run: fastboot -s FAKE123 flash userdata $t/work/root.img"
+[[ $(grep 'would run:' "$t/out") == "$expected" ]] || { grep 'would run:' "$t/out"; fail "qcom dry run has exactly boot_b and raw userdata"; }
+grep -q 'set-active' "$t/out" && fail "qcom does not set the active slot"
+grep -q 'fastboot reboot' "$t/out" && fail "qcom does not reboot into an unselected slot"
+grep -q 'remains in fastboot' "$t/out" || fail "qcom dry run explains the attended slot-B boundary"
+grep -q 'img2simg\|phone-provision\|Google' "$t/out" && fail "qcom has no sparse conversion or Google provisioning"
+pass "qcom dry run writes boot_b/userdata and leaves slot selection and reboot attended"
+qinstall || { cat "$t/out"; fail "qcom full run succeeds"; }
+want="-s FAKE123 flash boot_b $t/images/boot.img
+-s FAKE123 flash userdata $t/work/root.img"
+[[ $(flashing_calls) == "$want" ]] || { flashing_calls; fail "qcom full run writes only the reviewed partitions"; }
+grep -q 'fastboot reboot' "$t/out" && fail "qcom full run does not reboot into an unselected slot"
+grep -q 'phone remains in fastboot' "$t/out" || fail "qcom full run leaves the phone in fastboot"
+grep -q 'The phone boots slot B' "$t/out" && fail "qcom does not claim an unverified slot-B boot"
+grep -q 'phone-provision\|Google' "$t/out" && fail "qcom has no Google provisioning"
+if [[ $(debugfs -R 'cat /etc/omamobile/boot-update.conf' "$t/userdata.flashed" 2>/dev/null) == *AUTO_WRITE=yes* ]]; then
+  fail "qcom does not enable a nonexistent boot updater"
+fi
+pass "qcom full run omits set-active, sparse conversion, AUTO_WRITE and Google provisioning"
+vars kebab "" $'version-bootloader-a:x\nversion-bootloader-b:x'
+if qinstall --dry-run; then fail "refuses a qcom board reported by its codename rather than kona"; fi
+grep -q 'not kona' "$t/out" || fail "says the qcom product must be kona"
+[[ -z $(flashing_calls) ]] || fail "a wrong qcom product flashes nothing"
+pass "qcom refuses a phone whose product is not kona"

@@ -126,3 +126,12 @@ pass "the .tar is deterministic"
 out=$(PHONE_SSH=false "$b/tools/nv-backup" --list 2>&1) && fail "nv-backup refuses a descriptor without NV_PARTS"
 grep -c "device.conf names no NV_PARTS" <<<"$out" >/dev/null || fail "the bundled nv-backup reads the bundle's device.conf: $out"
 pass "the bundled nv-backup reads the bundle's device.conf"
+
+# qcom-abl must not produce a Pixel-specific bundle or provisioning instructions.
+printf 'CODENAME=testdev\nNAME="Test device"\nBOOT_METHOD=qcom-abl
+\nBOOT_IMAGES="boot"\nUFS_RW="boot_b userdata"\n' > "$r/device/testdev/device.conf"
+out=$(DEVICE=testdev KERNEL_OUT=$k KERNEL_DIR=$r "$r/tools/make-bundle" --unsigned --version 2026.11.02 --rootfs "$root" 2>&1) &&
+  fail "qcom-abl unexpectedly assembled a bundle"
+grep -c 'qcom-abl bundles are not implemented' <<<"$out" >/dev/null || fail "qcom refusal explains the missing installer: $out"
+[[ ! -e $r/out/bundle/omamobile-testdev-2026.11.02 ]] || fail "qcom refusal left a bundle directory"
+pass "qcom-abl is refused before bundle creation"

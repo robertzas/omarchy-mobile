@@ -350,6 +350,11 @@ test("phone actions and android.* answers, with mocks", () => {
   eq([husky.model, husky.maker, husky.codename, husky.soc, husky.display], ["Pixel 8 Pro", "Google", "husky", "zuma", { width: 1344, height: 2992, hz: 120, dpi: 489 }])
   const other = P.boardFrom("OnePlus 13\n@@\noneplus,sm8750-dodge\nqcom,sm8750\n")
   eq([other.model, other.maker, other.codename, other.soc, other.display], ["OnePlus 13", null, "dodge", "sm8750", null])
+  const kebab = P.boardFrom("OnePlus 8T\n@@\noneplus,kebab\nqcom,sm8250\nqcom,kona\n")
+  eq([kebab.model, kebab.maker, kebab.codename, kebab.soc, kebab.display],
+     ["OnePlus 8T", "OnePlus", "kebab", "sm8250", { width: 1080, height: 2400, hz: 120 }])
+  const sm8250 = P.boardFrom("OnePlus 8T\n@@\nqcom,sm8250\n")
+  eq([sm8250.codename, sm8250.soc, sm8250.display], [null, "sm8250", null])
   eq([P.boardFrom("").model, P.boardFrom("").codename], [null, null])
   const s9 = P.systemFrom("", "1", "7.3.0\n", "", tegu)
   eq([s9.codename, s9.cpu.soc, s9.display.dpi], ["tegu", "zumapro", 422])

@@ -1,13 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
 # OnePlus 8T (kebab): first light and guarded install
 
-Status (2026-11-22): **O1/O2/O4 and O3's isolated kernel build pass; no
-Omarchy kernel or package has run on kebab**. The combined first-light/NPU
-work is in `~/omamobile-kernel/wt-kebab-npu` on `omamobile-kebab-npu`, based on
+Status (2026-11-24): **O1/O2/O4 and O3's isolated kernel, base-module,
+release-initramfs, synthetic-chain and device-package builds pass; a verified
+offline rootfs now also passes its full smoke test; no Omarchy kernel or
+package has run on kebab**. The combined first-light/NPU work is in
+`~/omamobile-kernel/wt-kebab-npu` on `omamobile-kebab-npu`, based on
 `origin/omamobile` at `26867fc4e826a03d1095341af50b6165d4ea5164`, with output
 `~/omamobile-kernel/out-kebab-npu`. The final boot image still requires an
-approved stock `LIVE_DTB`; no image, flash, reboot, or device probe has been
-made. The NPU has a separate plan in [NPU-PLAN.md](NPU-PLAN.md), and no NPU
+approved stock `LIVE_DTB`; no final boot image, flash, reboot, or device probe
+has been made. The rootfs is
+`out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst`, SHA-256
+`85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`.
+The NPU has a separate plan in [NPU-PLAN.md](NPU-PLAN.md), and no NPU
 functionality is claimed.
 
 Read [CONTRIBUTING.md](../../CONTRIBUTING.md) §3 before any device step. The

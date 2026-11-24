@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -17,6 +16,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools/lib"))
 
+from kebab_npu.acceptance import (
+    AcceptanceError,
+    canonical_document_sha256,
+    evaluate_application,
+    validate_scene_dataset,
+)
 from kebab_npu.device import Device, DeviceError
 from kebab_npu.firmware import FirmwareError, inspect_firmware, validate_manifest
 from kebab_npu.manifest import (
@@ -24,6 +29,7 @@ from kebab_npu.manifest import (
     load_json,
     model_outputs,
     validate_fixtures,
+    validate_runtime_metadata,
     validate_stack,
     verify_record,
 )
@@ -33,6 +39,7 @@ from kebab_npu.numerics import (
     compare_tensors,
     write_fixture_tensors,
 )
+from kebab_npu.reproduce import ReproductionError, reproduce_fixtures, validate_elf_closure
 
 PROVENANCE = ROOT / "device/kebab/npu/provenance.json"
 DEFAULT_FIXTURE = ROOT / "device/kebab/npu/fixtures/conv1x1.json"
@@ -71,7 +78,7 @@ def _check_provenance() -> None:
 def _firmware(args) -> None:
     if args.firmware_action == "inspect":
         report = inspect_firmware(args.directory)
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
         return
     if args.firmware_action == "create":
         if not re.fullmatch(r"[0-9a-f]{64}", args.stock_image_sha256):
@@ -86,7 +93,7 @@ def _firmware(args) -> None:
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         temporary = args.output.with_name(args.output.name + ".tmp")
-        temporary.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        temporary.write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
         temporary.replace(args.output)
         print(f"ok - private firmware manifest written to {args.output}")
         return
@@ -110,7 +117,7 @@ def _native(args) -> None:
             "correlation": args.correlation,
         }
         result = compare_tensors(args.expected, args.output, tolerance)
-    print("ok - native float output matches:", json.dumps(result, sort_keys=True))
+    print("ok - native float output matches:", json.dumps(result, sort_keys=True, allow_nan=False))
 
 
 def _device(args, operation: str) -> Device:
@@ -217,6 +224,21 @@ def _load(args) -> None:
     print(f"ok - attended {args.phase} phase completed; kernel log: {log}")
 
 
+def _compare_device_outputs(args, device: Device, model: dict, root: Path) -> list[dict]:
+    results = []
+    for output in model_outputs(model):
+        actual = args.work / f"{output['name']}.raw"
+        device.read_file(f"{RUN_ROOT}/verify/{output['device']}", actual)
+        if "runtime_metadata" in output:
+            metadata = args.work / f"{output['name']}.raw.json"
+            device.read_file(f"{RUN_ROOT}/verify/{output['metadata_device']}", metadata)
+            validate_runtime_metadata(metadata, output, model["dtype"])
+        expected = verify_record(root, output["reference"])
+        result = compare_tensors(expected, actual, model["tolerance"], model["dtype"])
+        results.append({"output": output["name"], **result})
+    return results
+
+
 def _verify(args) -> None:
     manifest, root = _manifest_and_root(args)
     if args.case not in manifest["models"]:
@@ -235,76 +257,18 @@ def _verify(args) -> None:
             runtime_args=_runtime_args(model),
             device_outputs=[output["device"] for output in model_outputs(model)],
         )
-        results = []
-        for output in model_outputs(model):
-            actual = args.work / f"{output['name']}.raw"
-            device.read_file(f"{RUN_ROOT}/verify/{output['device']}", actual)
-            expected = verify_record(root, output["reference"])
-            result = compare_tensors(expected, actual, model["tolerance"], model["dtype"])
-            results.append({"output": output["name"], **result})
+        results = _compare_device_outputs(args, device, model, root)
     finally:
         device.stop_log(stream)
-    print("ok - actual HTA native output matches:", json.dumps(results, sort_keys=True))
-
-
-def _percentile(sorted_values: list[float], percentile: float) -> float:
-    return sorted_values[max(0, math.ceil(percentile * len(sorted_values)) - 1)]
+    print("ok - actual HTA native output matches:", json.dumps(results, sort_keys=True, allow_nan=False))
 
 
 def _benchmark(args) -> None:
-    if args.iterations < 1000:
-        raise UsageError("benchmark requires at least 1000 timed iterations")
-    gate = load_json(args.n12_evidence)
-    if gate.get("passed") is not True or gate.get("device") != "kebab":
-        raise UsageError("benchmark is blocked until genuine N12 evidence is supplied")
-    manifest, root = _manifest_and_root(args)
-    if gate.get("stack_sha256") != _sha256(args.manifest):
-        raise UsageError("N12 evidence does not match the current private stack manifest")
-    model = manifest["models"][args.case]
-    device = _device(args, f"benchmark-{args.case}")
-    log = args.log_dir / f"benchmark-{args.case}.log"
-    stream = device.start_log(log)
-    try:
-        output = device.verify(
-            context_hash=model["context"]["sha256"],
-            input_hash=model["native_input"]["sha256"],
-            backend_hash=manifest["qairt"]["backend_staged"]["sha256"],
-            runtime_args=_runtime_args(model, args.iterations),
-            device_outputs=[output["device"] for output in model_outputs(model)],
-        )
-    finally:
-        device.stop_log(stream)
-    text = output.decode(errors="replace")
-    matches = re.findall(
-        r"(?:inference|execute|execution)(?:_time| time| latency|_latency)?\s*[:=]\s*"
-        r"([0-9]+(?:\.[0-9]+)?)\s*(us|ms)\b", text, re.IGNORECASE
+    raise UsageError(
+        "benchmark is blocked: QAIRT supplies no unambiguous structured per-iteration "
+        "producer here; implement and validate that producer plus raw N12 logs, warmup "
+        "prefixes, repeated cold starts, concurrency and bounded-memory evidence first"
     )
-    if len(matches) < args.iterations:
-        raise UsageError(
-            f"only {len(matches)} unambiguous inference timings found for {args.iterations} iterations"
-        )
-    values = sorted(float(value) * (1.0 if unit.lower() == "ms" else 0.001)
-                    for value, unit in matches[:args.iterations])
-    result = {
-        "schema": 1,
-        "device": "kebab",
-        "case": args.case,
-        "iterations": args.iterations,
-        "unit": "ms",
-        "p50": _percentile(values, 0.50),
-        "p95": _percentile(values, 0.95),
-        "p99": _percentile(values, 0.99),
-        "min": values[0],
-        "max": values[-1],
-        "context_sha256": model["context"]["sha256"],
-        "backend_sha256": manifest["qairt"]["backend_staged"]["sha256"],
-        "stack_sha256": _sha256(args.manifest),
-        "note": "HTA timing only; not an application acceptance or CPU-default decision",
-    }
-    result_path = args.work / f"benchmark-{args.case}.json"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -324,7 +288,28 @@ def parser() -> argparse.ArgumentParser:
     check.add_argument("--device", action="store_true")
     check.add_argument("--offline-only", action="store_true")
 
-    sub.add_parser("fixtures", help="validate offline QAIRT CPU/model fixtures only")
+    fixtures = sub.add_parser("fixtures", help="validate or reproduce offline QAIRT CPU/model fixtures")
+    fixtures.add_argument("fixtures_action", nargs="?", default="check",
+                          choices=("check", "reproduce", "elf-closure"))
+    fixtures.add_argument("--qairt-root", type=Path)
+    fixtures.add_argument("--ndk-root", type=Path)
+    fixtures.add_argument("--unwind-library", type=Path)
+    fixtures.add_argument("--host-cxx", type=Path)
+    fixtures.add_argument("--output-root", type=Path)
+    fixtures.add_argument("--case", action="append")
+    fixtures.add_argument("--target", action="append",
+                          choices=("x86_64-linux-clang", "aarch64-android"))
+    fixtures.add_argument("--include-converter", action="store_true")
+    fixtures.add_argument("--python", default="python3.12")
+    fixtures.add_argument("--python-site-packages", type=Path)
+
+    acceptance = sub.add_parser("acceptance", help="offline scene-corpus and application-result checks")
+    acceptance.add_argument("acceptance_action", choices=("check", "evaluate", "hash"))
+    acceptance.add_argument("--dataset", type=Path, required=True)
+    acceptance.add_argument("--approval-field", choices=("curator_approval", "owner_approval"))
+    acceptance.add_argument("--results", type=Path)
+    acceptance.add_argument("--budget", type=Path)
+    acceptance.add_argument("--output", type=Path)
 
     firmware = sub.add_parser("firmware", help="owner-supplied split-ELF checks")
     firmware.add_argument("firmware_action", choices=("inspect", "create", "check"))
@@ -363,8 +348,60 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     if args.command == "fixtures":
         _check_provenance()
-        validate_fixtures(args.manifest, args.chroot_manifest)
-        print("ok - offline QAIRT CPU/model fixtures only; no HTA context is claimed")
+        if args.fixtures_action == "check":
+            validate_fixtures(args.manifest, args.chroot_manifest)
+            print("ok - offline QAIRT CPU/model fixtures only; no HTA context is claimed")
+        elif args.fixtures_action == "elf-closure":
+            report = validate_elf_closure(args.chroot_manifest, args.manifest)
+            print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            required = ("qairt_root", "ndk_root", "unwind_library", "host_cxx", "output_root")
+            missing = [name.replace("_", "-") for name in required if getattr(args, name) is None]
+            if missing:
+                raise UsageError("fixtures reproduce requires: " + ", ".join("--" + name for name in missing))
+            report = reproduce_fixtures(
+                args.manifest, args.chroot_manifest, args.qairt_root, args.ndk_root,
+                args.unwind_library, args.host_cxx, args.output_root,
+                cases=args.case, targets=args.target,
+                include_converter=args.include_converter, python=args.python,
+                python_site_packages=args.python_site_packages,
+            )
+            print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    elif args.command == "acceptance":
+        if args.acceptance_action == "hash":
+            if args.approval_field is None:
+                raise UsageError("acceptance hash requires --approval-field")
+            report = {
+                "schema": 1,
+                "document_sha256": _sha256(args.dataset),
+                "canonical_sha256": canonical_document_sha256(args.dataset, args.approval_field),
+                "excluded_field": args.approval_field,
+                "note": "hash only; no owner approval or application acceptance was created",
+            }
+        elif args.acceptance_action == "check":
+            corpus = validate_scene_dataset(args.dataset)
+            report = {
+                "schema": 1,
+                "device": "kebab",
+                "scene_count": len(corpus.scene_ids),
+                "source_scene_count": len({scene["source"]["sha256"]
+                                           for scene in corpus.manifest["scenes"]}),
+                "note": "structural corpus validation only; no accuracy or adoption result",
+            }
+        else:
+            if args.results is None:
+                raise UsageError("acceptance evaluate requires --results")
+            report = evaluate_application(
+                args.dataset, args.results, args.budget,
+                stack_path=args.manifest, firmware_path=args.firmware_manifest,
+            )
+        if args.output is not None:
+            if args.output.exists() or args.output.is_symlink():
+                raise UsageError("acceptance output must not overwrite an existing report or symlink")
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     elif args.command == "firmware":
         if args.firmware_action == "check" and not args.manifest:
             raise UsageError("firmware check requires --manifest")
@@ -407,7 +444,7 @@ def main(argv=None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (UsageError, FirmwareError, ManifestError, NumericalError, DeviceError,
-            OSError, subprocess.TimeoutExpired) as error:
+    except (UsageError, AcceptanceError, FirmwareError, ManifestError, NumericalError,
+            ReproductionError, DeviceError, OSError, subprocess.TimeoutExpired) as error:
         print(f"kebab-npu: {error}", file=sys.stderr)
         sys.exit(1)

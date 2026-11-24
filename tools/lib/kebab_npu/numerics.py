@@ -121,15 +121,20 @@ def correlation(expected: list[float], actual: list[float]) -> float:
     return covariance / math.sqrt(expected_variance * actual_variance)
 
 
-def compare(expected: list[float], actual: list[float], tolerance: dict) -> dict[str, float]:
+def compare(expected: list[float], actual: list[float], tolerance: dict) -> dict:
     if len(expected) != len(actual) or not expected:
         raise NumericalError("native output tensor lengths differ or are empty")
     if any(not math.isfinite(value) for value in (*expected, *actual)):
         raise NumericalError("comparison input contains NaN or infinity")
-    absolute = float(tolerance["absolute"])
-    relative = float(tolerance["relative"])
-    minimum_correlation = float(tolerance["correlation"])
-    if absolute < 0 or relative < 0 or not 0 <= minimum_correlation <= 1:
+    try:
+        raw_tolerances = [tolerance[key] for key in ("absolute", "relative", "correlation")]
+        if any(isinstance(value, bool) for value in raw_tolerances):
+            raise NumericalError("invalid numerical tolerance")
+        absolute, relative, minimum_correlation = (float(value) for value in raw_tolerances)
+    except (KeyError, TypeError, ValueError) as error:
+        raise NumericalError("invalid numerical tolerance") from error
+    if (not all(math.isfinite(value) for value in (absolute, relative, minimum_correlation))
+            or absolute < 0 or relative < 0 or not 0 <= minimum_correlation <= 1):
         raise NumericalError("invalid numerical tolerance")
     max_absolute = 0.0
     worst_index = -1
@@ -143,8 +148,15 @@ def compare(expected: list[float], actual: list[float], tolerance: dict) -> dict
                 f"output {index}: got {measured}, expected {wanted}, "
                 f"absolute error {error} exceeds {absolute + relative * abs(wanted)}"
             )
-    measured_correlation = correlation(expected, actual)
-    if measured_correlation < minimum_correlation:
+    try:
+        measured_correlation = correlation(expected, actual)
+    except NumericalError:
+        if minimum_correlation > 0:
+            raise
+        measured_correlation = None
+    if measured_correlation is not None and not math.isfinite(measured_correlation):
+        raise NumericalError("correlation is not finite")
+    if measured_correlation is not None and measured_correlation < minimum_correlation:
         raise NumericalError(
             f"correlation {measured_correlation:.9f} is below {minimum_correlation:.9f}"
         )

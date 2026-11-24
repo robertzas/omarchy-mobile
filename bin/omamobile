@@ -260,6 +260,9 @@ CONTAINER_CLANG=/opt/omamobile/clang
 # this repo and the clang (read-only, at CONTAINER_CLANG) mounted.
 in_container() {
   local tty=() kernel=() clang=() REPRO_ENV=()
+  if [[ ${OMAMOBILE_OFFLINE:-0} == 1 ]] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    die "OMAMOBILE_OFFLINE=1: build image $IMAGE is not cached (set IMAGE= for a host-only build)"
+  fi
   [[ -t 0 && -t 1 ]] && tty=(-it)
   [[ $KERNEL_BASE == "$WORK" || $KERNEL_BASE == "$WORK"/* || ! -d $KERNEL_BASE ]] ||
     kernel=(-v "$KERNEL_BASE:$KERNEL_BASE")
@@ -372,7 +375,18 @@ cmd_modules() {
   tarball="$KERNEL_OUT/modules-$rel.tar.zst"
   say "Installing modules for $rel into $stage (stripped)"
   rm -rf "$stage" && mkdir -p "$stage"
-  in_container "make ARCH=arm64 LLVM=1 O=$KERNEL_OUT INSTALL_MOD_PATH=$stage INSTALL_MOD_STRIP=1 modules_install >/dev/null"
+  if [[ ${OMAMOBILE_HOST_MODULES:-0} == 1 ]]; then
+    local clang_dir=${CLANG_DIR:-$HOME/.cache/omamobile/toolchain/clang-r596125}
+    [[ -x $clang_dir/bin/clang && -x $clang_dir/bin/llvm-strip ]] ||
+      die "pinned clang not found: $clang_dir (set CLANG_DIR)"
+    say "modules: host-only install with $clang_dir (no container)"
+    env -i PATH="$clang_dir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+      HOME=/tmp LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" \
+      make -C "$KERNEL_DIR" O="$KERNEL_OUT" ARCH=arm64 LLVM=1 DEPMOD=true \
+      INSTALL_MOD_PATH="$stage" INSTALL_MOD_STRIP=1 -j2 modules_install >/dev/null
+  else
+    in_container "make ARCH=arm64 LLVM=1 O=$KERNEL_OUT INSTALL_MOD_PATH=$stage INSTALL_MOD_STRIP=1 modules_install >/dev/null"
+  fi
   [[ -d "$stage/lib/modules/$rel" ]] || die "modules_install produced no lib/modules/$rel"
   # build/source point into this machine's kernel tree; useless on the phone
   rm -f "$stage/lib/modules/$rel/build" "$stage/lib/modules/$rel/source"
@@ -603,6 +617,7 @@ cmd_initramfs() {
   local sum=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
   mkdir -p "$dl"
   if [[ ! -f "$dl/$tarball" ]]; then
+    [[ ${ALPINE_OFFLINE:-0} != 1 ]] || die "ALPINE_OFFLINE=1: cached $dl/$tarball is missing"
     say "Downloading $tarball"
     curl -fsSL -o "$dl/$tarball" "https://dl-cdn.alpinelinux.org/alpine/v${ver%.*}/releases/aarch64/$tarball"
   fi
@@ -831,10 +846,12 @@ cmd_images() {
       fi
     fi
     say "Boot image (qcom-abl chain, header v4): boot via tools/dodge-chain ($DEVICE)"
+    chain_image=$IMAGE
+    [[ ${OMAMOBILE_HOST_CHAIN:-0} != 1 ]] || chain_image=""
     KERNEL_DIR="$KERNEL_DIR" \
     KERNEL_BASE="$KERNEL_BASE" \
     WORK="$WORK" \
-    IMAGE="$IMAGE" \
+    IMAGE="$chain_image" \
     CLANG_DIR="$CLANG_DIR" \
     SRC_DIR="$SRC_DIR" \
     CHAINLOAD_DIR="$chainload" \
@@ -851,6 +868,28 @@ cmd_images() {
       "$ROOT/tools/dodge-chain" pack
     cp -- "$chain_out/images/boot-chain.img" "$img/boot.img"
     printf '%s\n' "$DEV_CODENAME" > "$img/DEVICE"
+    [[ -s $chain_out/mkbootimg.provenance && -s $chain_out/stage1-toolchain.provenance ]] ||
+      die "dodge-chain did not record the actual stage-1 toolchain and mkbootimg"
+    {
+      cat "$KERNEL_OUT/toolchain.txt" 2>/dev/null || echo "clang: not recorded (the kernel build predates toolchain.txt)"
+      cat "$chain_out/mkbootimg.provenance"
+      cat "$chain_out/stage1-toolchain.provenance"
+      echo "dodge-chain: sha256 $(sha256sum < "$ROOT/tools/dodge-chain" | cut -d' ' -f1)"
+      echo "chainload/init: sha256 $(sha256sum < "$chainload/init" | cut -d' ' -f1)"
+      echo "stage2-dtb.py: sha256 $(sha256sum < "$chainload/stage2-dtb.py" | cut -d' ' -f1)"
+      echo "device.conf: sha256 $(sha256sum < "$ROOT/device/$DEVICE/device.conf" | cut -d' ' -f1)"
+      echo "stage2 Image: sha256 $(sha256sum < "$boot/Image" | cut -d' ' -f1)"
+      echo "stage2 DTB: sha256 $(sha256sum < "$chain_out/chain/stage2.dtb" | cut -d' ' -f1)"
+      echo "stage2 initrd: sha256 $(sha256sum < "$KERNEL_OUT/initramfs.cpio.lz4" | cut -d' ' -f1)"
+      echo "stage1 config: sha256 $(sha256sum < "$chain_out/.config" | cut -d' ' -f1)"
+      echo "stage1 cmdline: sha256 $(sha256sum < "$chain_out/chain/cmdline" | cut -d' ' -f1)"
+      echo "LIVE_DTB: sha256 $(sha256sum < "$LIVE_DTB" | cut -d' ' -f1)"
+      if [[ -n ${STAGE1_ROOT_SHA256:-} ]]; then
+        echo "stage1 root tree: sha256 $STAGE1_ROOT_SHA256"
+      else
+        echo "alpine-fetch.py: sha256 $(sha256sum < "$ROOT/tools/alpine-fetch.py" | cut -d' ' -f1)"
+      fi
+    } > "$img/TOOLCHAIN"
     ls -lh "$img"/*.img
     sha256sum "$img/boot.img"
     return 0

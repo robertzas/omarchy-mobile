@@ -252,8 +252,17 @@ Item {
   onScreenHeightChanged: Hyprland.refreshMonitors()
 
   // Before the bridge has run once there is no state file; enrollment still
-  // needs the circle, so it falls back to stock cheetah's sensor.
-  readonly property var stockSensor: ({ x: 717, y: 2360, r: 121, w: 1440, h: 3120 })
+  // needs the circle, but only cheetah has a known stock fallback geometry.
+  property string boardCompatible: ""
+  FileView {
+    path: "/proc/device-tree/compatible"
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.boardCompatible = text()
+    onLoadFailed: root.boardCompatible = ""
+  }
+  readonly property var stockSensor: boardCompatible.indexOf("google,gs201-cheetah") >= 0
+    ? ({ x: 717, y: 2360, r: 121, w: 1440, h: 3120 }) : null
   readonly property var spot: SensorModel.place(sensor || stockSensor, outputTransform, screenWidth, screenHeight)
   // The bridge starts a capture for a touch within 1.5 radii.
   readonly property real hitRadius: spot ? Math.ceil(spot.r * 1.5) : 0

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
-# OnePlus 8T port: next-context handoff (2026-11-22)
+# OnePlus 8T port: next-context handoff (2026-11-24)
 
 Read this before changing anything. The port has reached the offline/device
 boundary. Do not redo the driver implementation or mistake host evidence for a
@@ -7,18 +7,18 @@ working phone NPU.
 
 ## Repositories and recorded build
 
-- Main port: `/home/robertzas/projects/omarchy-oneplus8t`, PR target
+- Main port: `$HOME/projects/omarchy-oneplus8t`, PR target
   `origin/main`.
-- Kernel source: `/home/robertzas/omamobile-kernel/wt-kebab-npu`, branch
+- Kernel source: `$HOME/omamobile-kernel/wt-kebab-npu`, branch
   `omamobile-kebab-npu`, based on `origin/omamobile`.
-- Kernel build output: `/home/robertzas/omamobile-kernel/out-kebab-npu`.
+- Kernel build output: `$HOME/omamobile-kernel/out-kebab-npu`.
 - Recorded reproducible build: `7.3.0-rc6-omamobile-push1-g8d50231ca275`.
   Later commits record the build or move userspace tests; they do not change
   driver code. `Image.gz` SHA-256:
   `70a68cbbd77b6065edd9b01fc7642f55077f4f650db92b1529beb37a0068868b`.
 - Private ignored artifacts: `out/npu/` in the main repository. These include
   QAIRT/model manifests, firmware, chroot and modules; never commit them.
-- Audited reference: `/home/robertzas/projects/postmarketos`, commit
+- Audited reference: `$HOME/projects/postmarketos`, commit
   `a22cf8ecf228dae34ba6961c0eab026e03c4027c`.
 - `kernel/arch/` contains untracked reference DTS copies which intentionally do
   not belong in the main PR. The maintained DTS is in the kernel worktree.
@@ -45,16 +45,65 @@ working phone NPU.
   complete `readelf` dependency closure.
 - `tools/kebab-npu` validates offline fixtures and enforces identity-pinned,
   explicitly approved attended phases. The CPU detector remains the default.
+- Two fresh x86 QAIRT CPU rebuilds match both models' libraries, CPU contexts
+  and native outputs byte-for-byte. The real chroot passes repeatable ELF
+  closure checks. Exact commands and hashes are in NPU-PLAN §13. This is CPU,
+  not HTA, evidence.
+- Offline scene/application schemas now enforce 300 unique original scenes,
+  disjoint calibration sources, native metadata, per-class precision/recall,
+  mAP50/mAP50-95 and real application/timing/energy/integration gates. The
+  production loader rejects synthetic evidence and requires canonical
+  owner-approved raw evidence bound to stack, calibration and normalized
+  predictions. Benchmark remains blocked without a real structured producer
+  and raw N12 evidence. No real application result or adoption pass exists.
+- The complete ONNX-to-CPU pipeline reproduces twice offline with CPython
+  3.12.15. AArch64 code/data matches accepted libraries under `LC_ALL=C`; only
+  the historical build ID remains unrecovered. Base modules (1,812), a
+  byte-reproducible release initramfs and the AArch64 device package are built.
+  Exact artifact hashes and commands are in NPU-PLAN §14.
+- Synthetic header-v4 chain images reproduce byte-for-byte and carry complete
+  `images/TOOLCHAIN` provenance. The guarded qcom repository installer and its
+  fake-fastboot tests are complete; qcom bundles are refused. Shell kebab board
+  identity, scale 3 and cheetah-only fingerprint fallback are tested. See
+  NPU-PLAN §15 and the 2026-11-24 NOTES entry.
+- A verified offline rootfs now exists. The corrected public-key audit accepts
+  all 1,087 remaining archives; seven archives requiring the still-absent
+  Omarchy Mobile signer are preserved in quarantine, not used or re-signed.
+  The current shell and committed compatibility packages were built from local
+  source with the existing contributor key. The rootfs passes its full smoke
+  test, independent SHA-256 and compressed-stream checks. Exact provenance and
+  artifact hashes are in NPU-PLAN §16 and the later 2026-11-24 NOTES entry.
+- The verified rootfs passed the qcom installer's fake-fastboot dry-run and a
+  retained full fake-run payload inspection. Only `getvar` was read; the plan
+  was exactly `boot_b` and raw `userdata`; the phone remains in fastboot with no
+  slot switch or reboot until an attended, verified ABL slot-B boot procedure
+  exists. The real OnePlus 8T is not
+  attached: the only USB gadget identifies itself as Pixel 7 Pro (M1), so it
+  was not queried or modified. Two bounded build-ID probes found no exact
+  historical match and did not replace accepted artifacts. See NPU-PLAN §17.
+- Independent-review fixes are validated: qcom no longer reboots into an
+  unselected slot; Alpine constraints implement apk semantics and match its
+  289-pair oracle matrix; host-chain builds pin and record the actual clang,
+  linker and mkbootimg/script/interpreter. The fresh chain and staged
+  `bin/omamobile images` runs pass, and all new source paths are account-free.
+  See NPU-PLAN §18 and `out/kebab/review/chain-provenance/`.
 
 ## Validation already passed
 
 - `tests/all`, including `packages/omamobile-device-kebab/test/all`.
 - `tools/pr-check origin/main`.
-- 6 chainload, 7 kernel, 16 NPU/fake-device, 51 ELF and 64 HFI fixtures.
+- 10 chainload, 7 kernel, 8 Alpine offline, 21 core NPU/fake-device,
+  15 reproduction, 18 acceptance, 51 ELF and 64 HFI fixtures.
 - Kernel PR policy, checkpatch errors, W=1 builds of all 10 touched kernel C
   files, all 349 device trees with no new warnings, and all four binding checks.
 - The only remaining kernel PR check failure is the required human
   `Signed-off-by`. Do not add an AI sign-off. Nothing has been pushed.
+- The rootfs build's `tests/rootfs-smoke`, 150 current-shell checks, 244
+  committed omamobile-omarchy checks and 13 committed firstboot checks passed.
+  All 1,087 repository package signatures verify with the existing trusted
+  public keys and the kebab contributor key. The real-rootfs fake-fastboot
+  dry-run, retained personalized-image `e2fsck`/`debugfs` checks, and the full
+  standalone installer regression suite also passed.
 
 Useful read-only checks:
 
@@ -62,6 +111,10 @@ Useful read-only checks:
 tools/pr-check origin/main
 tools/kebab-npu --manifest out/npu/model-fixtures.json fixtures
 python3 -I tests/kebab-npu.py
+python3 -I tests/alpine-offline.py
+python3 -I tests/kebab-reproduce.py
+python3 -I tests/kebab-acceptance.py
+tools/kebab-npu fixtures elf-closure
 
 env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
     KEBAB_KERNEL_OUT=$HOME/omamobile-kernel/out-kebab-npu \
@@ -78,11 +131,29 @@ env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
   `out/npu/firmware/manifest.json` deliberately leaves them null and the tool
   refuses check/staging. Do not infer or invent them.
 - An approved stock `LIVE_DTB` is unavailable, so the final qcom-abl boot image
-  has not been built. The kernel/Image/DTB builds themselves pass.
+  has not been built. The kernel/Image/DTB builds themselves pass. No OnePlus
+  8T is available over USB ADB, fastboot or wireless ADB. The only USB gadget
+  identifies itself as Pixel 7 Pro (M1); a wireless ADB candidate reported
+  `ceres-aw`/`ceres`/`JT215M-H01`. Both are non-target and were not modified;
+  the wireless candidate was disconnected after read-only identification.
+- AArch64 code/data reproduces under `LC_ALL=C`; only the original 20-byte GNU
+  build ID is unrecovered. Accepted artifacts are unchanged and no build ID was
+  patched. Full-model `model.cpp` differs only in original calibration-path
+  command metadata; `exact_converter_outputs` remains false.
+- A verified rootfs now exists (NPU-PLAN §16). The earlier 95-of-1,094 audit
+  omitted the already pinned Arch Linux ARM signer. Seven packages requiring
+  the still-absent Omarchy Mobile signer `92673F1ED54C9977` are quarantined;
+  the final 1,087-of-1,087 audit uses only existing trusted public keys and
+  the kebab contributor key. No unknown key was imported and no existing
+  package was re-signed. The direct qcom repository installer is implemented;
+  qcom bundles are refused.
+- No real 300-scene corpus, HTA predictions, application timing, energy or
+  integration results exist. The 30 numerical held-out tensors are not scenes.
 - No new HTA context exists. The x86 QAIRT SDK has no HTA backend, and CPU
   contexts are not substitutes. Real HTA context generation requires hardware.
-- N5-N15 have not run. No device command, staging write, module load, SCM call,
-  register write, reboot or flash has occurred.
+- N5-N15 have not run. Host device enumeration found no correct target; no
+  OnePlus 8T command, staging write, module load, SCM call, register write,
+  reboot or flash has occurred.
 - Real watchdog/recovery, SSH, module, firmware, numerical HTA, application,
   performance and battery acceptance are unverified.
 
@@ -93,13 +164,118 @@ env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
 2. Re-run the read-only checks above before editing. Preserve existing work.
 3. If owner stock source evidence exists offline, establish its exact build and
    image hash and complete the private firmware provenance. Do not guess it.
-4. Finish any remaining host-only reproducibility or application-acceptance
-   harnesses without fabricating HTA, accuracy, timing or power results. Keep
-   the 300-unique-scene and separate held-out requirements intact.
-5. If an approved `LIVE_DTB` becomes available, build and inspect the final boot
+4. The rootfs is complete and verified; preserve its manifest, signature audit
+   and quarantined unverifiable packages. Do not import the still-absent
+   Omarchy Mobile signer `92673F1ED54C9977` or re-sign those packages. A qcom
+   release bundle/profile is still future work; only the direct repository
+   installer is implemented.
+5. Evaluate the application harness only with a real curated 300-scene corpus
+   and supplied real results. Preserve the separate numerical held-out set and
+   CPU default; never manufacture predictions, timing, energy or adoption.
+6. If an approved `LIVE_DTB` becomes available, build and inspect the final boot
    image offline, but do not flash or boot it without fresh human approval.
-6. Stop when the next step requires a device. Report the exact remaining
+7. Stop when the next step requires a device. Report the exact remaining
    evidence/gate instead of creating placeholder success results.
+
+## Persisted restart state (2026-11-24)
+
+### Working trees and local integration commit
+
+- Main repository: `$HOME/projects/omarchy-oneplus8t`, branch
+  `oneplus8t`. The integration described here and in NPU-PLAN §13-§18 is a
+  local source commit on top of base `fca33018`; use the branch's current HEAD
+  for its exact commit ID. Nothing has been pushed. The ignored 37-file source
+  snapshot remains preserved separately, and the untracked `kernel/arch/`
+  reference copies are not part of the commit.
+- Kernel worktree: `$HOME/omamobile-kernel/wt-kebab-npu`, clean at
+  `89f11512e` on `omamobile-kebab-npu`; output
+  `$HOME/omamobile-kernel/out-kebab-npu`.
+- Reference checkout: `$HOME/projects/postmarketos`, unchanged at
+  `a22cf8ecf228dae34ba6961c0eab026e03c4027c`.
+- Pre-existing untracked `kernel/arch/` reference DTS copies remain untouched.
+  The reviewed kernel power/PAS/HFI/attach implementation is unchanged.
+- Final 2026-11-24 validation: full `tests/all` and `tools/pr-check origin/main`
+  pass, including the opt-in chain integration checks. No device was contacted.
+
+### Durable artifacts
+
+| Artifact | Path | SHA-256 |
+| --- | --- | --- |
+| Base modules, 1,812 modules | `$HOME/omamobile-kernel/out-kebab-npu/modules-7.3.0-rc6-omamobile-push1-g8d50231ca275.tar.zst` | `f4777fbea63f36ed861601b6d4efbd570d1c4ab6b38765aa856c542d0d87490c` |
+| Release initramfs | `$HOME/omamobile-kernel/out-kebab-npu/initramfs.cpio.lz4` | `3c0741b4ff8d41039663c9d4cf14a755ed44504ed08953c7c1e67e7ecd6b5870` |
+| Synthetic direct chain, run6/run8 | `$HOME/omamobile-kernel/out-kebab-npu/chain-integration/run{6,8}/images/boot-chain.img` | `45643bfa2ec0a82e5221e9c390336ab8b4652a0eed0cb177aeb47f5988e83bfd` |
+| `bin/omamobile images` chain and provenance | `$HOME/omamobile-kernel/out-kebab-npu/images/boot.img`, `TOOLCHAIN` | `b1ae336bad3ca1e8c45ea7f999aa1e533b532286b38582b3a9c2b7dedfea197b` |
+| Review-fix synthetic chain and actual provenance | `out/kebab/review/chain-provenance/kernel-out/images/boot.img`, `TOOLCHAIN` | `22ad52a67862f648ecc94476401fcf90f16e2823b6d7205a5f0c465e8800b6ea` |
+| Contributor-signed device package | `out/kebab/repo/aarch64/omamobile-device-kebab-0.1.0-1-aarch64.pkg.tar.zst` | `67a70d3fc2eccf90790af6d5292d5f8c9b7b480055f21b1b7216c47cddb91bd0` |
+| Verified offline rootfs | `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst` | `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad` |
+| Real-rootfs fake installer evidence | `out/kebab/review/installer-20261124/report.json` | retained fake-installed image `41688ea2a64ff6ed66a7fa321ace9461419f83991423dbba89782e85133729ea` |
+| Complete offline model pipeline report | `out/npu/reproduction-full-offline-20261123-v5/report.json` | manifest `a62a81c2cb99cc2c593c21a883ebdec16d917bf0c474e8eceb82ca8f575254a5` |
+| Package signature audit | `out/kebab/review/signature-audit.json` | 1,087 of 1,087 accepted; seven unverifiable packages quarantined |
+| Complete modified/new source archive (37 files, regenerated after this handoff) | `out/kebab/review/worktree-changes.tar.zst` | current working-tree snapshot |
+
+The direct synthetic chain outputs are reproducible; they are not installation
+inputs. The `bin/omamobile images` output is also reproducible but uses a
+different stage-2 development `Image`, so its hash is not conflated with the
+direct chain hash. The rootfs above is host-built and smoke-tested, not an
+installation result. No final qcom-abl boot image, release bundle or
+hardware-validated NPU artifact exists.
+
+### Exact remaining work and blockers
+
+1. **Rootfs complete:** the corrected audit and source-built compatibility
+   packages closed this gate offline. The verified image and its manifest are
+   listed above. Seven archives still require Omarchy Mobile signer
+   `92673F1ED54C9977` (primary
+   `5260322A6183EC4052BB5F0992673F1ED54C9977`) and remain quarantined, never
+   installation inputs. Do not import that key or re-sign those archives.
+2. **Stock boot provenance:** obtain the approved stock `LIVE_DTB` and exact
+   stock build/source-image SHA-256. Do not infer either. Only then build the
+   final qcom-abl image offline and inspect it; do not flash without fresh
+   human approval.
+3. **Real installation:** the verified rootfs exists and passed the direct
+   qcom repository installer's fake-fastboot dry-run and retained payload
+   inspection (`tools/install-phone`, `kona`, only `boot_b` and raw `userdata`).
+   A real dry-run still needs the final non-synthetic boot image and a uniquely
+   identified OnePlus 8T; no correct target is attached. Qcom release
+   bundles/provisioning profiles are not implemented and remain refused.
+4. **NPU:** obtain real stock firmware evidence, generate HTA contexts and run
+   N5-N15 on the attended OnePlus 8T. CPU reproduction and application schemas
+   do not prove HTA execution. The CPU detector remains default.
+5. **Historical build IDs:** optional only. The original pre-strip build
+   directory/SDK include path is unrecorded; do not patch a build ID. Accepted
+   code/data already matches under `LC_ALL=C`.
+6. **Committing:** the reviewed 37-file integration is committed locally on
+   top of base `fca33018`, with no push and no AI `Signed-off-by`. Preserve
+   the separate source snapshot, ignored artifacts and untracked `kernel/arch/`
+   references. Any later change needs its own review and authorization.
+
+### New-context checks
+
+Use the built `dtc` and existing kernel fixtures, plus the persisted prebuilt
+chain outputs, to avoid unnecessary rebuilds:
+
+```sh
+PATH="$HOME/omamobile-kernel/out-kebab-npu/scripts/dtc:$PATH" \
+KEBAB_KERNEL_DIR="$HOME/omamobile-kernel/wt-kebab-npu" \
+KEBAB_KERNEL_OUT="$HOME/omamobile-kernel/out-kebab-npu" \
+KEBAB_NPU_REQUIRE_NODE=1 KEBAB_NPU_ATTENDED_DTB=1 \
+KEBAB_CHAIN_INTEGRATION=1 \
+KEBAB_STAGE1_ROOT=$HOME/omamobile-kernel/out/chain/chain/x \
+KEBAB_STAGE1_ROOT_SHA256=5a4eed54ab7cf439b6a16bfa1df0e4656c2c075ab92597e3f0edf2624aaf4ba7 \
+KEBAB_CHAIN_PREBUILT1="$HOME/omamobile-kernel/out-kebab-npu/chain-integration/run6" \
+KEBAB_CHAIN_PREBUILT2="$HOME/omamobile-kernel/out-kebab-npu/chain-integration/run8" \
+KEBAB_CHAIN_PROVENANCE_PREBUILT="$PWD/out/kebab/review/chain-provenance/build" \
+KEBAB_CHAIN_MKBOUTIMG_PY="$PWD/out/kebab/review/chain-provenance/aosp/system/tools/mkbootimg/mkbootimg.py" \
+tests/all
+
+tools/pr-check origin/main
+```
+
+Before any hardware operation, re-enumerate attached devices, pin every command
+by serial, and require two independent OnePlus 8T identifiers. Never use the
+non-target Pixel 7 Pro gadget. Keep SCM/MMIO, module, staging, flash and reboot
+work inside the approved, reviewed gate and stop immediately if identity is
+ambiguous. Never claim HTA or application acceptance without real evidence.
 
 ## Continuation objective
 

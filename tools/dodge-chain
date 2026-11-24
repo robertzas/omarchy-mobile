@@ -64,6 +64,7 @@ STAGE2_INITRD=$STAGE2_INITRD
 STAGE2_CMDLINE=$STAGE2_CMDLINE
 DTB_OPTS='$DTB_OPTS'
 LIVE_DTB=${LIVE_DTB:-(required)}
+STAGE1_ROOT=${STAGE1_ROOT:-(optional, requires ALPINE_OFFLINE=1 and STAGE1_ROOT_SHA256)}
 USAGE
 }
 
@@ -72,22 +73,90 @@ USAGE
 # the host. WORK/ROOT/KERNEL_BASE mounts match bin/omamobile's in_container.
 stage1_in_toolchain() {
   local script=$1
+  local toolbin="$CHAIN_OUT/host-tools"
+  local actual_clang
+  mkdir -p "$toolbin"
+  cat > "$toolbin/ld.lld" <<'EOF'
+#!/bin/sh
+# Keep stage-1 VDSO links free of path-sensitive build IDs.
+case "$*" in
+  *vdso*)
+    count=$#
+    while [ "$count" -gt 0 ]; do
+      arg=$1
+      shift
+      count=$((count - 1))
+      if [ "$arg" = "--build-id=sha1" ]; then
+        set -- "$@" --build-id=none
+      else
+        set -- "$@" "$arg"
+      fi
+    done
+    ;;
+esac
+exec "${OMAMOBILE_REAL_LD:-ld.lld}" "$@"
+EOF
+  chmod +x "$toolbin/ld.lld"
+  if [[ -z ${OMAMOBILE_REAL_LD:-} ]]; then
+    export OMAMOBILE_REAL_LD
+    if [[ -z ${IMAGE:-} && -n ${CLANG_DIR:-} ]]; then
+      [[ -x $CLANG_DIR/bin/ld.lld && -x $CLANG_DIR/bin/clang ]] ||
+        die "host-only chain needs the pinned clang and ld.lld under CLANG_DIR=$CLANG_DIR"
+      OMAMOBILE_REAL_LD="$CLANG_DIR/bin/ld.lld"
+    else
+      OMAMOBILE_REAL_LD=$(command -v ld.lld) || die "ld.lld is required for stage 1"
+    fi
+  fi
+  export LC_ALL=C LANG=C TZ=UTC PYTHONHASHSEED=0
+  export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+  export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-omamobile}"
+  export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-omamobile-build}"
+  export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-1970-01-01 00:00:00 UTC}"
+  export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-1}"
   if [[ -n ${IMAGE:-} && -n ${CLANG_DIR:-} && -n ${WORK:-} ]]; then
+    if [[ ${OMAMOBILE_OFFLINE:-0} == 1 ]] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      die "OMAMOBILE_OFFLINE=1: build image $IMAGE is not cached (set IMAGE= for a host-only build)"
+    fi
     local tty=() kernel=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
     local kb="${KERNEL_BASE:-$(dirname "$KERNEL_DIR")}"
     [[ $kb == "$WORK" || $kb == "$WORK"/* || ! -d $kb ]] || kernel=(-v "$kb:$kb")
     # The clang at the same fixed path as bin/omamobile's in_container (the
     # pinned one lives outside WORK, in ~/.cache/omamobile/toolchain)
+    actual_clang="$CLANG_DIR/bin/clang"
+    OMAMOBILE_REAL_LD="$CLANG_DIR/bin/ld.lld"
+    export OMAMOBILE_REAL_LD
     docker run --rm "${tty[@]}" \
       --hostname omamobile-build \
       -v "$WORK:$WORK" -v "$ROOT:$ROOT" "${kernel[@]}" -v "$CLANG_DIR:/opt/omamobile/clang:ro" \
       -e PATH="/opt/omamobile/clang/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+      -e LC_ALL=C -e LANG=C -e TZ=UTC -e PYTHONHASHSEED=0 \
+      -e SOURCE_DATE_EPOCH -e KBUILD_BUILD_USER -e KBUILD_BUILD_HOST \
+      -e KBUILD_BUILD_TIMESTAMP -e KBUILD_BUILD_VERSION \
+      -e OMAMOBILE_REAL_LD=/opt/omamobile/clang/bin/ld.lld \
       -w "$KERNEL_DIR" \
       "$IMAGE" bash -c "$script"
   else
+    if [[ -n ${CLANG_DIR:-} ]]; then
+      [[ -x $CLANG_DIR/bin/clang && -x $CLANG_DIR/bin/ld.lld ]] ||
+        die "host-only chain needs the pinned clang and ld.lld under CLANG_DIR=$CLANG_DIR"
+      PATH="$CLANG_DIR/bin:$PATH"
+      export PATH
+    fi
+    if ! command -v bc >/dev/null && command -v busybox >/dev/null; then
+      local toolbin="$CHAIN_OUT/host-tools"
+      mkdir -p "$toolbin"
+      ln -sf "$(command -v busybox)" "$toolbin/bc"
+      PATH="$toolbin:$PATH"
+      export PATH
+    fi
+    actual_clang=$(command -v clang) || die "clang is required for the host-only chain"
     bash -c "$script"
   fi
+  {
+    echo "stage1 clang: sha256 $(sha256sum < "$actual_clang" | cut -d' ' -f1)"
+    echo "stage1 ld.lld: sha256 $(sha256sum < "$OMAMOBILE_REAL_LD" | cut -d' ' -f1)"
+  } > "$CHAIN_OUT/stage1-toolchain.provenance"
 }
 
 # Write the live FDT memory node's raw `reg` property to $1 for stage-1 cmp.
@@ -174,6 +243,7 @@ cmd_pack() {
   for f in "$STAGE2_IMAGE" "$STAGE2_DTB_IN" "$STAGE2_INITRD" "$STAGE2_OUT/.config"; do
     [[ -f $f ]] || die "missing $f (run: omamobile kernel && omamobile initramfs)"
   done
+  mkdir -p "$CHAIN_OUT"
   assert_clean_stage2_image "$STAGE2_IMAGE"
   [[ -n $LIVE_DTB && -f $LIVE_DTB ]] || die "set LIVE_DTB to the rooted live FDT (never committed)"
   [[ -d $KERNEL_DIR ]] || die "no kernel tree at KERNEL_DIR=$KERNEL_DIR"
@@ -184,9 +254,19 @@ cmd_pack() {
   for d in "$ROOT/system/tools/mkbootimg" "$SRC_DIR/system/tools/mkbootimg"; do
     [[ -f $d/mkbootimg.py ]] && MKBOOTIMG_PY="$d/mkbootimg.py" && break
   done
-  if [[ -z $MKBOOTIMG_PY ]]; then
-    command -v mkbootimg >/dev/null || die "no mkbootimg.py under $ROOT/system/tools/mkbootimg or $SRC_DIR/system/tools/mkbootimg, and no mkbootimg on PATH"
+  local mkbootimg_actual mkbootimg_interpreter=""
+  if [[ -n $MKBOOTIMG_PY ]]; then
+    mkbootimg_actual="$MKBOOTIMG_PY"
+    mkbootimg_interpreter=$(command -v python3) || die "python3 is required for mkbootimg.py"
+  else
+    mkbootimg_actual=$(command -v mkbootimg) || die "no mkbootimg.py under $ROOT/system/tools/mkbootimg or $SRC_DIR/system/tools/mkbootimg, and no mkbootimg on PATH"
   fi
+  {
+    echo "mkbootimg: sha256 $(sha256sum < "$mkbootimg_actual" | cut -d' ' -f1)"
+    if [[ -n $mkbootimg_interpreter ]]; then
+      echo "mkbootimg python3: sha256 $(sha256sum < "$mkbootimg_interpreter" | cut -d' ' -f1)"
+    fi
+  } > "$CHAIN_OUT/mkbootimg.provenance"
   local work="$CHAIN_OUT/chain" dl="${ALPINE_DL:-$HOME/android/downloads/alpine}" apk
   mkdir -p "$work/x" "$CHAIN_OUT/images" "$dl"
 
@@ -199,21 +279,33 @@ cmd_pack() {
   save_live_memory_reg "$work/memory.reg"
 
   say "Alpine busybox-static, kexec-tools and musl"
-  local tarball="alpine-minirootfs-$ALPINE_VER-aarch64.tar.gz"
-  if [[ ! -f $dl/$tarball ]]; then
-    curl -fsSL -o "$dl/$tarball" \
-      "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VER%.*}/releases/aarch64/$tarball"
-  fi
-  echo "$ALPINE_SUM  $dl/$tarball" | sha256sum -c --quiet \
-    || die "checksum mismatch for $tarball"
-  rm -rf "$work/x" && mkdir -p "$work/x"
-  tar -xzf "$dl/$tarball" -C "$work/x"
-  for apk in $(python3 -I "$ROOT/tools/alpine-fetch.py" "$ALPINE_VER" "$dl/apks" \
-      busybox-static kexec-tools); do
-    tar -xzf "$apk" -C "$work/x" --exclude='.PKGINFO' --exclude='.SIGN.*' --exclude='.*.sh' \
-      2>/dev/null || true
-  done
   local x="$work/x" lzma zstd
+  if [[ -n ${STAGE1_ROOT:-} ]]; then
+    [[ ${ALPINE_OFFLINE:-0} == 1 ]] || die "STAGE1_ROOT requires ALPINE_OFFLINE=1"
+    [[ -d $STAGE1_ROOT && -n ${STAGE1_ROOT_SHA256:-} ]] || \
+      die "STAGE1_ROOT and STAGE1_ROOT_SHA256 are required together"
+    x=$(readlink -f "$STAGE1_ROOT")
+    local actual_root_hash
+    actual_root_hash=$("$ROOT/tools/fetch-toolchain" --digest "$x")
+    [[ $actual_root_hash == "$STAGE1_ROOT_SHA256" ]] || \
+      die "STAGE1_ROOT tree digest mismatch: got $actual_root_hash, want $STAGE1_ROOT_SHA256"
+  else
+    local tarball="alpine-minirootfs-$ALPINE_VER-aarch64.tar.gz"
+    if [[ ! -f $dl/$tarball ]]; then
+      [[ ${ALPINE_OFFLINE:-0} != 1 ]] || die "ALPINE_OFFLINE=1: cached $dl/$tarball is missing"
+      curl -fsSL -o "$dl/$tarball" \
+        "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VER%.*}/releases/aarch64/$tarball"
+    fi
+    echo "$ALPINE_SUM  $dl/$tarball" | sha256sum -c --quiet \
+      || die "checksum mismatch for $tarball"
+    rm -rf "$work/x" && mkdir -p "$work/x"
+    tar -xzf "$dl/$tarball" -C "$work/x"
+    for apk in $(python3 -I "$ROOT/tools/alpine-fetch.py" "$ALPINE_VER" "$dl/apks" \
+        busybox-static kexec-tools); do
+      tar -xzf "$apk" -C "$work/x" --exclude='.PKGINFO' --exclude='.SIGN.*' --exclude='.*.sh' \
+        2>/dev/null || true
+    done
+  fi
   lzma=$(find "$x/usr/lib" -name "liblzma.so.5.*" -type f | head -1)
   zstd=$(find "$x/usr/lib" -name "libzstd.so.1.*" -type f | head -1)
   [[ -x $x/bin/busybox.static && -x $x/usr/sbin/kexec && -f $lzma && -f $zstd ]] \
@@ -253,6 +345,7 @@ LIST
     set -e
     '$KERNEL_DIR/scripts/config' --file '$CHAIN_OUT/.config' \\
       --set-str INITRAMFS_SOURCE '$work/list' \\
+      --disable IKCONFIG --disable IKCONFIG_PROC \\
       --disable INITRAMFS_COMPRESSION_GZIP --enable INITRAMFS_COMPRESSION_ZSTD \\
       --set-str CMDLINE '$STAGE1_CMDLINE' --enable CMDLINE_FORCE \\
       --disable SCSI_UFS_QCOM --disable SCSI_UFSHCD
@@ -263,7 +356,10 @@ LIST
       echo 'SCSI_UFS_QCOM/SCSI_UFSHCD still enabled in stage 1' >&2
       exit 1
     fi
-    make -s -C '$KERNEL_DIR' O='$CHAIN_OUT' ARCH=arm64 LLVM=1 -j$JOBS Image
+    # ikconfig would embed the absolute output path; build-id would embed debug paths.
+    # Stage 1's marker guard works without either runtime facility.
+    make -s -C '$KERNEL_DIR' O='$CHAIN_OUT' ARCH=arm64 LLVM=1 \
+      LD='$CHAIN_OUT/host-tools/ld.lld' LDFLAGS_vmlinux=--build-id=none -j$JOBS Image
   "
   local out="$CHAIN_OUT/images/boot-chain.img"
   if [[ -n $MKBOOTIMG_PY ]]; then

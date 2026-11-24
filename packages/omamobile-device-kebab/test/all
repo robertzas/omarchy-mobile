@@ -1,9 +1,51 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 set -eu
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 cmp reboot-to.c ../../device/kebab/initramfs/reboot-to.c
 cmp reboot ../../device/kebab/reboot
 sh -n reboot
 echo ok wrapper
 echo ok sources
+
+# Build and inspect the real package payload without a phone or a container.
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/src" "$t/pkg"
+startdir=$PWD srcdir=$t/src pkgdir=$t/pkg
+export CC=${CC:-clang} CFLAGS='--target=aarch64-linux-gnu -fuse-ld=lld'
+source ./PKGBUILD
+build
+package
+file "$t/src/reboot-to" | grep -E 'ELF 64-bit.*ARM aarch64.*statically linked' >/dev/null ||
+  fail "reboot-to is not an AArch64 static executable"
+if readelf -l "$t/src/reboot-to" | grep -q INTERP; then
+  fail "reboot-to unexpectedly has a program interpreter"
+fi
+python3 -I - "$pkgdir" "$startdir" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+source = pathlib.Path(sys.argv[2])
+required = {
+    "usr/local/bin/reboot-to", "usr/local/bin/reboot",
+    "usr/share/omamobile/device.conf",
+    "usr/lib/systemd/network/20-usb-gadget.network",
+    "usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf",
+    "etc/ssh/sshd_config.d/omamobile.conf",
+    "etc/pacman.d/omamobile-mirrorlist",
+    "usr/lib/sysusers.d/sshd.conf",
+    "etc/systemd/system/systemd-firstboot.service",
+}
+missing = sorted(name for name in required if not (root / name).exists())
+assert not missing, missing
+links = sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_symlink())
+assert links == [
+    "etc/systemd/system/systemd-firstboot.service",
+    "usr/lib/systemd/system/multi-user.target.wants/sshd.service",
+    "usr/lib/systemd/system/multi-user.target.wants/systemd-networkd.service",
+], links
+assert (root / "usr/share/omamobile/device.conf").read_bytes() == (source.parent.parent / "device/kebab/device.conf").read_bytes()
+assert (root / "etc/pacman.d/omamobile-mirrorlist").read_bytes() == (source / "omamobile-mirrorlist").read_bytes()
+print("ok - package payload, descriptor, and intended wants links")
+PY

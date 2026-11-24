@@ -38,6 +38,7 @@ from kebab_npu.manifest import (
 from kebab_npu.numerics import (
     NumericalError,
     as_float32,
+    compare,
     compare_fixture,
     compare_native,
     float32_bytes,
@@ -57,7 +58,8 @@ def write(path: pathlib.Path, data=b"x"):
     return path
 
 
-def make_firmware(directory: pathlib.Path, *, relocatable=True, split=True):
+def make_firmware(directory: pathlib.Path, *, relocatable=True, split=True,
+                  extra_load=False, overlap=False):
     base = 0x86900000
     sizes = [16, 32, 64, 128, 232, 0]
     phdrs = [
@@ -67,8 +69,12 @@ def make_firmware(directory: pathlib.Path, *, relocatable=True, split=True):
     for index, filesz in enumerate(sizes):
         memsz = 0x1000 if index < 5 else RESERVED_SIZE - 0x5000
         flags = (QCOM_MDT_RELOCATABLE if relocatable else 0) | 5
+        paddr = base if overlap and index == 1 else base + index * 0x1000
         phdrs.append((PT_LOAD, 0x2000 + index * 0x1000, 0,
-                      base + index * 0x1000, filesz, memsz, flags, 0x1000))
+                      paddr, filesz, memsz, flags, 0x1000))
+    if extra_load:
+        phdrs.append((PT_LOAD, 0x8000, 0, base + 0x6000, 0, 0x1000,
+                      QCOM_MDT_RELOCATABLE | 5, 0x1000))
     ident = b"\x7fELF" + bytes([1, 1, 1, 0]) + bytes(8)
     header = ELF32_HDR.pack(ident, 2, 0xA4, 1, base, ELF32_HDR.size, 0, 0,
                             ELF32_HDR.size, ELF32_PHDR.size, len(phdrs), 0, 0, 0)
@@ -153,9 +159,17 @@ def make_stack(root: pathlib.Path):
                 dtype="uint8", input_dtype="uint8",
                 input_quantization={"scale": 1.0 / 255.0, "offset": 0},
             )
+            metadata = write(root / f"models/{case}/head.raw.json", json.dumps({
+                "Datatype": "QNN_DATATYPE_UFIXED_POINT_8",
+                "Rank": 4,
+                "Dimensions": [1, 2, 2, 2],
+                "QuantaziationParams": {"Type": "SCALE_OFFSET", "Scale": 0.1, "Offset": -20},
+            }))
             models[case]["outputs"] = [{
                 "name": "head", "shape": [1, 2, 2, 2],
                 "device": "output/Result_0/output_0.raw",
+                "metadata_device": "output/head.raw.json",
+                "runtime_metadata": make_record(root, metadata),
                 "reference": models[case]["native_cpu_output"],
                 "quantization": {"scale": 0.1, "offset": -20},
             }]
@@ -214,9 +228,6 @@ if "phase_result)" in script and os.environ.get("FAKE_PHASE_ERROR"):
 if "qnn-net-run" in script and os.environ.get("FAKE_QNN_RC"):
     print("simulated QNN failure")
     sys.exit(int(os.environ["FAKE_QNN_RC"]))
-if "qnn-net-run" in script and os.environ.get("FAKE_TIMINGS"):
-    for _ in range(int(os.environ["FAKE_TIMINGS"])):
-        print("inference time: 1.0 ms")
 if "\ncat -- /run/omamobile/npu/" in script:
     sys.stdout.buffer.write(pathlib.Path(os.environ["FAKE_NATIVE_OUTPUT"]).read_bytes())
 if "cat >" in script:
@@ -307,6 +318,20 @@ class NpuTests(unittest.TestCase):
         with self.assertRaisesRegex(FirmwareError, "missing regular"):
             inspect_firmware(self.root / "missing")
 
+    def test_firmware_rejects_extra_overlap_and_stale_segment_manifest(self):
+        make_firmware(self.root / "extra", extra_load=True)
+        with self.assertRaisesRegex(FirmwareError, "exactly six PT_LOAD"):
+            inspect_firmware(self.root / "extra")
+        make_firmware(self.root / "overlap", overlap=True)
+        with self.assertRaisesRegex(FirmwareError, "overlaps"):
+            inspect_firmware(self.root / "overlap")
+        report = inspect_firmware(self.firmware)
+        for key, value in (("entry", report["entry"] + 4), ("segments", [])):
+            manifest = json.loads(self.firmware_manifest.read_text())
+            manifest[key] = value
+            with self.assertRaisesRegex(FirmwareError, f"manifest mismatch for {key}"):
+                validate_manifest(report, manifest)
+
     def test_native_fixture_and_mismatch(self):
         result = compare_fixture(FIXTURE, self.native)
         self.assertEqual(result["correlation"], 1.0)
@@ -328,6 +353,23 @@ class NpuTests(unittest.TestCase):
             compare_native(expected, actual, "uint8",
                            {"absolute": 0, "relative": 0, "correlation": 1.0})
 
+    def test_nonfinite_tolerances_and_undefined_correlation_are_fail_closed(self):
+        fixture = load_fixture(FIXTURE)
+        values = list(as_float32(nchw_to_nhwc(fixture["expected"], fixture["output_shape"])))
+        values[0] += 1.0
+        bad = write(self.root / "models/conv1x1/bad.raw", float32_bytes(values))
+        for option in (("--absolute", "nan"), ("--absolute", "inf"), ("--relative", "inf")):
+            result = self.run_tool("native", "check", "--expected", str(self.native),
+                                   "--output", str(bad), *option, "--correlation", "0")
+            self.assertNotEqual(result.returncode, 0, option)
+            self.assertIn("invalid numerical tolerance", result.stderr)
+        result = compare([1.0, 1.0], [2.0, 2.0],
+                         {"absolute": 1.0, "relative": 0.0, "correlation": 0.0})
+        self.assertIsNone(result["correlation"])
+        with self.assertRaisesRegex(NumericalError, "correlation is undefined"):
+            compare([1.0, 1.0], [2.0, 2.0],
+                    {"absolute": 1.0, "relative": 0.0, "correlation": 0.1})
+
     def test_stack_manifest_and_stale_backend(self):
         validate_stack(self.stack)
         backend = self.root / "rootfs/vendor/lib64/qairt/libQnnHta.so"
@@ -340,6 +382,62 @@ class NpuTests(unittest.TestCase):
         manifest["models"]["conv1x1"]["runtime_args"].remove("--use_native_output_files")
         write_json(self.stack, manifest)
         with self.assertRaisesRegex(ManifestError, "use_native_output_files"):
+            validate_stack(self.stack)
+
+    def test_cpu_backend_and_unbound_context_or_input_are_rejected(self):
+        replacements = (
+            ("--backend", "/vendor/lib64/qairt/libQnnCpu.so"),
+            ("--retrieve_context", "/run/other-context.bin"),
+            ("--input_list", "/run/other-inputs.txt"),
+            ("--output_dir", "/tmp/other-output"),
+        )
+        for option, value in replacements:
+            manifest = json.loads(self.stack.read_text())
+            args = manifest["models"]["conv1x1"]["runtime_args"]
+            args[args.index(option) + 1] = value
+            write_json(self.stack, manifest)
+            with self.assertRaisesRegex(ManifestError, "unbound or non-HTA"):
+                validate_stack(self.stack)
+        manifest = json.loads(self.stack.read_text())
+        manifest["models"]["conv1x1"]["runtime_args"].extend(
+            ["--backend", "/vendor/lib64/qairt/libQnnHta.so"])
+        write_json(self.stack, manifest)
+        with self.assertRaisesRegex(ManifestError, "exactly one --backend"):
+            validate_stack(self.stack)
+
+    def test_uint8_runtime_metadata_and_duplicate_outputs_are_required(self):
+        manifest = json.loads(self.stack.read_text())
+        output = manifest["models"]["full_yolo"]["outputs"][0]
+        output["quantization"]["scale"] = 0.2
+        write_json(self.stack, manifest)
+        with self.assertRaisesRegex(ManifestError, "wrong quantization scale"):
+            validate_stack(self.stack)
+        manifest = json.loads(self.stack.read_text())
+        manifest["models"]["full_yolo"]["outputs"][0]["quantization"]["scale"] = 0.1
+        outputs = manifest["models"]["full_yolo"]["outputs"]
+        outputs.append(dict(outputs[0]))
+        write_json(self.stack, manifest)
+        with self.assertRaisesRegex(ManifestError, "duplicate output name"):
+            validate_stack(self.stack)
+
+    def test_output_and_optional_float_metadata_paths_cannot_escape(self):
+        manifest = json.loads(self.stack.read_text())
+        manifest["models"]["full_yolo"]["outputs"][0]["device"] = "output/../escaped.raw"
+        write_json(self.stack, manifest)
+        with self.assertRaisesRegex(ManifestError, "unsafe device path"):
+            validate_stack(self.stack)
+        manifest = json.loads(self.stack.read_text())
+        full_metadata = manifest["models"]["full_yolo"]["outputs"][0]["runtime_metadata"]
+        manifest["models"]["full_yolo"]["outputs"][0]["device"] = "output/Result_0/output_0.raw"
+        manifest["models"]["conv1x1"]["outputs"] = [{
+            "name": "output", "shape": [1, 2, 2, 2],
+            "device": "output/Result_0/output.raw",
+            "reference": manifest["models"]["conv1x1"]["native_cpu_output"],
+            "metadata_device": "output/../escaped.json",
+            "runtime_metadata": full_metadata,
+        }]
+        write_json(self.stack, manifest)
+        with self.assertRaisesRegex(ManifestError, "unsafe device path"):
             validate_stack(self.stack)
 
     def test_cpu_fixture_manifest_never_claims_hta_context(self):
@@ -439,21 +537,14 @@ class NpuTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("actual HTA native output matches", result.stdout)
 
-    def test_benchmark_requires_n12_and_parses_1000_results(self):
+    def test_benchmark_is_blocked_without_real_producer_and_raw_n12(self):
         result = self.run_tool("benchmark", "--case", "conv1x1", "--iterations", "1000",
-                               "--n12-evidence", str(self.root / "absent.json"))
+                               "--n12-evidence", str(self.root / "absent.json"), device=True,
+                               confirm="benchmark-conv1x1")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("benchmark is blocked", result.stderr)
         self.assertFalse(self.log.exists())
-        evidence = self.root / "n12.json"
-        write_json(evidence, {"passed": True, "device": "kebab",
-                              "stack_sha256": hashlib.sha256(self.stack.read_bytes()).hexdigest()})
-        result = self.run_tool("benchmark", "--case", "conv1x1", "--iterations", "1000",
-                               "--n12-evidence", str(evidence), device=True,
-                               confirm="benchmark-conv1x1", extra_env={"FAKE_TIMINGS": "1000"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads((self.root / "runtime/benchmark-conv1x1.json").read_text())
-        self.assertEqual(report["iterations"], 1000)
-        self.assertEqual(report["p50"], 1.0)
+        self.assertFalse((self.root / "runtime/benchmark-conv1x1.json").exists())
 
 
 if __name__ == "__main__":

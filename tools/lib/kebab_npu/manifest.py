@@ -32,7 +32,7 @@ def load_json(path: Path):
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
     temporary.replace(path)
 
 
@@ -117,11 +117,13 @@ def _verify_dataset(root: Path, dataset, label: str, minimum: int) -> set[str]:
 
 
 def _verify_quantization(value, label: str) -> None:
-    if not isinstance(value, dict) or not isinstance(value.get("scale"), (int, float)):
+    if (not isinstance(value, dict) or not isinstance(value.get("scale"), (int, float))
+            or isinstance(value["scale"], bool)):
         raise ManifestError(f"{label} has no quantization scale")
     if not math.isfinite(value["scale"]) or value["scale"] <= 0:
         raise ManifestError(f"{label} has an invalid quantization scale")
-    if not isinstance(value.get("offset"), int) or not -255 <= value["offset"] <= 255:
+    if (not isinstance(value.get("offset"), int) or isinstance(value["offset"], bool)
+            or not -255 <= value["offset"] <= 255):
         raise ManifestError(f"{label} has an invalid quantization offset")
 
 
@@ -137,6 +139,72 @@ def model_outputs(model: dict) -> list[dict]:
     }]
 
 
+def _verify_output_path(value, label: str) -> None:
+    if (not isinstance(value, str) or not value.startswith("output/")
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", value)
+            or any(part in {".", ".."} for part in Path(value).parts)):
+        raise ManifestError(f"{label} has an unsafe device path")
+
+
+def validate_runtime_metadata(path: Path, output: dict, dtype: str) -> dict:
+    """Validate one QNN native-output sidecar against the declared tensor."""
+    metadata = load_json(path)
+    if not isinstance(metadata, dict):
+        raise ManifestError("runtime output metadata is not an object")
+    expected_dtype = {
+        "float32": "QNN_DATATYPE_FLOAT_32",
+        "uint8": "QNN_DATATYPE_UFIXED_POINT_8",
+    }.get(dtype)
+    if expected_dtype is None:
+        raise ManifestError(f"unsupported runtime metadata dtype {dtype!r}")
+    if metadata.get("Datatype") != expected_dtype:
+        raise ManifestError(f"runtime output {output['name']} has the wrong dtype")
+    shape = output.get("shape")
+    if metadata.get("Rank") != len(shape) or metadata.get("Dimensions") != shape:
+        raise ManifestError(f"runtime output {output['name']} has the wrong shape")
+    if dtype == "uint8":
+        parameters = metadata.get("QuantaziationParams")
+        quantization = output.get("quantization", {})
+        if not isinstance(parameters, dict) or parameters.get("Type") != "SCALE_OFFSET":
+            raise ManifestError(f"runtime output {output['name']} lacks scale-offset quantization")
+        scale = parameters.get("Scale")
+        if (not isinstance(scale, (int, float)) or isinstance(scale, bool)
+                or not math.isfinite(scale)
+                or not math.isclose(scale, quantization.get("scale", 0),
+                                    rel_tol=1e-5, abs_tol=1e-12)):
+            raise ManifestError(f"runtime output {output['name']} has the wrong quantization scale")
+        if parameters.get("Offset") != quantization.get("offset"):
+            raise ManifestError(f"runtime output {output['name']} has the wrong quantization offset")
+    return metadata
+
+
+def _verify_runtime_args(name: str, args) -> None:
+    if not isinstance(args, list) or not all(isinstance(value, str) for value in args):
+        raise ManifestError(f"model {name} has no exact runtime argument list")
+    expected = {
+        "--backend": "/vendor/lib64/qairt/libQnnHta.so",
+        "--retrieve_context": "@CONTEXT@",
+        "--input_list": "@INPUT_LIST@",
+        "--output_dir": "@OUTPUT_DIR@",
+    }
+    for option, value in expected.items():
+        if any(argument.startswith(option + "=") for argument in args):
+            raise ManifestError(f"model {name} must use separate {option} and value arguments")
+        indices = [index for index, argument in enumerate(args) if argument == option]
+        if len(indices) != 1 or indices[0] + 1 >= len(args):
+            raise ManifestError(f"model {name} must have exactly one {option} option")
+        if args[indices[0] + 1] != value:
+            raise ManifestError(
+                f"model {name} has an unbound or non-HTA {option} value"
+            )
+    for flag in ("--use_native_input_files", "--use_native_output_files"):
+        if args.count(flag) != 1:
+            raise ManifestError(f"model {name} lacks required native/context option {flag}")
+    for deprecated in ("--input_data_type", "--output_data_type"):
+        if any(value == deprecated or value.startswith(deprecated + "=") for value in args):
+            raise ManifestError(f"model {name} uses deprecated IO conversion {deprecated}")
+
+
 def _verify_model(root: Path, name: str, model) -> set[str]:
     if not isinstance(model, dict):
         raise ManifestError(f"model {name} is not an object")
@@ -148,7 +216,7 @@ def _verify_model(root: Path, name: str, model) -> set[str]:
         raise ManifestError(f"model {name} has no native input dtype")
     input_shape = model.get("input_shape")
     if not isinstance(input_shape, list) or not input_shape or any(
-            not isinstance(value, int) or value <= 0 for value in input_shape):
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0 for value in input_shape):
         raise ManifestError(f"model {name} has no valid native input shape")
     for artifact in ("onnx", "context", "native_input"):
         verify_record(root, model.get(artifact), nonempty=True)
@@ -161,42 +229,60 @@ def _verify_model(root: Path, name: str, model) -> set[str]:
     if not isinstance(outputs, list) or not outputs:
         raise ManifestError(f"model {name} has no native outputs")
     output_size = 4 if model["dtype"] == "float32" else 1
+    output_names = set()
+    device_paths = set()
+    metadata_paths = set()
     for output in outputs:
         if (not isinstance(output, dict) or not isinstance(output.get("name"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", output.get("name", ""))):
             raise ManifestError(f"model {name} has an invalid output name")
+        if output["name"] in output_names:
+            raise ManifestError(f"model {name} has a duplicate output name")
+        output_names.add(output["name"])
         shape = output.get("shape")
         if not isinstance(shape, list) or not shape or any(
-                not isinstance(value, int) or value <= 0 for value in shape):
+                not isinstance(value, int) or isinstance(value, bool) or value <= 0 for value in shape):
             raise ManifestError(f"model {name}/{output['name']} has no valid output shape")
         device = output.get("device", "")
-        if (not device.startswith("output/") or
-                not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", device)):
-            raise ManifestError(f"model {name}/{output['name']} has an unsafe device path")
+        _verify_output_path(device, f"model {name}/{output['name']}")
+        if device in device_paths:
+            raise ManifestError(f"model {name} has a duplicate device output path")
+        device_paths.add(device)
         if model["dtype"] == "uint8":
             _verify_quantization(output.get("quantization"), f"{name}/{output['name']}")
+        if "metadata_device" in output and "runtime_metadata" not in output:
+            raise ManifestError(f"model {name}/{output['name']} has a metadata path without a record")
+        if model["dtype"] == "uint8" and "runtime_metadata" not in output:
+            raise ManifestError(f"model {name}/{output['name']} lacks runtime quantization metadata")
+        if "runtime_metadata" in output:
+            metadata_device = output.get("metadata_device", "")
+            _verify_output_path(metadata_device,
+                                f"model {name}/{output['name']} metadata")
+            if metadata_device in metadata_paths:
+                raise ManifestError(f"model {name} has a duplicate metadata device path")
+            metadata_paths.add(metadata_device)
+            metadata = verify_record(root, output.get("runtime_metadata"))
+            validate_runtime_metadata(metadata, output, model["dtype"])
         reference = verify_record(root, output.get("reference"), nonempty=True)
         if output["reference"]["bytes"] != output_size * math.prod(shape):
             raise ManifestError(f"model {name}/{output['name']} reference size does not match shape")
-    args = model.get("runtime_args")
-    if not isinstance(args, list) or not all(isinstance(value, str) for value in args):
-        raise ManifestError(f"model {name} has no exact runtime argument list")
-    for required in ("--use_native_input_files", "--use_native_output_files", "--retrieve_context"):
-        if required not in args:
-            raise ManifestError(f"model {name} lacks required native/context option {required}")
-    for deprecated in ("--input_data_type", "--output_data_type"):
-        if any(value == deprecated or value.startswith(deprecated + "=") for value in args):
-            raise ManifestError(f"model {name} uses deprecated IO conversion {deprecated}")
+    _verify_runtime_args(name, model.get("runtime_args"))
     tolerance = model.get("tolerance")
     if not isinstance(tolerance, dict):
         raise ManifestError(f"model {name} has no numerical tolerance")
     for key in ("absolute", "relative", "correlation"):
-        if not isinstance(tolerance.get(key), (float, int)) or not math.isfinite(tolerance[key]):
+        if (not isinstance(tolerance.get(key), (float, int))
+                or isinstance(tolerance[key], bool) or not math.isfinite(tolerance[key])):
             raise ManifestError(f"model {name} has invalid {key} tolerance")
     if tolerance["absolute"] < 0 or tolerance["relative"] < 0 or not 0 <= tolerance["correlation"] <= 1:
         raise ManifestError(f"model {name} has out-of-range numerical tolerance")
-    if not isinstance(model.get("converter_args"), list):
+    if (not isinstance(model.get("converter_args"), list)
+            or not all(isinstance(value, str) for value in model["converter_args"])):
         raise ManifestError(f"model {name} has no exact converter argument list")
+    if ("model_library_args" in model
+            and (not isinstance(model["model_library_args"], list)
+                 or not all(isinstance(value, str) for value in model["model_library_args"]))):
+        raise ManifestError(f"model {name} has an invalid model-library argument list")
     calibration = _verify_dataset(root, model.get("calibration"), f"{name} calibration", 1)
     held_out = _verify_dataset(root, model.get("held_out"), f"{name} held-out set", 1)
     if model.get("kind") == "full":
