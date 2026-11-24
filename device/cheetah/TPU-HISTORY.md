@@ -8,6 +8,527 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### 2026-11-24 (rev 217): expanded factory-reset authorization and intrinsic identity requirement
+
+- Owner explicitly permits flashing, resetting and factory resetting the actual Pixel 7 Pro, including factory-reset data loss and stock/NV/slot-state consequences (`logs/tpu/rev217-identity-and-factory-reset-authorization.txt`). Calibration/NV destruction, permanent-brick risk and wrong-device operations remain prohibited. No factory reset has run.
+- Multiple devices may be attached and IP/USB/port order may change. Every phone operation and every write/reset must re-prove cheetah intrinsically: Linux `google,gs201-cheetah`, or fastboot `product=cheetah` plus expected serial checked privately and passed explicitly to every fastboot command. Stop without writing on any uncertainty; never log or commit identifiers.
+- Factory reset remains a separate reviewed destructive workflow naming userdata and metadata erasure, verified recovery artifacts, private NV/userdata recovery planning, attended recovery and fresh post-stock NV backup. It does not bypass rev216's producer/firmware evidence gates.
+
+### 2026-11-24 (rev 216): public producer search negative; new CP3A binary candidate preserved
+
+- Public-source search found no qualifying implementation (`logs/tpu/rev215-external-producer-research.txt`): Coral is legacy Beagle, LiteRT dispatch is opaque forwarding without SouthBound source, gs201 points to proprietary packages, and public kernels have no alternate DIVE producer/resource option.
+- Preserved CP3A normal factory payload supplied CL925724637 HAL/util with DIVE/litebuf registration builders and post-map scratch mapping (`logs/tpu/rev216-cp3a-artifact-discovery.txt`). Inner zip `fe4a98fb0be71e1c309580ebe8376fc4eed54c868d9786d12b69fd4275921ac8`; vendor `4f22d31d0d9d4c7ed71683e515bcf136ef412d62b093be1ae15c129bdf8edbb5`; HAL `6c0bb7ddaa30d7c729871e107cdb7361823f2acc7f92a0ae2d9254a2f305bba8`; util `adb8d5a9891bff99df23b8c9e1693afd653c37af9ff4f99bad14178a288443fb`.
+- This is a new offline candidate only. Selector reachability, genuine post-map semantics and matching firmware/setup must be proven before any capture, transplantation or phone operation. No inference is claimed.
+
+### 2026-11-24 (rev 214): A14 semantics recovered, but producer and safe stock oracle absent
+
+- Matching A14 analysis (`logs/tpu/rev214-a14-legacy-producer-analysis.txt`) identifies nested model records as offload-registration index, model index and inline 12-byte post-map address/size descriptor. Ranges are graph-owned and addresses must be real, nonzero and non-wrapping. Matching userspace only forwards opaque model info; it has no builder or mapping translation. No genuine populated-DGD0 route results.
+- Stock-oracle assessment (`logs/tpu/rev214-stock-oracle-feasibility.txt`) finds no safe non-destructive route. Full stock requires erasing userdata and metadata, with NV/devinfo and possible Trusty/RPMB costs. U400's production full-stock boot did not yield capture. A stock-kernel chroot is not categorically impossible but remains unavailable and unproven.
+- No safe actionable execution route remains. Reopening requires external provenance-valid DIVE/litebuf producer output with A14 compatibility or exact-CP2A derived-handler/type-10 proof. No phone operation or destructive install is justified.
+
+### 2026-11-24 (rev 213): DIVE producer and CP2A type-10 routes both closed
+
+- Final capability analysis (`logs/tpu/rev212-chip-capability-analysis.txt`) proves both providers converge on `VirtualDeviceResources`; vptr +0x40 `H+0xc52760` and matching util `U+0x10ddd8` return 0 unconditionally. No legitimate alternate resource or configuration can yield 1, so CreateDriver/SubmitToVii always take traditional VII and no populated DGD0 is produced. Forcing the value is not valid.
+- Together with CP2A base-only type-10 rejection and no evidenced handler installer (`logs/tpu/rev212-firmware-handler-assessment.txt`), no actionable execution route remains with current artifacts. Reopening requires an external real populated-DGD0 producer plus matching A14 semantic/compatibility proof, or exact-CP2A function-level proof of a reachable derived dispatcher and type-10 acceptance. No phone experiment, scalar result, inference or acceptance run is justified now.
+
+### 2026-11-24 (rev 212): CP2A type 10 closed; only genuine legacy metadata can reopen execution
+
+- Independent firmware assessment (`logs/tpu/rev212-firmware-handler-assessment.txt`) finds CP2A `52c1cccd…` base-only VII dispatch accepts types 1-7 and rejects rev210's selector 10 before DGD0/graph-memory validation. The userspace capability fork explains missed host stops, not firmware DIVE support. No type-10 route exists regardless of a future capture.
+- Downstream and mainline both GSA-load then `GSA_TPU_START`; rev210 proves success. No derived-handler installer or omitted handoff is evidenced, and U500 found GSA INACTIVE rather than firmware to adopt. U471/U472's LowLevelDriverImpl/vtable addresses belong to CP3A `7ea9100f…`, not CP2A. No firmware patch, capability forcing, xref rescan or sweep is justified.
+- Verdict: no actionable phone route with current evidence. Legacy type 3 remains conditional only on a provenance-valid populated DGD0 or genuine producer; none exists. Alternate-resource analysis is the remaining offline producer investigation. No phone step is justified without new evidence and independent review.
+
+### 2026-11-24 (rev 211): rev210 reached PUBLIC HIT but missed every internal stop
+
+- A separate session ran rev210 once. `MAIN STOP`, util-owned public symbol and `PUBLIC HIT` passed; the exact vptr/target/opcode checks also passed. None of `H+0x1509530`, `H+0x15094d4` or `H+0x14eea64` fired before a real firmware registration response (`error_code=3`, `register graph: 3`, `holding the device open`) and normal inferior exit. No CAPTURE SUCCESS, DGD0/options/parameter capture, scalar result, inference or acceptance pass exists. The internal-stop design is closed.
+- Evidence: `logs/tpu/rev210-capture-launch.log` and `logs/tpu/rev210-capture.dmesg.log`; independent audit `logs/tpu/rev211-capture-outcome-audit.txt`. Remote GDB `7d9e627462f8ceda0995fc76542b7dac4a095c5d64e71a6e89a50d4f616d20f0`; audited dmesg snapshot `394608a96574c7097cc4726e45095acd9e6a2e72cdf56122a2a4cb08f12c3935`.
+- Cleanup restored devices, directory metadata, KCI root:root 0200 and debugfs root:root 0700. No vendor/capture process, watchdog/dead-man state, chain mount or chain link remains. Modem remains failed; fingerprint inactive. The boot is spent and no module was unloaded/reloaded.
+- Offline analysis (`logs/tpu/rev211-missed-stops-analysis.txt`) proves vtable +0x40 was taken and identifies the SubmitToVii capability fork: non-1 selects traditional non-DIVE registration at `H+0x14ddb50`, bypassing all three stops. The exact mini DGD0 is 56 bytes with both root vectors empty and rejects `--require-populated` (`logs/tpu/rev211-mini-dgd0-check.txt`). Next is chip-capability analysis; another cold boot requires legitimate capability-1 evidence, a new fail-closed design and fresh independent GO. No flag forcing, synthetic data or repeated registration is permitted.
+
+### 2026-11-24 (rev 210): validated handoff for a new context
+
+- Owner requested a persisted handoff before another real capture. Standalone prompt `logs/tpu/rev210-continuation-prompt.txt`; evidence `logs/tpu/rev210-capture-implementation.txt`; proposed runbook `logs/tpu/rev210-capture-runbook.txt` is a DRAFT (`dc462d069e92f74f932e6f914313c63fa45d65d359c5b3ce1a992eff766cc6a3`) and has not run.
+- Fail-closed GDB passed no-device validation with exact numeric main entry, util-owned concrete public breakpoint and kill before halcall. GDB `77fd4bb811d0620605b7bddc3f983552a8220902e9ff0d9eb8eecaf4280f896e`; launcher `3c047a7b7d2172f7ed05c590d63bb493513f6283a28008d7a173c16b683d725d`; pass log `fb13df0e4053ab413faf4ddff744d6d522b6521f1b0edd5ab72a24babe36f43e`.
+- Private-mount cleanup passed a disposable tmpfs propagation/EBUSY reproduction (`make-rprivate`, source IDs preserved); log `2213a91c3effb538a0a1a1b48a21c8a2721f27d95c57dbd1ed60b5ba0081ce7b`.
+- Phone remains on cold boot `fb124036-8fa3-4e13-8d91-db58923007a6`, exact kernel, zero power-ups, no TPU modules/devices, vendor processes or chain mounts. Modem failed; omamobile-tpu/fingerprint inactive. Only rev208 `gdb.log` is in the capture directory; standard helpers remain rev208.
+- Next context must independently review rev210 before one capture on a verified eligible cold boot. Actual PUBLIC HIT/DGD0, scalar result, inference, benchmark and acceptance remain unproven.
+
+### 2026-11-23 (rev 209): rev208 capture failed at the public symbol gate
+
+- Rev208 proved full Trusty/hwmgr.tpu, TPU cmd 4 = 0, KCI access and the no-hold/no-app chain. The sole capture then left `DarwinnApi2_VirtualDevice_RegisterGraph` pending and failed to load post-chroot inferior symbols.
+- The client continued to firmware registration error 3 and exited. No `CAPTURE SUCCESS`, DGD0/options/parameters or inference exists. Graph-address substitution remained disabled, but this was an invalid capture and is closed.
+- Five vendor services were stopped by verified PID/start time; device/symlink/KCI state was restored. Busy bind cleanup required debugfs remount and attended recovery. Cold power cycle returned exact-kernel Omarchy with no residual mounts/processes or loaded Janeiro/GSA. Evidence `logs/tpu/rev208-capture-execution.txt`; dmesg sha256 `89eb03df84fad7592c68d6f848918fefe0e64d3c6176eb89b2ea0a64dbd6190a`.
+- Next work is offline fail-closed symbol resolution and review. Any later capture needs a new cold boot. No scalar result, benchmark or acceptance gate exists.
+
+### 2026-11-23 (rev 208): rev207 pre-capture negative and corrected runbook GO
+
+- Rev207 ran one authorized fresh boot and Janeiro probe, then stopped before the vendor chain/capture. The rev202 KCI path was wrong, and missing full Trusty after an AoC-marker skip produced `TZ: connect failed: -2`, `TPU cmd 4 (Trusty): -2` and `CPU reset request failed (-2)`. No graph submission, registration or inference occurred.
+- Actual KCI nodes are debugfs files. Cleanup confirmed no vendor services, capture process/timer or chain mounts; modules were not unloaded/reloaded. `logs/tpu/rev207-capture.dmesg.log` sha256 `04bf578baeea730060174365f95678a5cdf8c4ee6aea2f60f2eff5bd1a86fe6b`; complete ledger `logs/tpu/rev207-capture-execution.txt`.
+- `logs/tpu/rev208-capture-runbook.txt` has final independent GO after correcting Trusty, KCI access, device credentials, pre-chain restoration and cleanup. Rev208 GDB `061f0f32b82c0f64cb4186bc8d7ee10c85eba26725d213003fd76d49718c3a7a`; launcher `0542833a2224ddddb32db7cb30bb3842571a7b4fb91c25e2e28d9d47cf6557f8`; client/dead-man unchanged. Evidence `logs/tpu/rev208-capture-implementation.txt`.
+- The next fresh boot remains capture-only with no inference. Runtime Trusty/hwmgr, breakpoint reachability, DGD0 contents and cleanup are unproven. No scalar result, benchmark or acceptance gate exists.
+
+### 2026-11-23 (rev 207): standing authorization for the attached Pixel 7 Pro
+
+- The owner explicitly allowed phone modifications, reboots and other commands on the actual Pixel 7 Pro currently attached, without per-command approval, whenever assessed not to permanently brick it, until the owner says otherwise. This covers the presented fresh reboot/capture and future non-bricking TPU work through its evidence gates.
+- Persisted in `AGENTS.md` section 1 and `logs/tpu/rev207-standing-authorization.txt`; rev 206's approval blocker is superseded. Permanent-brick risk, calibration/NV destruction, slot-A writes and weaker storage/recovery guards remain prohibited. Exact hashes, fresh boots, logging, dead-man cleanup and stop conditions remain mandatory.
+- No phone command had run under this authorization when recorded. The next action is exact execution of `logs/tpu/rev202-capture-runbook.txt`; no capture registration or inference is authorized by that runbook. No scalar result, graph execution, benchmark or acceptance gate exists.
+
+### 2026-11-23 (rev 206): capture runbook presented; approval not granted
+
+- Read the required safety/current-state documents and presented `logs/tpu/rev202-capture-runbook.txt`. Separate explicit approvals were requested for one fresh reboot and one capture-only TPU power-up. The owner dismissed the prompt without selecting either authorization; neither approval was granted.
+- No shell or phone commands ran. No reboot, modem restart/clear, module load, phone write, vendor-chain start, TPU power-up, registration or inference occurred. No capture artifacts or new hashes were produced; the rev 205 state remains unchanged.
+- Stop at the owner-approval gate. Do not probe the current boot or invent another hardware experiment. Evidence: `logs/tpu/rev206-capture-approval.txt`. No scalar result, graph execution, benchmark or acceptance gate exists.
+
+### 2026-11-23 (rev 205): continuation prompt and manifest finalized
+
+- The self-contained new-context prompt is now at the top of `device/cheetah/TPU-HANDOFF.md` (`rev 205`). It includes the phone/repository state, exhausted paths, exact capture target/stops, final helper hashes, owner-approval requirement, and full acceptance gates.
+- `logs/tpu/rev205-continuation-manifest.txt` records final artifact hashes, evidence paths and validation results. `tools/pr-check` and `git diff --check` pass; the final capture client rebuild, helper syntax checks, offline GDB validation and live process-group cleanup tests pass.
+- Current state is unchanged: capture harness has independent GO, but no capture has run. Only explicit owner approval for a fresh reboot and single capture-only TPU power-up remains. No populated DGD0, graph execution, scalar result, inference or acceptance gate exists.
+
+### 2026-11-23 (rev 204): historical replay is unavailable
+
+- Targeted audit of surviving U640/U642 logs and HAL command artifacts found only disassembly and final registration results, including the known 56-byte DGD0 with one interpreter and empty model/executable vectors. No post-map options block, scratch-object pair, executable/model-info/scratch addresses, or mapped parameter array survives.
+- The old `out/tpu-r*` and `out/tpu-vii` directories are absent. No complete CP2A post-map input exists for replay; missing state must not be fabricated from command bytes or NnapiModelInfo.
+- Evidence: `logs/tpu/rev204-historical-capture-audit.txt`. Rev 203's runbook and final independent GO remain valid. Only explicit owner approval for a fresh reboot and single capture-only power-up can advance the goal. No phone operation occurred.
+
+### 2026-11-23 (rev 203): capture-only harness passes final offline review
+
+- `HAL_CAPTURE_ONLY=1` disables only graph-address substitution. Reproducible client `out/tpu-client/edgetpu-run-capture` is `2e4acb60769cf15508b294a5187b6f58203a9ccc518d691179a78864ccc18bb6`, with no TEXTREL. Invocation is `halcall device`, with no external model-info or second graph and no inference.
+- Exact path is statically pinned: object vptr `H+0x21cd0e0`, +0x40 target `H+0x14dae3c` (`VirtualDevice::RegisterGraphWithCopy`). GDB validates public PC and opcodes at `0x1509530`, `0x15094d4` and `0x14eea64`, saves entry parameter pointer/count, dumps options/parameters/DGD0, and kills before registration-command construction. Success prints only after kill.
+- Final helpers: GDB `f9762401768708e867b27afcad0d3216bca36890c8842266288c5980fcbb3a46`; dead-man `6df58fbc5f2d6d095d7e7e96b183b01d9d696fff4b975c75a729636d91a5275c`; launcher `effc042016f0e9f2692b448608a89c45051e7d207d7701158845a48f9ca4f60f`. Launcher self-namespaces, remounts pristine HAL read-only, verifies helper/client/HAL/graph hashes, and validates a fresh output directory and all artifacts.
+- Capture-private PGID plus required inferior PID/start time closes delayed/missed/detached cleanup races. Dead-man stops GDB, SIGKILLs every non-GDB group member, verifies death, then handles GDB and timer shutdown. Live tests pass recorded, detached, missing-identity-after-GDB-exit and delayed-inferior cases.
+- **Final independent review: GO for owner-approval presentation, no remaining concrete offline blocker.** Runtime-only gaps are actual vptr/target and breakpoint reachability, dump readability and DGD0 contents, runtime job-control behavior, uninterruptible kernel hangs, and vendor-chain/firmware cleanup.
+- Final runbook: `logs/tpu/rev202-capture-runbook.txt`; implementation evidence: `logs/tpu/rev202-capture-implementation.txt`. **Only separate owner approval for a fresh reboot and single capture-only TPU power-up remains.** No phone power-up, registration, inference, reboot, module load or phone file modification has occurred.
+
+### 2026-11-23 (rev 202): SetRegistrationInfo needs genuine post-map inputs
+
+- Pristine CP2A `SetRegistrationInfo` `0x1509530` only stores scratch/parameter/executable/model-info fields into a live builder; it does not read model contents or create interpreter records. Caller `0x1509290` constructs those entries from graph-owned options before serialization at `0x15094b0-0x15094d0`.
+- Real inputs come from `0x14ee668` live graph context and `0x1509030` parameter `MapToDevice`, plus mapped scratch/model-info buffers. DGC0/DWS0 and the 63-byte NnapiModelInfo cannot supply them. Zero/host pointers would manufacture state, so no genuine offline populated DGD0 can be built from current artifacts.
+- Remaining route: capture genuine stock HAL post-map inputs and DGD0 on the phone, then stop before any firmware registration command. A minimal `edgetpu-run.c` hook is under read-only design. This is a new capture-only path, not another empty registration; it is not approved and no phone/TPU operation has occurred.
+- Full ABI and dataflow: `logs/tpu/rev202-setregistrationinfo-analysis.txt`. No scalar result, inference, benchmark or acceptance gate has passed.
+
+### 2026-11-23 (rev 201): reviewed tooling and CompileModel producer closure
+
+- `tools/tpu-compile.c` now preserves compiler_override before default-path substitution, restoring default cheetah patches and preventing CP3A profiles from applying to the default library. Cached environment access and option cleanup pass static analysis. Unrun reviewed v8: source `3e9befcd915717f5b920cffbf82ded1084b32dbd2c5e959b736b7287b8aa6f39`, reproducible binary `3782635795f6c26f9b795c9ef926a5fc41c957bd7ef4423a848adf2cf4e39923`; experiments remain on v6.
+- `tools/tpu-graph.py` now bounds inline fields by table_size and requires both root vectors plus every interpreter model. Independent review verified partial registrations and out-of-table fields reject, while a complete in-memory structural control confirms the positive branch works; that control is not genuine provenance. Inspector sha256 `2b127e46dc7d7252bf91a1445deb691cbf6d0090fee1e7834adfa63d1a860b50`.
+- Pristine CP2A HAL analysis proves `CompileModel` cannot populate DGD0: `0x210e8d4` allocates/zeroes a 48-byte RegistrationInfo, no operation appends to it, and `0x210e9f4` serializes it through `0x211b4b0` before copying it into DGC0. `0x1695f58` is a CompilerSpawner IPC proxy; `0x16ace00` is the real child compiler. The path never calls `SetRegistrationInfo`/`RegisterGraph`, and NnapiModelInfo stays separate cache metadata. No standalone CompileModel run is justified.
+- Remaining distinct route: direct downstream `SetRegistrationInfo` and its genuine model_info_scratch/parameters/address inputs before any device or firmware operation. No NnapiModelInfo/DWS0 substitution or synthetic DGD0 is allowed.
+- Evidence: `logs/tpu/r201-tooling-and-hal-analysis.txt`. Analyzer, rebuild, parser regressions, `tools/pr-check` and `git diff --check` pass. No phone/QEMU/producer run, registration, scalar result, inference or acceptance gate occurred in rev 201.
+
+### 2026-11-22 (rev 200): Pixel 8 CP3A compiler produces real graphs, still empty DGD0
+
+- Verified a new Pixel 8 CP3A.260905.009 compiler from signed mirror commit `05991a54198a36a0178e591c9852f534d1fa0692`: 64,813,216 bytes, sha256 `4869ad5cbadd9ebf98d5f090658e798e60b591da5a1eb0af2a3379b6158f57b2`, Git blob `5f8727135a97fd160c117d730c91e87b2d618846`, changelist 930075800/baseline 925724637. Matching HAL is `5393a0b4ac20de8c55aa03b9b69465f160fe312418311fe73305b4effb32a7d8`. No official Google terms or phone operation were involved.
+- `filewrapper_toc` decoding proves Pixel 8 embeds v6/Rio and not cheetah v5/Janeiro. R200 (default v1) and R201 (version14/v5) both failed at DirectoryRegistry; version16 maps to v6. Correct CP2A cheetah v5 resource is `bab06de79ee7d69bd6ed3388981828e37b2ebd0543ccf2eb69255efd7bb8710e` (2,849 B); an initial VA/file-offset extraction mistake was corrected before any use.
+- R202 selected zuma/v6 but failed because `ASharedMemory_create` and `ashmem_create_region` were not exported. The source already had both; `--export-dynamic` fixed the link. R203 then produced a real 11,840-byte DGC0, `f0efce8a2e585050213cefdcc5d43cae6804a4c2d6448a011f3caefb372846a7`, with rc0/FD6. Its DGD0 root vectors are both empty.
+- R204's genuine 634-byte options (`3b33f42a…dc32`) returned rc0 but moved cache to `/tmp`, so capture failed. R205 fixed capture and produced `c52ef69b482e1ac07cb9c4e6f44f3443e2390e936ded05c667f77e8728954592` (12,474 B). The first 11,840 bytes exactly match R203 and the final 634 bytes are exactly the options blob: executable and DGD0 did not change. Both DGD0 vectors remain empty.
+- `tools/tpu-compile.c` now has guarded CP3A version profiles, explicit board selection, FD reading/cache fallback and exported memfd functions. Experiments used v6 `c37daea2e992ddc42e38286b08b184f4594660935976621d6009209420a48eb4`. Unrun static-analysis cleanup v7 is source `9a9779883850d8096a3c73cb111b52f7566130aa6d168f20c4054ce5967a6828`, reproducible binary `060e4b42bcc2d945327885267305fc7e387851bfececcf8aaaaf0239932d5eb3`; analyzer and rebuild checks pass. `tools/pr-check` and graph checks pass.
+- Cleared ext4 `orphan_file_inum` and retained inode-12 placeholders after R200 result loss; R201-R205 results survived and both stopped VM images pass checks. Detailed ledger: `logs/tpu/r200-r205-new-vendor-ledger.txt`.
+- No more FC version/options experiments are indicated. The remaining possible producer is genuine stock HAL `CompileModel`/`SetRegistrationInfo` at CP2A `0x1695f58`, under read-only analysis. No phone registration/execution, scalar result, inference or acceptance gate has passed.
+
+### 2026-11-22 (rev 199): exact init semantics, duplicate-producer closure, and FD ABI correction
+
+- **R197 did not enter `SecondStageMain`.** CP2A's dynamic init main `0x72590` accepts `selinux_setup` and `second_stage`; `--second-stage` falls into `Second-stage init requires an argument to main()` at `0x7279c-0x727b4`. `/second_stage_resources/init` is only a symlink, and previous `--first-stage` attempts were invalid too. CP2A has no `sys.init_performed`; use `ro.property_service.version=2` for property-service readiness. Rev 198's staged-boot interpretation is superseded, not a proven failure of a correct Android boot. Raw evidence is retained with a correction in `logs/tpu/r197-result.txt`; analysis is in `logs/tpu/r199-init-analysis.txt`. The script's `init` dispatch now refuses the invalid path with exit 64.
+- Normal CP2A QEMU boot remains blocked by logical/AVB/super requirements, absent device-mapper features and incompatible 6.1 stock modules. A CP2A vendor-boot-plus-generic recovery aggregate without vendor-kernel modules is an evidence-based boot-research candidate only. No recovery or init experiment ran because it cannot create a different DGD0 producer.
+- **CP2A direct/vendor/App are one producer.** Pristine compiler `libedgetpu_tflite_compiler.so` is sha256 `a302ab50…1c2f`; vendor `0x4870` calls `CompileTfliteFlatbuffer2` and returns its FD/size at `0x496c-0x4974`. Pristine App `.orig` (`87eec06b4de239702561f2fe714247ca31e709eac0b1742d1dfc7f269768518a`) authorizes and forwards unchanged arguments to vendor `+0x30`; the no-suffix chroot App is a modified authorization copy and was excluded.
+- `TPU_UID=1000` selects VendorConnector, not AppConnector. The genuine wrapper selects App only for app IDs 10000-19999 or 30000-39999; original App then requires package/signature allowlist authorization. An arbitrary UID 10000 or allow-unlisted bypass is not pristine. The proposed Stats-free compile was cancelled before launch; no App-FD run occurred because it would repeat the same producer.
+- A14, CP3A, Tachyon and DBA have no alternate compile-only populated-DGD0 builder. Public searches found no `RegisterInterpreterModel`, DGD0 RegistrationInfo builder or known-good artifact. Progress requires external provenance-valid populated DGD0 or a new vendor implementation/source with a demonstrated builder. Full evidence: `logs/tpu/r199-producer-disassembly.txt`.
+- `tools/tpu-graph.py dgd0 FILE [--require-populated]` now inspects bounded DGD0 vectors, interpreters and model bytes read-only, with auto-discovery and JSON. Both genuine direct outputs reject with two empty root vectors; the excluded synthetic M15 fixture has interpreter entries but zero model bytes and also rejects. No genuine positive fixture or populated candidate exists. Validation: `logs/tpu/r198-dgd0-inspector.txt`.
+- Current artifact audit: `direct-fc-compiler-output.bin` is byte-identical to `mini-compiled.dgc0` (`4e4ec8fcdffecf157d3462324518a43b3e085e83cf16ae47f32017d70fc82546`), and `detect-raw-compiler-output.bin` is byte-identical to `out/tpu/graph-dgc0.bin` (`82809098aa2ca9231c415cd14cc54ae1a2dbecce92680f6250aa4e2d34ffe1a9`). The rev-197 handoff's different hashes for those names do not match disk. See `logs/tpu/r198-artifact-audit.txt`.
+- `tools/tpu-compile.c` now declares fifth=output FD, sixth=64-bit size, then error; closes the owned FD; and preserves cache extraction. Historical `out_size 55 out 0x3000` is consistent with FD 55/size 12,288, not a pointer. New `out/tpu-client/tpu-compile-fd-v2` is 15,576 bytes, sha256 `ae7f2426981f7143b7360d01fddce2b78c1adc8aa5c13293dd2a7a92d8652069`; normal and `-Wall -Wextra` builds matched, and its call at VA `0x2164` uses x5=FD, x6=size, x7=error. The old binary was preserved and no compiler was rerun. Details: `logs/tpu/r199-direct-compiler-abi.txt`.
+- The current 111-line `tools/tpu-app-compile.cc` already has the correct exported wrapper ABI and was not changed. No VM, phone operation, registration, graph execution, scalar result, benchmark or acceptance pass occurred in rev 199. Final validation is recorded in `logs/tpu/r199-validation.txt`.
+
+### 2026-11-22: R197 second-stage resource init aborts before property service
+
+- R197 ran once in standard QEMU with `neoverse-n1` and the documented SELinux-enabled Image. Setup succeeded with all seven pristine payload mounts read-only. The single full-file SELinux write loaded 1,186,766 bytes; the harness then invoked the genuine `/second_stage_resources/init --second-stage` in new PID and mount namespaces while capturing `/dev/kmsg`.
+- Init emitted `libc: Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 1 (init), pid 1 (init)` before `getprop sys.init_performed` produced a value. The host-side `unshare` status was 127, not a meaningful Android init exit code. No new syscall trace was collected; the earlier `statfs` abort must not be presented as R197's proven cause.
+- The harness stopped without entering its Stats/compiler/App registration loop and without invoking the App client. No App output FD or `out/tpu-client/app-fc-compiler-output.bin` exists. The exact second-stage resource hypothesis is closed; no more blind init variants are justified.
+- Evidence is persisted in `logs/tpu/r197-result.txt`, `logs/tpu/r197-qemu.console.log`, `logs/tpu/r197-kmsg-tail.log`, `/tmp/kilo/r197/`, and `out/vm-share-v2.img:/results/r197`; the inspection-only harness is `logs/tpu/r197-vm-init197d.sh`. Loaded policy sha256 is `07690b52b8ce069da10fe3a130adcff83a19d7a2e0fbfaf465b4caf96a10b5d9`; full kmsg sha256 is `fd5f37fc08eb5928cf0de8980401e308a107cf2aa1aad26b3bf8c413b17c636a`.
+- The stopped VM root image used fresh `/vm-init197d` at normal inode 200416. A `debugfs` allocation at reserved inode 12 was rejected and removed rather than booted. QEMU is stopped and both VM images pass final read-only `e2fsck` checks.
+- No phone command, phone write, reboot, flash, slot change, Janeiro load, TPU power-up, registration or execution occurred. The remaining requirement is an externally supplied provenance-valid populated DGD0 or a different vendor implementation with a demonstrated real registration producer. No inference or acceptance gate has passed.
+
+### 2026-11-22: persisted continuation state, attempt ledger, and second-stage next step
+
+- CP2A NNAPI and matched A14 NNAPI/DBA reach registration but return `Invalid command`; no inference. Physical DWS0, generic DMA32, firmware context regions and NS scratch did not change it. DGD0 is required public model info; DWS0 and the 63-byte `NnapiModelInfo` protobuf are not substitutes. Synthetic DGD0 previously caused firmware aborts.
+- The original stock-kernel hybrid was invalid: boot-image ramdisk plus Omarchy `init_boot`/`vendor_kernel_boot`. The corrected CP41 five-image set booted recovery, proving vendor_boot v4 layout and exact companions. adb-root attempts still left uid 2000. The four-byte root-adbd patch caused a black screen and was rejected. Init-control recovery helpers stopped before logs in both `su` and privileged `recovery` domains; stock recovery is closed. The SELinux-enabled kernel push failed to boot and was rolled back. Do not push it again.
+- Direct CP2A compilation produced valid DGC0 for FC and the 63-operation detector, but both DGD0 vectors are empty: `out/tpu-client/direct-fc-compiler-output.bin` (`4e4ec8fc337a40e77499352e1fc5f0628be1a7eebf4b441d113c58e99882546`) and `out/tpu-client/detect-raw-compiler-output.bin` (`0fe074e26121ec50f1d4084a1f2e82f4e20e9b4a142aa5a2c56d87b52c109e3753`). No genuine populated DGD0 was found in any local CP2A/CP3A/A14/tegu artifacts. `out/tpu-client/app-fc-compiler-output.bin` does not exist.
+- R95 payload delivery and read-only setup passed, but mainline `servicemanager` aborted at `selinux_status_open(true) >= 0` because there is no SELinux filesystem. Standard QEMU with `neoverse-n1` works; Android SDK emulator variants do not. Python 3.14 segfaulted during import/fork, so the static C launcher replaced it. Binder permissions and binderfs/SELinux mount ordering were corrected.
+- Chunked policy writes returned `EINVAL`; one full-file write loads 1,186,766 bytes successfully. Binder managers and Stats then start, but Stats waits for property service. Full Android init still aborts at `statfs selinux` after `/dev/__properties__/properties_serial` is missing. App compilation has not run.
+- `/second_stage_resources/init -> /system/bin/init` and `/init.rc -> /system/etc/init/hw/init.rc` now exist. The next untested experiment is to invoke that second-stage resource binary directly after `setup` and the single-write policy load. This is not a proven fix.
+- Phone is restored to Omarchy on slot B, kernel `7.3.0-rc6-omamobile-push1-g22583842f54d`, with no Janeiro device and no TPU inference. Latest NV backup `~/omamobile-backups/nv/cheetah-20261121-poststock-initctl` passes all seven checks. The modem reads `failed`; it was not restarted or cleared.
+- `tools/pr-check` and `git diff --check` pass. `tests/packages` has unrelated pre-existing failures in `omamobile-device-lynx` bootctl drift and a cheetah dtbo diagnostic; preserve those changes.
+- Clean PR worktree: `/home/robertzas/projects/omarchy-mobile-tpu-pr`, branch `cheetah-tpu-feature`, based on `origin/main`, clean. The bring-up tree is 1,611 commits ahead and contains unrelated work; apply only validated TPU changes to the clean worktree later. No commits have been made.
+- No VM process is running. No App output FD or genuine populated DGD0 has been produced. No acceptance gate has passed.
+
+### 2026-11-21: R95 stops at selinux_status_open; no App compilation occurred
+
+- R95 copied all seven pristine payload images into `/var/lib/omamobile-tpu/app-compile` and verified every hash, plus the App client and `mini-fc-u8.tflite`. The separate CP2A chroot mounted read-only on Omarchy without loading Janeiro.
+- The current `tpu-exec.py` interface was matched and normal Android binder-node permissions were applied. The genuine stock `servicemanager` still aborted. Its kernel log says `servicemanager: Check failed: selinux_status_open(true) >= 0`; the mainline host has no SELinux filesystem. Stats/compiler/App registration and the App compile call never occurred. No output FD or new DGD0 was produced, and no TPU hardware was powered.
+- All recursive chroot mounts were detached and no experiment process remains. `tools/tpu-app-compile.sh stop` was corrected to detach rbind trees. The phone remains on `7.3.0-rc6-omamobile-push1-g22583842f54d` with no Janeiro device; the post-stock NV backup still passes all seven checks.
+- The App/Stats compile-output hypothesis is untested, not disproven. No genuine populated DGD0 producer is established locally. Further progress requires an SELinux-enabled genuine App environment or an external provenance-valid populated DGD0/alternate producer. SELinux shims, empty/synthetic DGD0, DWS0/protobuf substitutions and fake registrations remain prohibited.
+
+### 2026-11-21: no populated local DGD0; compile-only App experiment prepared
+
+- A raw `DGD0` scan of all `out/` and `logs/` found no structurally valid populated RegistrationInfo with real provenance. CP2A/CP3A/A14/tegu vendor/product images contain only empty registration/model vectors. Local FC/A14/compiler caches are empty; populated `out/tpu/dgd0-*` and `cmd-t3-*` bodies are excluded synthetic submissions. A14's concrete type-3 API only forwards caller model info and is not a producer.
+- Producer analysis found empty DGD0 in the genuine tested FC NNAPI path, including real App authorization and CompilerSpawner, cold compilation and warm cache restoration. `CompileModel` uses the separate 63-byte `NnapiModelInfo`; `RegisterGraph.model_info` remains the 16 KiB DGD0. Stats is telemetry, and App `CompilerServiceOutput` is only an FD plus int64. The App compile-output FD is the remaining untested producer path.
+- `tools/tpu-app-compile.cc` calls genuine `CompileSubgraphFlatbuffer` with flags 1 on `out/tpu/mini-fc-u8.tflite` and saves the returned FD. It is built as `out/tpu-client/tpu-app-compile` (`0eca342b145c14dee15cbed7f67feeeec93f6a4df4876c98f7325dd507411bff`) against pristine CP2A `libedgetpu_client.google.so` (`a7fe6b85923ec0a0ee7d44c373b7ad56dbcdc30a4484e9a28489ae0f5ce19359`). It never registers or executes a graph.
+- `tools/tpu-app-compile.sh` creates a separate mainline pristine-CP2A chroot and starts only binder infrastructure, real Stats, the vendor compiler and real App service. No `LD_PRELOAD`, metrics/property shim, fake registration, authorization bypass, Janeiro, Power, NNAPI or Tachyon is used. R95 copies the payload into a new userdata directory, checks real registrations, compiles once, inspects DGD0 offline and stops/unmounts without a reboot. R95 has not been approved or run.
+
+### 2026-11-21: stock recovery closed without TPU power-up; producer search required
+
+- The init-control sequence preserved original adbd and reached recovery reliably. Payload delivery exposed two distinct recovery constraints: rootfs `/data/local/tmp` labels did not grant normal file semantics, and root helper services stopped before creating logs. A tmpfs mount plus shell ownership and recursive stock labels fixed `adb push`, and all 2.43 GB of pristine CP2A payload transferred successfully.
+- Despite that, property-triggered setup stopped before creating `setup.log` in both the `su` and privileged `recovery` SELinux domains. The declared stop condition was met: no further stock recovery images were tried. No Janeiro load, TPU service or inference occurred. These images are retained only as offline evidence and are not a working reference.
+- The verified Omarchy rollback restored the phone on `7.3.0-rc6-omamobile-push1-g22583842f54d`. Fresh NV backup `~/omamobile-backups/nv/cheetah-20261121-poststock-initctl` passes all seven checks against the phone. The modem reads `failed`; it was not restarted or cleared.
+- The next work is a genuine producer investigation: trace DGD0 population through CP2A NNAPI/App/compiler and search for a populated known-good local artifact or alternate vendor implementation. Empty/synthetic DGD0, DWS0 and NNAPI-protobuf submissions remain prohibited.
+
+### 2026-11-21: root-adbd rejected; Omarchy restored; init-control image staged
+
+- R91's early-init property attempt still returned uid 2000. A disclosed four-byte adbd privilege-drop branch patch was then approved and flashed, but the phone rebooted to a black screen with neither adb nor fastboot. No payload was pushed and no TPU module/service ran. The owner entered fastboot with Volume Down + Power; the phone had fallen back to slot A. The root-adbd image is not hardware-proven and must not be reused.
+- `KERNEL_OUT=/tmp/kilo/omamobile-restore bin/omamobile flash --from-slot-a` restored all five verified images and Omarchy booted on `7.3.0-rc6-omamobile-push1-g22583842f54d`. Fresh NV backup `~/omamobile-backups/nv/cheetah-20261121-poststock-rootadb` passed all seven checks against the phone. The modem reads `failed`; it was not restarted or cleared.
+- The replacement `out/stock-kernel/cp41-vendor_boot-stock-stack-initctl.img` is sha256 `5ce9955ec248eb47f624a04d341cc365857d651cd42360aa4dfa2758707ef52e`. It preserves the entire known-booting stock-stack cpio, including original adbd, and appends a 1,536-byte newc archive with five init-managed helpers: one-shot setup/start/client and long-running dmesg/logcat. AVB verification passes.
+- The helpers run as root through the existing `su` SELinux domain, so adb root is unnecessary. `service.adb.root=1` triggers read-only setup, 2 triggers the separately approved TPU stack, and 3 triggers one system-UID client. The property is only a harness control; it does not change TPU behavior or registration responses. R93 requires the stock recovery/adbd gate, root setup with both logs running, a separate start approval, and a final client gate. R93 has not been approved or run.
+
+### 2026-11-21: CP41 recovery boots; consolidated stock stack prepared
+
+- R90 ran with owner approval. `systemctl stop omamobile-modem` removed the modem marker, all five slot-B image writes returned `OKAY`, and the complete CP41 set reached recovery adbd. `uname -r` is `6.1.172-android14-11-g8d0115b07367-ab16385437`, exactly matching the CP41 `boot_a` kernel. This resolves the prior hybrid-boot failure without any TPU power-up or inference.
+- The v1 adb shell is uid 2000. Active properties include `ro.secure=0`, `ro.adb.secure=0` and `ro.debuggable=1`, but adbd drops privileges and clears `service.adb.root`. `adb root` and one direct property trigger did not elevate it; `dmesg` is denied. No userdata mount or TPU service was attempted. Exact adbd disassembly shows that `service.adb.root=1` must be present at startup. A v2 early-init property image was built, but its reboot question was dismissed and it was not flashed.
+- The consolidated `out/stock-kernel/cp41-vendor_boot-stock-stack.img` is sha256 `0059912e9c7dc0d01a0a84dddade8050d251f7a0e5a5a4c0de43e20669464228`. It preserves every v2 cpio byte and appends a 4,608-byte newc archive containing seven required stock service definitions. Early-init sets the adb-root property; automatic service starts are disabled until pristine mounts exist. AVB verification passes and only the two v4 ramdisk-size fields differ from stock.
+- The pristine payload is local: `out/cp2a-system.img` (`d0696694…eaae`), `out/cp2a-vendor.img` (`3668c0b0…395`), `out/cp2a-system_ext.img` (`6ce27390…59b7`), `out/stock-a17/vendor_dlkm.img` (`e195ff67…cd69`), runtime payload (`03e0d512…1ef9c`), NNAPI payload (`b1c3db32…636d`), and Stats payload `out/stock-kernel/cp2a-statsd-payload.img` (`cfcf0723…05f8`). Together they are 2.43 GB. Stats has the real `statsd_exec` label; recovery policy already has the required domains and IStats service mapping. Vendor module lookup correctly resolves through `/vendor_dlkm`, and stock `modules.load` includes Janeiro.
+- `tools/tpu-stock-recovery.sh` implements read-only userdata/payload mounts, stock linker configuration, service-order startup and registration checks. `tools/tpu-system-exec.c` builds the static uid-1000 launcher `out/tpu-client/tpu-system-exec` (`dea7167b…cf7b5`); the matched CP2A FC client is `a9777ce2…3c62`. The script uses no custom VINTF manifest, hold, setup interposer, service patch or preload. R91 gates the consolidated boot separately from the logged TPU start and single client invocation. Neither has been approved or run.
+
+### 2026-11-21: CP41 stock boot layout corrected and complete set staged offline
+
+- The prior recovery-root attempt combined a temporary CP41 boot image containing the recovery ramdisk with CP41 `vendor_boot`/`dtbo` and Omarchy `init_boot`/`vendor_kernel_boot`. CP41's actual `boot.img` has no ramdisk; its generic ramdisk belongs to `init_boot`, and its DTB/stock modules belong to `vendor_kernel_boot`. This invalidates the prior hybrid as a stock comparison, not the stock-kernel approach itself.
+- The corrected `out/stock-kernel/cp41-vendor_boot-recovery-root.img` is sha256 `2c8ceb112f40b6c3dedb5b609da91b86144578e44e047695b07224a7e4f76ef2`. A raw patch to the original cpio changed only the reviewed adb properties in `prop.default`; all 532 other entries and all original entry metadata/order are unchanged. The old rootfs rebuild also changed ownership/modes/hardlinks/order and used a modern LZ4 frame, so it was not used.
+- Rebuilding unmodified CP41 `vendor_boot` reproduced the pre-footer bytes and the complete 64 MiB AVB-footer image byte-for-byte. The corrected candidate changes only the two v4 ramdisk-size fields and the AVB image size/digest. Its legacy-LZ4 ramdisk round-trips to the reviewed cpio (`dcb0c551…f7d9`) and `avbtool verify_image` validates its hash.
+- Exact CP41 `init_boot_a` and `vendor_kernel_boot_a` were read from read-only slot-A partitions over Omarchy SSH without a reboot or phone write. Independent remote/local reads agree: `c65d683331ccb82f833208a4ce3c73347a1a7731efc839a304effd5d77c604c4` and `30a3f5700e41d02f24eff9dc0c0e297a41fe664ab4218f2b00aae14b34659be2`. The original CP41 boot/init/vendor-kernel images pass AVB verification. The stock module archive contains 204 modules; mixed stock vermagic is also present on CP2A and is not a reason to mix images.
+- `/tmp/kilo/stock-cp41-boot/images` stages the complete five-image set, and `/tmp/kilo/omamobile-restore/images` stages the verified Omarchy rollback. R90 gates one attended owner-approved slot-B flash/reboot, adb-root confirmation, read-only userdata mount and kernel logging before any TPU power-up. No stock boot or inference has occurred.
+
+### 2026-11-20: stock recovery cannot provide the capture
+
+- Production recovery exposes adb as uid 2000 with SELinux enforcing and refuses `adb root`. No system/vendor partitions are mounted, so the read-only chroot prerequisites are absent. No mount, service or client was attempted and userdata was not written.
+- The real populated capture remains blocked. The owner returned to slot B; after manual boot recovery, `~/omamobile-backups/nv/cheetah-20261120-postrecovery-recon` was completed and every partition verified against the phone. This is the new NV reference. No inference has run.
+
+### 2026-11-20: legacy type 3 needs a real populated capture
+
+- Legacy type 3 still consumes interpreter models. The model buffer is a 12-byte address/size descriptor after host translation, not DWS0 bytes. Scalar meanings/ranges remain unknown, and DWS0/main/executable-package bytes are separate consumers. `dgd0-one.bin` omits the model-vector field and is unsafe.
+- A14 emits type 3 and accepts FC DWS0, but there is no known-good populated DGD0 or converter. An A14 inference test is not justified. R87 proposes read-only stock-recovery reconnaissance for a real registration capture, with no userdata wipe and a fresh NV backup afterward. No inference has run.
+
+### 2026-11-20: A14 runtime emits legacy type 3 and accepts FC DWS0
+
+- A14 `libedgetpu_util.so` accepts the FC DWS0 version and its concrete VirtualDevice path emits union selector 3. Public model_info is opaque, so A14 can carry a valid DGD0 without CP2A's host verifier.
+- A14 does not produce populated registration info. No known-good populated DGD0 or converter exists. The remaining gate is the firmware's two interpreter scalars and byte-vector semantics; no legacy test is justified until they are recovered. No inference has run.
+
+### 2026-11-20: CP2A base VII rejects type 10; legacy type 3 is the remaining route
+
+- Firmware construction leaves the DIVE/downstream pointer null and installs only the base VII dispatcher. Its switch accepts types 1-7 and rejects type 10 before DWS0/model info. `LowLevelDriverImpl` slot 2 does not install a DIVE dispatcher. This explains U697/U698 and closes the type-10/scratch route.
+- Legacy type 3 still calls the specific registration routine and previously reached `Number of interpreters cannot be 0` with empty DGD0. Recover its interpreter-entry semantics before any legacy test. No inference has run.
+
+### 2026-11-21: handoff — stock-kernel boot and matched A14 results
+
+- A14 NNAPI started after a source-built protobuf 21.7 and a narrow AssignDescriptors AOSP/NDK symbol alias shim; both registrations returned 0. A14 NNAPI and A14 DBA nevertheless returned `Invalid command` at A14 line 284 with valid DGC0 and no inference. DBA requires DGC0, not TFLite, and needs the system-first `TPU_LP` with `/vendor/lib64/hw`.
+- The corrected A14 complete DGC0 is `out/tpu-client/a14-fc-complete-v2.bin` (12,288 bytes, root 0x49, DWS0 relative 0x12c0, size 0x1d40, 63-byte metadata trailer).
+- A temporary stock-kernel test was attempted with exact CP41 vendor_boot/dtbo and a modified stock recovery ramdisk. The phone returned to fastboot before adbd, so no stock NNAPI comparison ran. Slot B was restored from `out/stock-kernel/backup-slot-b/` and CP2A firmware was restored. `tools/pr-check` passes.
+- The next task is offline preservation of the CP41 **vendor_boot ramdisk** v4 layout and stock module-loading behavior, not another NNAPI/allocator experiment. The full continuation prompt is in `TPU-HANDOFF.md`. No inference has run.
+
+### U698 (2026-11-20): test the firmware-published NS scratch
+
+- Firmware `image_config` publishes `ns[0]` at TPU `0x12000000`, size `0x1200000`, and the kernel installs it. Recent setups instead use high host IOVAs; earlier KCI diagnostics reported `dram: 0 bytes`. This is a concrete untested setup variable, not a proven cause.
+- `edgetpu-run.c` now supports compile-time scratch overrides. R698 uses exactly `0x12000000`/`0x1200000` on one fresh boot, then direct FC with null public model_info and physical DWS0. No address sweep or other graph changes. No inference has run.
+
+### U697 (2026-11-20): clean FC has physical DWS0 and returns error 3
+
+- The owner manually restored the phone. On a clean one-minute boot, the rounded direct client mapped graph `0x82e20000` and command DWS0 `0x82e21a00`, then returned error 3/`Invalid command` with no Data Abort. The phone and hold remained healthy; no inference ran.
+- This validates the page-rounded mapping fix and shows U696's abort was state-dependent. Stop registration attempts and disassemble the exact `vii_handler_layer.cc:293` validation. Empty model_info is also used by stock NNAPI, so empty DGD0 alone is not an adequate explanation.
+
+### U697 (2026-11-20): clean-test reboot left the phone unresponsive
+
+- The modem stopped cleanly and the owner-approved reboot was issued, but the phone did not return to SSH, adb or fastboot. The owner's Power-held restart also did not restore it. No graph command ran after the reboot and no inference has run.
+- Stop all device commands pending manual inspection. Do not flash, erase or select recovery options. The rounded direct FC artifacts remain staged and the post-stock NV backup passes all seven checks.
+
+### U696 (2026-11-20): physical FC DWS0 reaches firmware but causes Data Abort
+
+- The rounded-size fix worked: graph physical `0x830b8000`, DWS0 `0x830b9a00`. Registration then returned response 10/Data Abort, with backtrace `0x100CEE5C`, `0x100CF15C`, `0x100CF580`, `0xFF02E9E`, `0xFF030D6`, `0x1001857E`, `0x1001E6E4`, then `0x1000CFC6`/`0x100D2A96`. No inference ran; the phone and hold remained healthy.
+- U640 mini also had physical DWS0 and empty DGD0 but returned error 3. However, U696 followed many failed registrations/HAL aborts in one held boot while U640 was fresh, so U696 is not a clean FC result. The backtrace enters firmware scalar-context resource handling. R697 requires one fresh reboot with only the rounded direct FC client, no prior failed registration. No inference has run.
+
+### U696 (2026-11-20): FC DWS0 stayed high because the graph is not page-aligned
+
+- The stock NNAPI/cache paths also use empty public model_info, so empty DGD0 alone does not explain error 3. No populated DGD0 will be synthesized.
+- U640 mini uses physical DWS0 `0x82f7dd40`; U694 FC uses high `0xffff1a00`. The FC graph is 16,447 bytes but its dmabuf is `0x5000`. The exact-size substitution check missed it. `tools/edgetpu-run.c` now accepts the page-rounded allocation. R696 tests direct FC with null public model_info and requires physical DWS0. No inference has run.
+
+### 2026-11-20: compiler DGD0 is empty by construction; find the populated producer
+
+- HAL `0x210e808` zeroes a RegistrationInfo and serializes it without appending interpreter entries. DWS0 generation is separate and does not feed this root. `SetRegistrationInfo` only serializes model-info addresses and parameters; it does not populate DGD0.
+- `RegisterInterpreterModel` serialization has two 32-bit scalars and a byte vector, but their semantics are not established. Old m15 values and DWS0-main substitution are not evidence. The next target is the separate native producer before `0x211b4b0`, especially NNAPI/cache restore. No inference has run.
+
+### 2026-11-20: public model_info is DGD0 RegistrationInfo
+
+- The verifier accepts a DGD0 `RegistrationInfo` root: field 0 interpreter-model vector, field 1 nested registration entries. Each interpreter model has two 32-bit scalars and a byte vector. `out/tpu/mini-fc-u8-dgd0.bin` is a valid empty structural sample, not an inference result.
+- The NNAPI protobuf is therefore cache metadata, not public model_info. No known-good populated sample or NNAPI-to-DGD0 converter was found. Producer functions at HAL `0x211b4b0`, `0x211b660`, `0x211b6f0` are the next offline evidence source. No inference has run.
+
+### 2026-11-20: exact NNAPI descriptor recovered; DIVE schema remains unknown
+
+- The embedded `nnapi_model_info.proto` descriptor gives package `android.nn.darwinn_hal`, input/output indices 1/2, operands 3, and operand type/dimensions/scale/zero_point/discriminator/quant_params/extension_bytes 1-7. Dimensions are `uint32`; extension_bytes is `repeated int32`.
+- No `DiveModelInfo` schema or converter was found locally or in indexed public sources. `SetRegistrationInfo` RTTI identifies `RegistrationInfo` and `RegisterInterpreterModel`, but not model-info fields. The remaining reliable route is verifier/accessor disassembly or a known-good flatbuffer sample, not field inference.
+
+### U694-U695 (2026-11-19): public RegisterGraph requires flatbuffer model info
+
+- U694 returned firmware error 3 but had not read model info: `tpu-exec-nn.py` scrubbed `HAL_MODEL_INFO`, so it was not a model-info test. The client now also accepts the blob as argv 5.
+- U695 logged `model info bytes 63` and passed it to public RegisterGraph. The runtime rejected it locally with `FAILED_PRECONDITION: Flatbuffer verification failed` and aborted before firmware registration. The NNAPI protobuf is therefore not the public registration encoding.
+- Recover the `DiveModelInfo` flatbuffer schema and validate its conversion offline. Do not submit the protobuf again. No inference has run.
+
+### U694 (2026-11-19): exact cache model-info section enables a direct test
+
+- The FC cache header records model-info size 63 and DWS0 size `0x2600`; the exact 63-byte `NnapiModelInfo` follows DWS0. This establishes the standalone encoding and matches U687 byte-for-byte.
+- The complete FC container preserves DGD0 at relative `0x1000`, DWS0 at `0x1a00` and model info at `0x4000`. `edgetpu-run-mi` reads `HAL_MODEL_INFO` and passes it to the existing public RegisterGraph model-info arguments. No bytes are synthesized or changed.
+- R694 gates one fresh TPU power-up on this exact input, requiring registration and scalar 6. No inference has run.
+
+### U693 (2026-11-19): stock oracle unavailable because slot A boots recovery
+
+- The owner approved slot A for the identical FC oracle. The modem stopped cleanly and slot A was selected, but Android entered recovery (`ro.boot.mode=recovery`, `ro.boot.bootreason=reboot,recovery`, build `CP41.260831.019`). No NNAPI service or FC client ran and no cache was created.
+- Neither recovery option was selected and userdata was not erased. The owner approved the slot B return. A fresh backup at `~/omamobile-backups/nv/cheetah-20261119-poststock-recovery` passes all seven checks; `efs`, `efs_backup`, `modem_userdata`, `persist` and `devinfo` changed from the pre-stock backup, while `modem_a` and `modem_b` did not. This is the new NV reference.
+- Do not wipe userdata for this oracle. The stock FC client remains built locally. Resolve model-info conversion offline before any further graph submission. No inference has run.
+
+### U687-U692 (2026-11-19): valid NNAPI model info reaches HAL; stock oracle is next
+
+- U687 captured a non-null 63-byte `NnapiModelInfo` and size 63 at the actual HAL call. It encodes input 0, output 4 and all five correct operands. Earlier null/112-byte claims were breakpoint artifacts.
+- U690 showed the downstream RegisterGraph model-info option is not engaged (`x3+16` byte 0). The other bytes are uninitialized and are not a model-info pointer. The public ABI and optional-pair layout were verified from `DarwinnApi2_VirtualDevice_RegisterGraph`.
+- U692's read-only firmware-ring dump contains only repeated `vii_handler_layer.cc:293 - Invalid command`; no additional reason and no inference. The conversion/standalone encoding is unresolved. No more guessed Omarchy submissions: R77 proposes the identical cached FC model on stock with `/data/local/tmp` caching, followed by a fresh NV backup.
+
+### U683-U685 (2026-11-19): cache read works; registration still rejects the graph
+
+- U683 initially could not open the root-owned cache. After `/sys/kernel/debug` traverse access, `kci_payload`/`kci_lowmem` access and fully qualified default registration were corrected, both NNAPI registrations returned 0 and setup passed.
+- U684 read the cache, but `prepareModelFromCache` and the prepareModel fallback both returned firmware error 3; the HAL then aborted. No inference ran and the hold stayed alive.
+- R685 captures staged-service offset `0x24ad0`, where `x4` is the serialized model-info pointer and `x5` its size, before the compiled-model HAL call. No buffer modification or second capture.
+
+### U682-U683 (2026-11-19): cache hit requires a fresh boot
+
+- U682 never ran the client. The earlier hold had been stopped, and the kernel logged `K1: power-up 2 refused; the TPU cannot come back in this boot`. The HAL failed setup with a busy device group and `hal_ != nullptr`; this is not evidence about the cache. The phone remained healthy.
+- R683 requires a human-approved fresh reboot with a clean modem stop, then one unchanged cached-client run with the hold kept alive. No inference has run.
+
+### U681-U682 (2026-11-19): cache miss produced an executable; test the cache hit
+
+- U681 returned `setCaching` 0, `prepareModelFromCache` GENERAL_FAILURE on the initial miss and `prepareModel` INVALID_ARGUMENT. It wrote a 16,515-byte cache containing a valid FC DWS0 executable; DGD0 remained empty. No inference ran and the phone remained healthy.
+- The earlier 112-byte serialization claim was wrong: `0x24648` precedes `ByteSizeLong`, `0x24698` is the `SerializeToArray` call, and no serialized result was captured. The signed field is the model-cache FD, so null model info is expected without caching.
+- R682 repeats the unchanged client once on the same boot with the populated cache. This tests `prepareModelFromCache` rather than another compilation. No DBA/raw fallback.
+
+### U680-U681 (2026-11-19): enable the documented NNAPI cache path
+
+- `tools/tpu-nnapi.c` calls `ANeuralNetworksCompilation_setCaching` with a deterministic 32-byte token before `Compilation_finish`.
+- R681 ran the cached FC model once on the proven stack and recorded the cache-miss result and cache files. No TPU inference has run.
+
+### U679-U680 (2026-11-19): dump serialized NnapiModelInfo
+
+- U679 proved the stock builder and serializer are called and return a 112-byte model-info object. No inference ran and the phone remained healthy.
+- R680 dumps that serialization at the serializer's return to verify its operands and its relationship to registration. One FC preparation only. No TPU inference has run.
+
+### U678-U679 (2026-11-19): correct the builder breakpoint address
+
+- U678's builder breakpoint was outside the mapping due to an arithmetic error and captured nothing. The corrected addresses are `base + 0x23fc8` and `base + 0x24648`. No inference ran and the phone remained healthy.
+- R679 repeats the corrected builder-call capture once. No second session. No TPU inference has run.
+
+### U677-U678 (2026-11-19): prove whether NnapiModelInfo is built
+
+- U677 reached RegisterGraph with a null model-info field in its options. No inference ran and the phone remained healthy. The next capture resolves the service's runtime base and breaks at the stock `NnapiModelInfo` builder at offset `0x24648`.
+- R678 records whether that builder is called before one FC preparation and the subsequent registration result. No second session. No TPU inference has run.
+
+### U676-U677 (2026-11-19): registration options have a null model-info field
+
+- U676 showed `x3` is an options struct with a null first field, version 3, and the DGC0 pointer/size. This identifies the missing model-info slot but not why NNAPI left it null. No inference ran and the phone remained healthy.
+- R677 dumps the 48-byte entry-5 configuration and the final RegisterGraph options in one FC preparation. No second session. No TPU inference has run.
+
+### U675-U676 (2026-11-19): x1 is DGC0; inspect x3 for model info
+
+- U675's `x1` buffer begins `0xfd0`, `DGC0`, proving it is the compiled graph, not separate model info. No inference ran and the phone remained healthy. `x4 = 1` is likely the interpreter count.
+- R676 dumps `x3` alongside `x1` before one FC preparation. No second session. No TPU inference has run.
+
+### U674-U675 (2026-11-19): model-info is non-null; dump its serialization
+
+- U674 proved `RegisterGraph` receives `x1 != NULL` and `x2 = 16384`, so the zero-model DGD0 is not a null-argument case. No inference ran and the phone remained healthy.
+- R675 dumps the first 64 bytes/16 words of that buffer before one FC preparation. No second session. No TPU inference has run.
+
+### U673-U674 (2026-11-19): capture the actual RegisterGraph model-info arguments
+
+- U673 reached firmware with the valid FC model and returned `INVALID_ARGUMENT`; the payload still has zero models. No inference ran and the phone remained healthy. The stock entry-5 path's 48-byte configuration must be inspected directly.
+- R674 breaks immediately before the vtable `RegisterGraph` call and logs its model-info pointer/size and remaining arguments. One FC preparation only; no second session. No TPU inference has run.
+
+### U672-U673 (2026-11-19): NNAPI received mmio; give it gs201 explicitly
+
+- U672's metrics-only shim did not change the prepareModel failure. The existing gs201 shim only matches Tachyon/DBA, so NNAPI actually received mmio in U670. The new `libpropsshim-nn-gs201.so` returns gs201 for NNAPI HAL and client.
+- R673 runs the valid int32-bias FC model with that correct process mapping and resolver capture. No TPU inference has run.
+
+### U671-U672 (2026-11-19): FC is valid; preserve real service discovery
+
+- U671's int32-bias FC model passed NNAPI validation and reached prepareModel, but still terminated through the same resolver path. Service, compiler, runtime and HAL all match exact CP2A. No inference ran and the phone remained healthy.
+- The existing no-metrics shim also returns `AServiceManager_isDeclared=false` for every service. R672 uses a metrics-only shim that omits that override but keeps the no-op logger, restoring real service discovery for one FC run. No TPU inference has run.
+
+### U670-U671 (2026-11-19): gs201 is insufficient; use the known-compilable FC model
+
+- The gs201 shim changed the resolver value from 3 to 5 but still returned `DEVICE_UNAVAILABLE`. The ADD client is valid, so this is not an unsupported-ADD conclusion. No inference ran and the phone remained healthy.
+- `tools/tpu-nnapi.c` now builds a 192-input `FULLY_CONNECTED` with weights 1, bias 0 and no activation, expecting scalar 6. `/root/tpu-nnapi-fc` is the new binary for one fresh-boot test on the proven stack. No TPU inference has run.
+
+### U669-U670 (2026-11-19): opcode rejected; test the required gs201 platform
+
+- The tested client is confirmed to use `ANEURALNETWORKS_ADD = 0`, so the CONV_2D explanation is rejected. Prior TPU work instead requires `ro.board.platform=gs201` for configuration, while the NNAPI HAL/client used the default shim.
+- R670 replaces only that shim with the installed `libpropsshim-gs201.so` (`ee915228…85ed4`) and captures the resolver value again. If it remains 3 or exits, the experiment stops. No TPU inference has run.
+
+### U668-U669 (2026-11-19): opcode explanation rejected; resolver value 3 needs its producer
+
+- The resolver logged `w0=3`, but interpreting that as a mistaken CONV_2D opcode was wrong. The tested binary is byte-identical to a fresh current-source build and disassembles to `w1 = wzr` at `addOperation`, proving `ANEURALNETWORKS_ADD = 0`. `/root/tpu-nnapi-current` is not a different model and its planned rerun is cancelled.
+- The remaining evidence is that value 3 takes the resolver's default status-1 exit. The value's type and producer must be identified before another device run. No TPU inference has run.
+
+### U667-U668 (2026-11-19): validate the resolver breakpoint before ADD
+
+- U667's breakpoint resolved to an unmapped address and captured nothing; the client ran without it. No inference ran and the phone remained healthy. `/root/tpu-config.gdb` now sets the chroot library paths and prints the resolved address/mappings before proceeding.
+- R668 runs ADD only after the resolver breakpoint resolves. One client only; no second session. No TPU inference has run.
+
+### U666-U667 (2026-11-19): recover the exit stack and log the resolver input
+
+- U666 recovered the status-1 exit path to the config resolver at `GetDarwinnHalFunctions+0x6864`. The client `libneuralnetworks.so` is byte-identical to exact CP2A, ruling out a runtime-provenance mismatch. No inference ran and the phone remained healthy.
+- R667 breaks at that resolver, logs `w0`, and captures the exit. One ADD client only; the actual value selects the next fix. No TPU inference has run.
+
+### U665-U666 (2026-11-19): use a GDB command file for the exit stack
+
+- U665 reached `exit_group`, but GDB rejected the escaped stack expression and no caller was recovered. No inference ran and the phone remained healthy. `/tmp/tpu-exit.gdb` now contains literal `$sp` and `$x30` commands.
+- R666 runs GDB with that command file and symbolizes the recovered caller offline. One ADD client only; no second session. No TPU inference has run.
+
+### U664-U665 (2026-11-19): validate literal GDB expressions and capture the caller
+
+- U664 was a debugger shell-quoting failure, not a TPU result. No inference ran and the phone remained healthy. A single-quoted GDB expression form is now verified to pass `$sp` and `$x30` literally.
+- R665 repeats the exit capture with that form and symbolizes the caller return address offline. One ADD client only; no second session. No TPU inference has run.
+
+### U663-U664 (2026-11-19): locate the exit-one caller from the literal stack
+
+- U663 captured `exit_group` status 1 and x30 at `libdarwinn_hal.so + 0xc67170`, immediately after the `_exit(1)` thunk at `0xc67164`. Its many callers mean the thunk alone is insufficient. The stack command was expanded by the remote shell, so no caller was recovered. No inference ran and the phone remained healthy.
+- R664 repeats the capture with escaped `$sp` and `$x30`, then symbolizes the caller return address offline. One ADD client only; no second session or environment change. No TPU inference has run.
+
+### U662-U663 (2026-11-19): unwind fails; capture raw exit registers and mappings
+
+- U662 still produced no usable backtrace with the sysroot. No inference ran and the phone remained healthy. The proven termination remains `exit_group` on the prepareModel binder thread.
+- R663 captures registers, stack words, instructions around x30 and process mappings at that catchpoint, then symbolizes addresses offline. One ADD client only; no second session or environment change. No TPU inference has run.
+
+### U661-U662 (2026-11-19): prepareModel exits via exit_group; resolve symbols
+
+- U661 caught `exit_group` on binder thread `binder:5767_2`, not SIGABRT/SIGSEGV. The stack was unusable without the chroot sysroot. No inference ran and the phone remained healthy.
+- R662 repeats the same capture with sysroot and solib paths set, then uses the symbolized exit caller for the next code change. No second client or environment guess. No TPU inference has run.
+
+### U660-U661 (2026-11-19): attach before the client to catch prepareModel termination
+
+- U660's first debugger attempt found the HAL already gone and captured no stack. ADD again failed at prepareModel; no inference ran and the phone remained healthy.
+- R661 attaches `gdb` before starting ADD, catching `SIGABRT`, `SIGSEGV` and `exit_group`, then continuing to the termination or blocked wait. One client only; no second session. No TPU inference has run.
+
+### U659-U660 (2026-11-19): stock uid/sockets work; capture the prepareModel backtrace
+
+- U659 used uid/gid 1000 and confirmed both `NnapiHalSocketSpawnerProcess` and `NnapiHalSocketHalProcess` are created. Real dual registration returned 0, but ADD prepareModel again ended in `DEAD_OBJECT` without a compiler request or fatal-signal log. No inference ran and the phone remained healthy. Directory and uid hypotheses are ruled out.
+- R660 repeats the same environment only to capture `thread apply all bt` from NNAPI HAL and CompilerSpawner during one prepareModel. No second session or further blind environment change. No TPU inference has run.
+
+### U659 (2026-11-19): ShapeInfo is not model info; NNAPI needs system uid and its spawner directory
+
+- Offline schema analysis corrected Rev 150: DGC0 root field 2 is `dive.api.runtime_commands.ShapeInfo`, produced only for nested dynamic shape graphs. Both static graphs legitimately omit it. `public_model_id` cannot populate registration and `CompilationConfig` is empty. Stock NNAPI `prepareModel` separately constructs `NnapiModelInfo` from the original NNAPI model; no standalone model-info buffer encoding is established, so no guessed flatbuffer is justified.
+- Stock `android.hardware.neuralnetworks@service-darwinn-aidl.rc` specifies user/group **system** (1000). Stock `init.gs201.rc` creates `/data/vendor/hal_neuralnetworks_darwinn` and `checksum_cache` as 0770 system:system (plus `/data/vendor/edgetpu/cache`). The phone chroot already has these directories; they are empty and are now explicitly verified as uid/gid 1000 mode 0770. Missing directories are not a proven stall cause. Root and uid 10000 were the wrong service identities.
+- R52/U659 therefore verifies the exact directories, uses uid/gid 1000 and matching debugfs group, then runs the original NNAPI ADD model once through the proven held/interposed stack. No DGC0/DBA fallback and no second session. No TPU inference has run.
+
+### U658 (2026-11-19): 20-cap acceptance model and CPU reference, offline only
+
+- Verified `coco20.mp4` (`1b6a5a75…ac55`) as 300 frames of 1280x720/30fps with 20 annotated objects/classes per frame (`coco20.json` `57b7b58c…4db7`). Created `out/bench/detect20.tflite` (`514c3e22c622d9ca5d51f57e03661bc0152e95a0d7c77c06bcb7a365d222874b`) from the original detector, changing only FlexBuffer `max_detections` 10 -> 20. CPU LiteRT returns 20 detections on frame 0; the original returned 10.
+- `detect_raw.tflite` is the 63-operator TPU backbone. CPU outputs are uint8 boxes `[1,1917,4]` (scale 0.0790278763, zero 191) and scores `[1,1917,91]` (scale 1/256, zero 0). The original Detection_PostProcess also runs on CPU, enabling shared stock/Omarchy decode/NMS on identical decoded inputs. `post20.tflite` (`98a2af11…130a`) preserves that operator and anchors and exactly matches the full detector on all 300 frames. The 300-frame CPU reference is 17.876 ms mean / 18.651 ms p95, mAP50 0.300 and recall50 0.300 (1,800/6,000 true positives, 6/20 classes). After 20 warmups, the third 300-frame run is 17.861 ms inference / 18.542 ms full pipeline. This is not a stock or TPU result and does not lift the model-info device-test pause. No stock TPU benchmark binary exists locally yet.
+
+### U657 (2026-11-19): DBA reaches registration but emits the same zero-model DGD0
+
+- U657's exact held DBA/nativewindow stack accepted mini DGC0, mapped it to DMA32 physical memory and reached firmware registration. Firmware returned error 3 / `Invalid command`. The 256-byte Command is identical to the raw DGC0/direct-DWS0 payloads: one interpreter with an empty model vector and an empty executable vector. No inference ran and the phone remained healthy.
+- `CompilationConfig` is an empty AIDL parcelable, so it cannot supply model info. Both DGC0s omit root field 2, the third byte vector alongside DWS0 and DGD0. This is now the sole next blocker. Offline compiler/service analysis must produce a populated model-info vector or exact separate model-info input before another device run. The service/mapper/binder environment is otherwise proven and needs no more blind iterations.
+
+### U656-U657 (2026-11-19): DBA needs compiled DGC0, not source TFLite
+
+- U656 restored mapper loading in both client and DBA. The model AHardwareBuffer was accepted and DBA reached its parser, which returned `Invalid flatbuffer file identifier TFL3`. createCompilation expects a compiled graph; this is not a binder/mapper failure. No inference ran and the phone remained healthy.
+- R657 repeats the identical held stack with `/tmp/mini-compiled.dgc0` (`4e4ec8fc…2546`) as the only input. One createSession, no retry, and createCompilation OK plus a non-null binder are the gates. No model has run.
+
+### U655-U656 (2026-11-19): client buffer works; DBA needs its stock mapper namespace
+
+- U655's exact nativewindow client loaded mapper.pixel and successfully allocated, locked, read, unlocked and parcelled mini TFLite. DBA then died in its own nativewindow/AHardwareBuffer deserialization with `gralloc-mapper is missing`; createCompilation returned -32. No inference ran and the phone remained healthy.
+- The recovered U629 DBA service used only the ordinary service shims, not the added no-metrics override. R656 removes `libnometrics-nn.so` from DBA while keeping the safe setup interposer and exact client unchanged. One createSession only. No model has run.
+
+### U654-U655 (2026-11-19): a failed session must not be followed by another setup
+
+- U654 repeated the direct-client mapper crash. A later wrapper run with the correct environment followed that failed session and produced `KCI timeout`, `sw-watchdog response timed out` and `firmware handshake failed` after a second setup. The infinite hold did not expire. No inference ran; the phone remained responsive and all TPU services/log streams were stopped.
+- The exact U629 environment is recovered: nativewindow-only `tpu-dba-client-new` (`fbb29c17…0231`) through `/root/tpu-exec.py run`, `/vendor/lib64/hw` in `TPU_LP`, and only logstderr/SELinux/property shims. The wrapper supplies `ANDROID_ROOT`/`ANDROID_DATA`; mapper and no-metrics are not preloaded. R655 permits exactly one createSession/client on a fresh boot and no retry after any failure. No model has run.
+
+### U653-U654 (2026-11-19): DBA setup/session pass; mapper is the client gate
+
+- U653's held DBA createSession and setup completed with no error 9. The client crashed before createCompilation because nativewindow could find no gralloc mapper. `/vendor/lib64/hw/mapper.pixel.so` is present (`65bc9c50…8aff`) but was not in the client preload. No inference ran and the phone remained healthy.
+- R654 repeats the same held DBA service and adds mapper.pixel first in the client preload. AHardwareBuffer allocate/lock/read/unlock and createCompilation status OK are the next gates. No model has run.
+
+### U652-U653 (2026-11-19): NNAPI reaches prepareModel; held DBA is the next producer
+
+- U652's framework manifest and property shim made NNAPI discovery work: default and google-edgetpu were enumerated and the accelerator selected. `prepareModel` then blocked without a compiler request reaching vendor or app service and eventually returned `DEAD_OBJECT`. No inference ran and the phone remained healthy. No further NNAPI compiler-spawner changes are indicated without new evidence.
+- R653 uses the documented held DBA path. `/vendor/bin/tpu-dba-client` (`41857be4…92cb`) takes the original mini TFLite, so DBA supplies compilation/model info rather than receiving a null model-info argument. Thermal, allocator and mapper are required; DBA uses `libtpuinterpose-nn.so` and `libnometrics-nn.so`. createCompilation status OK and a non-null binder are the gate; this is not yet inference.
+
+### U651-U652 (2026-11-19): root registration works; VINTF discovery is the client gate
+
+- U651's root NNAPI HAL returned real registration status **0** and logged `DarwiNN AIDL HAL service started`. The client still waited in `findAvailableDevices` and never accessed the TPU. The framework manifest was missing, stock declares `IDevice/google-edgetpu`, and the runtime expects `IDevice/default`. No inference ran and the phone remained healthy.
+- The exact CP2A framework manifest plus an NNAPI V4 default declaration is now installed (`5ec856db…f1b93`). `tools/android-addsvc-real.c` registers both the original stock instance and default, logging both real statuses; `libaddsvcnn-dual.so` is `0484f15851d5b4dfd827ec29db54a07d95fef1be46216dd685e6fccb67e5f7f2`. R652 uses the VINTF-complete root service. No model has run.
+
+### U650-U651 (2026-11-19): real registration returns STATUS_UNKNOWN_ERROR
+
+- U650 passed setup, HAL creation and metrics, then the real `IDevice/default` registration returned -1 (`STATUS_UNKNOWN_ERROR`). No inference ran and the phone remained healthy. `tools/tpu-exec.py` now passes `ADDSVC_INSTANCE`, staged as `/root/tpu-exec-nn.py`; an earlier `/vendor/bin/env` attempt failed before HAL start and did not touch the TPU.
+- R651 repeats the identical held/interposed service with uid/gid 0 to isolate service-manager uid policy. Registration status 0 and a live HAL process are required before ADD. No model has run.
+
+### U649-U650 (2026-11-19): metrics passes; real IDevice registration is the gate
+
+- U649 passed setup, HAL creation and the metrics check, then failed only at IDevice registration. No inference ran and the phone remained healthy. The HAL uses integer-returning `AServiceManager_addServiceWithFlags`; fake-OK registration would neither expose the true status nor publish a usable NNAPI service.
+- `tools/android-addsvc-real.c` now forwards that call, logs the real integer status, and accepts `ADDSVC_INSTANCE=android.hardware.neuralnetworks.IDevice/default` so the runtime can discover it. `out/tpu-client/libaddsvcnn.so` is `daefe3a717ebcf8322776601c3ac647ce0ae124eba582be0e2dee85c8cece289`. R650 runs ADD only after real registration status 0 and a live HAL process. No model has run.
+
+### U648-U649 (2026-11-19): setup passes; NNAPI needs a non-null metrics logger
+
+- U648 successfully sent setup and created the HAL. IDevice registration then aborted only at `metrics_logger != nullptr`; the original no-service shim makes the real logger return null, which the NNAPI service rejects. No inference ran and the phone remained healthy.
+- `tools/edgetpu-nometrics.c` now supplies the recovered eight-entry no-op metrics ABI: create returns 0 and an opaque non-null handle; all other calls return 0. The existing `AServiceManager_isDeclared` behavior is unchanged. `out/tpu-client/libnometrics-nn.so` is `bf06deaa379ab7711a5a2d37814b561aaa19e940f20f4c2d9001bc8b565d249f`, with both exports verified and no dynamic dependencies. R649 uses it with the hold, MAP_FAILED-safe interposer and debugfs access. No model has run.
+
+### U647-U648 (2026-11-19): setup allocation passes; scratch MAP_FAILED caused the crash
+
+- U647 reached `dba setup map phys 0x83023000`, proving the complete debugfs permissions and 4 KiB allocation worked. The interposer then mapped the 1 MiB scratch dmabuf and tested only non-null. If it returned `MAP_FAILED`, the subsequent 1 MiB zero loop wrote at -1, matching the exact `0xffffffffffffffff` fault. No setup command or inference occurred and the phone remained healthy.
+- `tools/tpu-interpose.c` now skips optional scratch zeroing on `MAP_FAILED` and retains the valid IOVA. `out/tpu-client/libtpuinterpose-nn.so` is `771a35f93a902dc410181d7c68da0b96b9356e4777cea7b04394e0302076a229`, built cleanly with no `TEXTREL`. R648 uses it with the hold and verified debugfs permissions. No model has run.
+
+### U646-U647 (2026-11-19): the complete debugfs permission fix is verified offline
+
+- U646 still crashed before allocation. `low_alloc` opens `kci_payload` before `kci_lowmem`; both were root/write-only, and `/sys/kernel/debug` itself was `drwx------ root:root`, so the single-file change could not grant access. No setup command or inference occurred and the phone remained healthy.
+- The complete temporary fix is `/sys/kernel/debug` `root:10000` mode 0710 (traverse only), plus `kci_payload` and `kci_lowmem` `root:10000` mode 0660. The exact uid/gid-10000 allocator opens were tested without writing: payload write, lowmem write and lowmem read all pass. R647 applies this before the held/interposed service. No model has run.
+
+### U645-U646 (2026-11-19): lowmem debugfs access is required by the service uid
+
+- U645 held the island and loaded the reviewed interposer, but NNAPI HAL crashed before a setup command with `Ndba setup map lowmem failed` / SIGSEGV. `/sys/kernel/debug/edgetpu/janeiro/kci_lowmem` is `--w------- root:root`; uid 10000 cannot open it. Root raw probes did not hit this permission failure. No inference ran and the phone remained healthy.
+- R646 repeats the held/interposed service after setting only `kci_lowmem` to `root:10000` mode 0660. The node is debugfs and the change is temporary. Setup and IDevice registration must pass before ADD; no raw fallback. No model has run.
+
+### U644-U645 (2026-11-19): the held NNAPI HAL must be interposed
+
+- U644 started the full chain with `tpu-hold`, then the real NNAPI HAL. The hold worked: no K1 refusal occurred. The HAL sent an unpatched type-0 setup and failed `Setup is not done yet` / error 9 before IDevice registration. No inference ran and no reset, UFS error or oops occurred.
+- The omission was `/system/lib64/libtpuinterpose.so`, whose phone and local hashes are both `e35c6f6d9125ad3621ed0aeb2fc7e8b01da2868acdb3d5b14fcaf8043005ccaf`. R645 keeps the hold and adds only this reviewed setup/graph interposer to the HAL preload. Setup and IDevice registration must pass before the ADD client runs; no raw fallback. No model has run.
+
+### U643-U644 (2026-11-19): NNAPI HAL needs the hold, not a K1 change
+
+- The first U643 client found no service: `com.google.edgetpu.tachyon-service` is not `android.hardware.neuralnetworks@service-darwinn-aidl`, so discovery timed out with no power-up. Starting the actual NNAPI HAL as uid 10000 loaded CP2A 877631284 and powered the TPU. Without `tpu-hold`, its first device finalized and powered down; its next open hit `K1: power-up 2 refused` / `No more mailboxes available`, and the service aborted before IDevice registration. No inference ran and no reset, UFS error or oops occurred.
+- K1 refuses only when `power_up_count` reaches zero; it is not a blanket multi-client ban. The established hold is therefore the correct mechanism: it takes the first power-up and keeps the island on while NNAPI HAL and CompilerSpawner open their mailboxes. No kernel edit is needed.
+- R644 starts the full stock chain with the hold, then the real NNAPI HAL, then the ADD client. The service must register without a K1 refusal before the client runs. Any failure stops without a raw fallback. Live PIDs are killed explicitly because the daemon PID files can be stale. No model has run and acceptance is unchanged.
+
+### U642-U643 (2026-11-19): direct DWS0 is also empty; stock prepareModel is the producer
+
+- U642 ran raw mini DWS0 `8df79203…e7751454` on fresh CP2A firmware 895567958. Registration returned error 3 with the identical 56-byte, one-interpreter/zero-model DGD0. No inference ran and no reset, UFS error or oops occurred. The graph was rounded to 0x2000 bytes, so the exact-size substitution hook did not engage; that is a later transport issue, not the cause of the already-empty registration. The corrected `0x4028ed12` unmap returned 0 without an abort, but graph substitution was not exercised.
+- Both DGC0s omit root field 2, the model-info vector consumed by `graph_utils`. The public `RegisterGraph` third/fourth arguments supply the optional model-info buffer; the external-parameter overload adds different stack arguments. Passing `0,0` therefore produces zero models for DGC0 and direct DWS0 alike. No new DGD0 or allocator experiment is indicated.
+- The current chain script has 100 lines and no `stop` case, so calling it with `stop` starts another chain. K1 refused those extra power-ups. All spawned PIDs were killed by PID files and no TPU services or log streams remain.
+- R643 uses the existing stock NNAPI ADD client (`c300ee639c77f8bf7e9f6a15b1092d1254540d58daa46f95de8002c7435295f2`) and CP2A `libneuralnetworks.so` (`0c08535e…5229`). It explicitly selects the accelerator, calls stock `prepareModel` to generate model info, and executes once, expecting 192 bytes of 3 (sum 576). The required versioned stats-socket stub and logging/metrics shims are installed. One fresh boot and no raw fallback; detector/parity gates are unchanged.
+
+### U641-U642 (2026-11-19): CP2A still returns 3; the wire DGD0 has no models
+
+- U641 used a fresh boot of `7.3.0-rc6-omamobile-push1-g22583842f54d`, exact CP2A firmware `52c1ccc…ded7c3` (numeric version **895567958**), the CP2A HAL/compiler, and mini DGC0 `4e4ec8fc…2546`. Setup succeeded; registration returned `error_code=3`, `Compiler changelist: 877631284`. No inference ran. No reset, UFS error, oops or firmware data abort occurred. The old on-phone chain script lacked `stop` and restarted the chain when cleanup was attempted; its second power-up was refused by K1, all spawned PIDs were stopped, and no second firmware load occurred.
+- The 256-byte command decodes as a valid type-3 Command. At payload `0x34` its registration table points to DWS0 at physical graph+`0x1d40`, size `0x12c0`. At `0x4c` is a 56-byte DGD0 byte vector: its root has one interpreter and an empty executable vector; the interpreter's model vector at `0x84` has length **zero**. U636's production capture has the identical DGD0 and also zero models. Error 3 therefore does not distinguish mini from production and is not evidence of a bad graph allocator or wrong cheetah compiler.
+- The raw DGC0 cache path is not populating `RegisterInterpreterModel` as this direct API uses it. The HAL separately accepts raw DWS0. `out/tpu/mini-fc-u8-dws0.bin` (4,800 B, `8df792031392fad53f80b206bd1eae71c4173e275822b78c3a3aaee9e7751454`) is byte-identical to the embedded mini DWS0. R36 tries that exact graph once on the unchanged CP2A stack to test whether direct DWS0 produces a nonempty model vector.
+- The cleanup failure is a separate client bug: CP2A uses `EDGETPU_UNMAP_DMABUF` (`0x4028ed12`), but the restoration only handled `EDGETPU_UNMAP_BUFFER` (`0x4020ed04`). `tools/edgetpu-run.c` now handles both; the rebuilt client is `49900035efe9fd7c6d7cfb7b9e29faed130bc329a2f986c4c72552bc2ddaf77f`, with no `TEXTREL`. The CP3A rollback firmware and all slot/NV state were left untouched.
+
+### U640 (2026-11-19): exact CP2A artifacts correct the provenance diagnosis
+
+- Offline extraction from the local cheetah CP2A.260705.006 factory archive proves that `/lib64/libedgetpu_tflite_compiler.so` is 68,651,120 B and sha256 `a302ab50ea03acc3ad9f7df624360669537c8bcf188bf186abe48cf3c5521c2f`, exactly the active compiler previously called tegu-only. The original CP2A HAL is `edf6abf…630405`; HAL, compiler and DGC0 metadata all carry **877631284**. The existing mini (`4e4ec8fc…2546`) and production (`82809098…ffe1a9`) DGC0s are consequently cheetah CP2A artifacts, not an unsupported cross-device graph format.
+- The CP2A HAL's loader accepts DGC0 at `0x14f0fa0` and DWS0 at `0x14f10c0`. Its DGC0 verifier is `0x14fbe1c` -> `0x14fbf20`; the generated checks cover root fields at vtable offsets 4, 6, 8, 10, 12, 14, 16 and 18 and their nested objects, and the loader requires the offset-10 root value to be at least 8. No guessed DGD0 or replacement graph was produced.
+- The exact CP2A firmware was dumped from `/firmware/google/edgetpu-janeiro.fw` in the same vendor image: 1,038,272 B, `52c1cccdf0e243d12fbc9f3b3911fe9c780a11d9a5bfda61744c7c3fdaded7c3`. The running phone instead loads CP3A `7ea9100f…` / **925724637**. Its file named `.cp2a` is actually the older 985,344 B `145993a4…` firmware; it is not the CP2A file.
+- The U638 raw log's `file.cc:347` is the CP2A HAL path, so the tested boundary is CP2A HAL/compiler/graph against CP3A firmware. The separate DBA runtime is **539775951**. These are the compatibility mismatches to remove; allocator and binder changes are not indicated.
+- Read-only phone audit only: kernel and artifact hashes were confirmed, `omamobile-tpu` is masked/inactive, `kci_lowmem` exists, and the client contains the reviewed `graph payload unmap restored iova` cleanup path. Earlier cleanup failures unmapped the substituted physical address; the current client restores the original IOVA first. No TPU power-up, reboot, flash, NV operation or inference occurred. R35 stages exact CP2A firmware and tries only the mini graph on one fresh boot.
+
 ### U637-U639 (2026-11-18): handoff — DGC0 format is the blocker
 
 - The latest stable build is `7.3.0-rc6-omamobile-push1-g22583842f54d`; large graphs are placed in the firmware context region. Production DGC0 reaches registration at `0x92200000`, DWS0 pointer `0x92201d80`, and still returns VII error 3. Generic DMA32 addresses failed too. This is not another allocation issue.
