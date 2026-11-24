@@ -13,8 +13,10 @@ provenance, a real 300-scene application corpus, new HTA contexts, and every
 device acceptance gate remain open.** The recorded kernel build is
 `7.3.0-rc6-omamobile-push1-g8d50231ca275`; later commits are provenance or
 host-test-only. The CPU detector remains the default. No Omarchy NPU module,
-firmware, or QAIRT binary has run on kebab in this repository, and no OnePlus 8T
-was contacted for this work. The only attached gadget identifies itself as a
+firmware, or QAIRT binary has run on kebab in this repository. A fastboot
+candidate reported `kona` and unlocked, but exposed no model and did not
+re-enumerate after an approved identification reboot, so independent OnePlus 8T
+identity and stock provenance remain unverified. The attached USB gadget is a
 non-target Pixel 7 Pro and was not queried or modified. The reference
 implementation is experimentally functional but is **not fully optimized or
 production-ready**.
@@ -1212,9 +1214,55 @@ pinned clang and pinned linker, with no empty-input hash. Evidence is in
 `out/kebab/review/chain-provenance/`. These remain synthetic host fixtures,
 not stock-backed or installable qcom images.
 
-No OnePlus 8T is available over USB ADB, fastboot or wireless ADB. The USB
-gadget is a non-target Pixel 7 Pro; the wireless candidate reported
+At the review-fix validation point, no OnePlus 8T was available over USB ADB,
+fastboot or wireless ADB. The USB gadget is a non-target Pixel 7 Pro; the
+wireless candidate reported
 `ceres-aw`/`ceres`/`JT215M-H01` and was disconnected after read-only
 identification. Neither non-target device was modified. The final boot image,
 stock capture, real installer dry-run and all hardware/NPU gates therefore stay
 blocked on the correctly identified target phone.
+
+## 19. Committed-tree validation and the final hardware boundary
+
+After the `887c4c05` integration commit, the full `tests/all` suite also passed
+from an isolated copy of that commit with no `out/` directory and no
+`kernel/arch/` references. A plain archive's first run stopped only because
+`tests/stage-boot-files` requires `git ls-files`; attaching Git metadata
+read-only and confirming the isolated tree matched HEAD removed that harness
+limitation. The complete suite then passed, including 10 chain and eight Alpine
+tests. No original working-tree source or untracked reference was needed.
+
+The corrected offline Alpine resolver rebuilt `bin/omamobile initramfs
+--release` byte-for-byte to the preserved artifact: SHA-256
+`3c0741b4ff8d41039663c9d4cf14a755ed44504ed08953c7c1e67e7ecd6b5870`, size
+6,620,009 bytes, and staged-tree digest
+`3c46c5b1930928b25c078520bba1a8b0d34b270debe7b064565ffcd4507002b0`.
+All 576 entries including the root match, with no builder SSH keys, no dropbear
+host keys, the exact `boot_b userdata` allowlist and the source `init`.
+
+A second completely fresh pinned-toolchain chain build in another output
+directory also passed. Its image and the preserved first fresh image are
+byte-identical at
+`4c914bee386e87e98bc3fcdc31038af7393c68ef84df437153fcf91be3439911`.
+The first used one job and the second used two, so this also covers parallel
+build scheduling. The separate `bin/omamobile` staging image remains
+`22ad52a678…`; none is stock-backed or an installation candidate.
+
+A subsequently attached fastboot device was enumerated as the only fastboot
+target and queried by its pinned serial. It reported `product: kona` and
+`Device unlocked: true`, but this fastboot implementation exposed no model,
+current-slot, partition-size or version-bootloader values. `oem device-info`
+was read-only and confirmed unlocked. With the user's explicit reboot approval,
+it was rebooted without any image or partition write to identify the unmodified
+installation and obtain stock evidence. It did not expose USB ADB within three
+minutes and did not later reappear over ADB, fastboot or wireless target
+discovery. Its current boot state is therefore unknown; independent OnePlus 8T
+model identity, stock build provenance and `LIVE_DTB` were not obtained. No
+flash, wipe, slot switch or partition write occurred.
+
+The exact next requirement is for that `kona` fastboot candidate to reappear in
+an independently identifiable stock-Android/ADB or fastboot state. Only then
+can model, stock build and live-DT evidence be captured and the real qcom image
+be built and inspected. No Omarchy or NPU hardware result is claimed. Evidence
+is in `out/kebab/review/device-20261124/report.json`; serials and network
+identifiers remain confined to ignored private files.

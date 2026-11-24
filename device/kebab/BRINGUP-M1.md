@@ -8,8 +8,11 @@ package has run on kebab**. The combined first-light/NPU work is in
 `~/omamobile-kernel/wt-kebab-npu` on `omamobile-kebab-npu`, based on
 `origin/omamobile` at `26867fc4e826a03d1095341af50b6165d4ea5164`, with output
 `~/omamobile-kernel/out-kebab-npu`. The final boot image still requires an
-approved stock `LIVE_DTB`; no final boot image, flash, reboot, or device probe
-has been made. The rootfs is
+approved stock `LIVE_DTB`; no final boot image, flash, wipe or partition write
+has been made. A fastboot candidate reported `kona` and unlocked but no model;
+it was rebooted with approval for identification and did not re-enumerate, so
+the boot state and independent OnePlus 8T identity remain unverified. The
+rootfs is
 `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst`, SHA-256
 `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`.
 The NPU has a separate plan in [NPU-PLAN.md](NPU-PLAN.md), and no NPU

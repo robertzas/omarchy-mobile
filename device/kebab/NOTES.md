@@ -7,6 +7,24 @@ postmarketOS `linux-postmarketos-qcom-sm8250` plus the OnePlus 8T device
 support (a working Linux on this hardware), and mainline
 `sm8250-oneplus-kebab.dts` (local checkout, kept outside git).
 
+## 2026-11-24 (committed-state reproduction and fastboot identification attempt)
+
+- Commit `887c4c05` passed the complete `tests/all` suite from an isolated copy
+  with no `out/` or `kernel/arch/`; only `git ls-files` metadata was required by
+  `tests/stage-boot-files`. The corrected Alpine resolver reproduced the release
+  initramfs and staged tree exactly (`3c0741b4…`, tree `3c46c5b1…`), all 576
+  entries with no keys and the exact UFS allowlist. Two completely fresh pinned
+  chain outputs are byte-identical at `4c914bee…`, across one- and two-job
+  builds. No accepted artifact was replaced.
+- A later single fastboot device reported `product: kona` and unlocked=true but
+  exposed no model, current slot or partition sizes. It was rebooted with the
+  user's approval to identify the unmodified installation, then did not appear
+  over USB ADB, fastboot or wireless target discovery. Its boot state is unknown;
+  independent OnePlus 8T identity and stock `LIVE_DTB` were not obtained. No
+  flash, wipe, slot switch or partition write occurred. The next step requires
+  that candidate to reappear in an identifiable stock-Android/ADB or fastboot
+  state. Private serial/network evidence stays out of the repository.
+
 ## 2026-11-24 (final offline pass): real-rootfs installer evidence and target boundary
 
 - The verified rootfs passed the qcom repository installer's fake-fastboot

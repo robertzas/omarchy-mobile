@@ -87,6 +87,13 @@ working phone NPU.
   linker and mkbootimg/script/interpreter. The fresh chain and staged
   `bin/omamobile images` runs pass, and all new source paths are account-free.
   See NPU-PLAN §18 and `out/kebab/review/chain-provenance/`.
+- Commit `887c4c05` also passed `tests/all` from an isolated committed tree
+  without `out/` or `kernel/arch/`. The corrected resolver reproduced the
+  release initramfs bytes and staged tree exactly. A second completely fresh
+  chain build is byte-identical to the first at `4c914bee…`. A later `kona`
+  fastboot candidate exposed no model and did not re-enumerate after an approved
+  identification reboot; no stock evidence or independent OnePlus identity was
+  obtained and no write occurred. See NPU-PLAN §19.
 
 ## Validation already passed
 
@@ -131,11 +138,13 @@ env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
   `out/npu/firmware/manifest.json` deliberately leaves them null and the tool
   refuses check/staging. Do not infer or invent them.
 - An approved stock `LIVE_DTB` is unavailable, so the final qcom-abl boot image
-  has not been built. The kernel/Image/DTB builds themselves pass. No OnePlus
-  8T is available over USB ADB, fastboot or wireless ADB. The only USB gadget
-  identifies itself as Pixel 7 Pro (M1); a wireless ADB candidate reported
-  `ceres-aw`/`ceres`/`JT215M-H01`. Both are non-target and were not modified;
-  the wireless candidate was disconnected after read-only identification.
+  has not been built. The kernel/Image/DTB builds themselves pass. A later
+  fastboot candidate reported `kona` and unlocked but no model, current slot or
+  partition sizes. It was rebooted with approval for identification and did not
+  re-enumerate over ADB or fastboot; its boot state is unknown and independent
+  OnePlus 8T identity remains unverified. No flash, wipe or partition write
+  occurred. The separate Pixel 7 Pro gadget and wireless `ceres-aw` device are
+  non-target and were not modified.
 - AArch64 code/data reproduces under `LC_ALL=C`; only the original 20-byte GNU
   build ID is unrecovered. Accepted artifacts are unchanged and no build ID was
   patched. Full-model `model.cpp` differs only in original calibration-path
@@ -182,7 +191,7 @@ env KEBAB_KERNEL_DIR=$HOME/omamobile-kernel/wt-kebab-npu \
 ### Working trees and local integration commit
 
 - Main repository: `$HOME/projects/omarchy-oneplus8t`, branch
-  `oneplus8t`. The integration described here and in NPU-PLAN §13-§18 is a
+  `oneplus8t`. The integration described here and in NPU-PLAN §13-§19 is a
   local source commit on top of base `fca33018`; use the branch's current HEAD
   for its exact commit ID. Nothing has been pushed. The ignored 37-file source
   snapshot remains preserved separately, and the untracked `kernel/arch/`
@@ -236,7 +245,8 @@ hardware-validated NPU artifact exists.
    qcom repository installer's fake-fastboot dry-run and retained payload
    inspection (`tools/install-phone`, `kona`, only `boot_b` and raw `userdata`).
    A real dry-run still needs the final non-synthetic boot image and a uniquely
-   identified OnePlus 8T; no correct target is attached. Qcom release
+   identified OnePlus 8T. The `kona` fastboot candidate's model and post-reboot
+   state are unverified, and it is not currently discoverable. Qcom release
    bundles/provisioning profiles are not implemented and remain refused.
 4. **NPU:** obtain real stock firmware evidence, generate HTA contexts and run
    N5-N15 on the attended OnePlus 8T. CPU reproduction and application schemas
@@ -244,8 +254,9 @@ hardware-validated NPU artifact exists.
 5. **Historical build IDs:** optional only. The original pre-strip build
    directory/SDK include path is unrecorded; do not patch a build ID. Accepted
    code/data already matches under `LC_ALL=C`.
-6. **Committing:** the reviewed 37-file integration is committed locally on
-   top of base `fca33018`, with no push and no AI `Signed-off-by`. Preserve
+6. **Committing:** the reviewed 37-file integration and subsequent validation
+   documentation are committed locally on top of base `fca33018`, with no push
+   and no AI `Signed-off-by`. Preserve
    the separate source snapshot, ignored artifacts and untracked `kernel/arch/`
    references. Any later change needs its own review and authorization.
 
