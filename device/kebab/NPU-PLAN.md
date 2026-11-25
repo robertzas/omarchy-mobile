@@ -8,9 +8,10 @@ original GNU build ID unrecovered. Base modules, a byte-reproducible release
 initramfs, the device package and a signature-verified offline rootfs are built.
 The rootfs passes its smoke test and the qcom installer's fake-fastboot dry-run
 and payload inspection. O3's final boot image still requires an approved stock
-`LIVE_DTB` and the correctly identified OnePlus 8T; exact stock firmware
-provenance, a real 300-scene application corpus, new HTA contexts, and every
-device acceptance gate remain open.** The recorded kernel build is
+`LIVE_DTB` and a verified stock recovery; exact OTA build provenance is now
+preserved, but stock Android is not restored or booted. A real 300-scene
+application corpus, new HTA contexts, and every device acceptance gate remain
+open.** The recorded kernel build is
 `7.3.0-rc6-omamobile-push1-g8d50231ca275`; later commits are provenance or
 host-test-only. The CPU detector remains the default. No Omarchy NPU module,
 firmware, or QAIRT binary has run on kebab in this repository. A fastboot
@@ -1271,3 +1272,65 @@ build and live-DT evidence can be captured and the real qcom image built and
 inspected. No Omarchy or NPU hardware result is claimed. Evidence
 is in `out/kebab/review/device-20261124/report.json`; serials and network
 identifiers remain confined to ignored private files.
+
+## 20. Stock recovery artifacts and factory-restore boundary (2026-11-25)
+
+The owner confirmed that `product: kona` plus the pinned serial is valid OnePlus
+8T identity. This fastboot implementation exposes no current slot or partition
+sizes, reports boot partition size zero, and has `critical unlocked: false`.
+`fastboot fetch` is unsupported. The reference `boot-known-good.img` remains
+byte-identical to `boot-m26-full.img` at
+`4bb4e0aca3e5e607c6a0f60713e904725812222cd3d433463365fea1862c4036`, but its
+DTB has a zero runtime-memory placeholder, so it cannot supply `LIVE_DTB`.
+
+An official complete stock package was downloaded from OnePlus/ColorOS and
+passed `unzip -t`:
+
+| Evidence | Value |
+| --- | --- |
+| Package | `out/kebab/review/reference-recovery/stock/OnePlus8T_EEA_11.0.12.12.zip` |
+| Build | European OxygenOS 11.0.12.12 |
+| Fingerprint | `OnePlus/OnePlus8T_EEA/OnePlus8T:11/RP1A.201005.001/2112211330:user/release-keys` |
+| Security patch | 2021-12-01 |
+| Size | 2,976,553,132 bytes |
+| SHA-256 | `5f0dc45fd5cd8303ce639905773e96a1e21fd0ef66adfa83aaa602f89098c3d2` |
+
+`payload_dumper` 0.3.0 in an isolated virtual environment extracted the stock
+images. Their SHA-256 values are: boot
+`825f08618f06f4da7ddc2ff94dc9327aeb1cb0181406ddb158a5a8506dd97b96`, dtbo
+`c34dbd3fe30650dab32ddb481e059a533fd53f84e46cba6da4f57a3d825d82a5`,
+recovery `949fb40415fdec1e06afa45dd2d3ae39bdf397d5ccdc57b6824f90c30bcf8d8a`,
+and vbmeta `1aa1a516a8ce32c2ea371bbba0e072923108eb75a4529b1d27b9e0589ad9db61`.
+The stock package and extracted images are preserved, not installed.
+
+The stock boot's exact kernel, ramdisk, DTB, offsets, OS patch level and command
+line were repacked with only the kernel gzip-compressed. The resulting recovery
+candidate is `stock/stock-recovery-boot.img`, 19,888,128 bytes, header v2, page
+size 4096, SHA-256
+`7c292e98fbc70c04c78eff3e819c021f9d819280cc310c3c2c58660ad045b043`.
+The separate minimal memory-dump image is 3,649,536 bytes with kexec, Qualcomm
+watchdog, simpledrm and its embedded init verified, SHA-256
+`10f5217d4b6fa7efcbf602cfaaf99e49c9db78cf7609121e8d9dcbd5a46bda5d`.
+All device transfer attempts failed before any partition write completed:
+
+- large and reduced RAM boots froze or timed out;
+- slot-specific and unsuffixed flash attempts rejected images or timed out;
+- an independent small `vbmeta` write timed out;
+- official fastboot 35.0.2 did not change the result;
+- normal and `--disable-verification` stock-recovery flashes timed out;
+- `flashing unlock_critical` received no device response within ten minutes.
+
+No `dtbo`, `vbmeta`, ABL, radio, `devinfo`, calibration, boot or userdata write
+completed. No stock Android boot, live FDT, NV backup or factory restore was
+obtained. The private NPU manifest now records the official OTA build and
+`stock_image_sha256` as downloaded provenance, explicitly not an installed or
+booted stock image. `LIVE_DTB` is still absent.
+
+The owner requests factory Android restoration and will re-unlock the
+bootloader afterward. Do not relock before stock Android is verified. The next
+step requires a responsive recovery channel and enabled critical flashing;
+then restore verified stock, prove it boots, take recovery/NV backups, and
+capture live DT/build evidence. If fastboot remains unable to complete a write,
+a low-level stock recovery method is required rather than more image variants.
+Full artifact paths and failure evidence are in
+`out/kebab/review/reference-recovery/report.json`.

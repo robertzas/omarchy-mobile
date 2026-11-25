@@ -7,6 +7,32 @@ postmarketOS `linux-postmarketos-qcom-sm8250` plus the OnePlus 8T device
 support (a working Linux on this hardware), and mainline
 `sm8250-oneplus-kebab.dts` (local checkout, kept outside git).
 
+## 2026-11-25: stock recovery downloaded, factory restore still blocked
+
+- Official European OxygenOS 11.0.12.12 OTA is preserved at
+  `out/kebab/review/reference-recovery/stock/OnePlus8T_EEA_11.0.12.12.zip`,
+  2,976,553,132 bytes, SHA-256
+  `5f0dc45fd5cd8303ce639905773e96a1e21fd0ef66adfa83aaa602f89098c3d2`.
+  Its exact build is `OnePlus/OnePlus8T_EEA/OnePlus8T:11/RP1A.201005.001/2112211330:user/release-keys`,
+  security patch 2021-12-01. The archive passed integrity checks; stock boot,
+  `dtbo`, `recovery` and `vbmeta` were extracted and hashed locally.
+- A reduced stock recovery boot preserves the exact stock payload with only
+  kernel compression changed: `stock/stock-recovery-boot.img`, 19,888,128
+  bytes, header v2, page 4096, SHA-256
+  `7c292e98fbc70c04c78eff3e819c021f9d819280cc310c3c2c58660ad045b043`.
+  A separate minimal memory-dump image is `10f5217d…`. Full paths and extracted
+  hashes are in `out/kebab/review/reference-recovery/report.json`.
+- No factory restore or partition write succeeded. RAM boots froze, slot and
+  unsuffixed flashes rejected or timed out, independent `vbmeta` writes timed
+  out, fastboot 35 did not help, normal and `--disable-verification` stock
+  flashes timed out, and `flashing unlock_critical` got no response in ten
+  minutes. The reference backup is empty; the working reference DTB has zero
+  runtime memory size, so it is not `LIVE_DTB`.
+- The owner wants factory Android restored and will re-unlock afterward. Do
+  not relock before stock Android is verified. A responsive recovery channel
+  and enabled critical flashing are required next; otherwise a low-level stock
+  recovery method is needed. No Omarchy/NPU hardware success is claimed.
+
 ## 2026-11-24 (committed-state reproduction and fastboot identification attempt)
 
 - Commit `887c4c05` passed the complete `tests/all` suite from an isolated copy

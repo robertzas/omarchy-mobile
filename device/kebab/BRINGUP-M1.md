@@ -12,8 +12,11 @@ approved stock `LIVE_DTB`; no final boot image, flash, wipe or partition write
 has been made. A fastboot candidate reported `kona` and unlocked but no model;
 it was rebooted with approval for identification and did not re-enumerate. The
 owner has confirmed `kona` as a valid OnePlus 8T identifier, so fastboot
-identity is accepted; the candidate is currently absent and its boot state and
-stock provenance remain unverified. The rootfs is
+identity is accepted. An official OxygenOS 11.0.12.12 OTA and reduced stock
+recovery image are preserved, but every fastboot write failed before
+completion and critical unlocking did not respond. Factory Android is not
+restored, `LIVE_DTB` is still absent, and the owner will re-unlock only after
+a verified stock restoration. The rootfs is
 `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst`, SHA-256
 `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`.
 The NPU has a separate plan in [NPU-PLAN.md](NPU-PLAN.md), and no NPU

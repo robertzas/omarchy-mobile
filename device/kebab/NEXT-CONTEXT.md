@@ -5,6 +5,64 @@ Read this before changing anything. The port has reached the offline/device
 boundary. Do not redo the driver implementation or mistake host evidence for a
 working phone NPU.
 
+## Current handoff: 2026-11-25 02:40 UTC
+
+- Main branch `oneplus8t` contains the 37-file integration at `887c4c05` and
+  later documentation commits through `61c06f18`; this handoff is committed on
+  top of those. Use `git log -1` for the exact new HEAD. Nothing was pushed.
+  Tracked source is clean except pre-existing untracked `kernel/arch/`
+  references, which are not part of the port. A fresh full source archive is
+  `out/kebab/review/source-20261125.tar.zst`.
+- Verified offline artifacts remain intact: rootfs
+  `out/kebab/omamobile-rootfs-kebab-2026.11.24-aarch64.img.zst` SHA-256
+  `85c62586149ffb5d60d201784ec573b1092e412cd0508a458544e1070c683bad`;
+  release initramfs `3c0741b4…`; two fresh chain images `4c914bee…` are
+  byte-identical; 1,087/1,087 repository package signatures verify; complete
+  `tests/all` and `tools/pr-check origin/main` passed, including from an
+  isolated committed checkout.
+- The owner confirmed that fastboot `product: kona` plus the pinned serial is
+  valid OnePlus 8T identity. Do not use the separate Pixel 7 Pro USB gadget or
+  wireless `ceres-aw` device. The fastboot candidate has unstable sessions,
+  reports no current-slot/partition sizes, reports boot partition size zero,
+  and has `critical unlocked: false`. `fastboot fetch` is unsupported.
+- A complete official stock OTA was downloaded and integrity-checked:
+  `out/kebab/review/reference-recovery/stock/OnePlus8T_EEA_11.0.12.12.zip`,
+  2,976,553,132 bytes, SHA-256
+  `5f0dc45fd5cd8303ce639905773e96a1e21fd0ef66adfa83aaa602f89098c3d2`.
+  It is European OxygenOS 11.0.12.12, build
+  `OnePlus/OnePlus8T_EEA/OnePlus8T:11/RP1A.201005.001/2112211330:user/release-keys`,
+  security patch 2021-12-01. The extracted stock boot, `dtbo`, `recovery` and
+  `vbmeta` images are preserved under `stock/extracted/` with hashes in
+  `out/kebab/review/reference-recovery/report.json`.
+- A reduced stock recovery boot is ready at
+  `out/kebab/review/reference-recovery/stock/stock-recovery-boot.img`, SHA-256
+  `7c292e98fbc70c04c78eff3e819c021f9d819280cc310c3c2c58660ad045b043`,
+  19,888,128 bytes, header v2, page size 4096. It preserves the exact stock
+  ramdisk, DTB, offsets and command line; only kernel compression changed.
+  A separate 3.65 MB memory-dump diagnostic is
+  `out/kebab/review/reference-recovery/minimal-memory-dump-boot.img`, SHA-256
+  `10f5217d4b6fa7efcbf602cfaaf99e49c9db78cf7609121e8d9dcbd5a46bda5d`.
+- **No factory restore or partition write succeeded.** Large and small RAM
+  boots froze, slot flashes rejected even small images, unsuffixed boot and
+  independent `vbmeta` writes timed out, official fastboot 35.0.2 did not help,
+  normal and `--disable-verification` stock-recovery flashes timed out, and
+  `flashing unlock_critical` received no device response within ten minutes.
+  `dtbo`, `vbmeta`, ABL, radio, `devinfo`, calibration and userdata writes were
+  not completed. The reference backup is empty and no rooted live FDT was
+  found. The stock DTB inside the working reference boot has a zero runtime
+  memory-size placeholder and is not `LIVE_DTB`.
+- The owner now wants **factory Android restored and will re-unlock the
+  bootloader afterward**. Do not relock before stock Android is verified.
+  The exact next requirement is a responsive recovery channel and enabled
+  critical flashing. Only then apply verified stock recovery, reboot, prove
+  stock Android works, take recovery/NV backups, and capture live DT/build
+  evidence. If fastboot remains unable to complete a write, a low-level stock
+  recovery method is required; more image variants will not fix it.
+- N5-N15, HTA, application acceptance and Omarchy/NPU hardware operation remain
+  entirely unverified. Do not claim them from host tests, stock downloads, or
+  fastboot access. Detailed current evidence is in NPU-PLAN §20 and
+  `out/kebab/review/reference-recovery/report.json`.
+
 ## Repositories and recorded build
 
 - Main port: `$HOME/projects/omarchy-oneplus8t`, PR target
