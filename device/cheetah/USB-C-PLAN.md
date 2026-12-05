@@ -1101,3 +1101,84 @@ error or i2c timeout on bus 5. **Rollback:** the slot B backup from S1.
   `~/omamobile-kernel/rollback-usbhub-base`). Boot clean: same release,
   dwc3 `otg`, `usb_role` `device`, gadget up on `11210000.usb` at 0.99 s
   (`not attached` on the hub, as expected), `5-0025` present and unbound.
+- **S3, first part (2026-12-05, on the hub, over Wi-Fi):** `modprobe
+  tcpci_maxim` under a 240 s dead-man: within 6 s `[sink]`, `[host]`,
+  `usb_power_delivery` rev 3.0, a 5 V / 3 A contract
+  (`tcpm-source-psy-5-0025`), role `host`, xHCI up (USB 2 bus and a 10 Gbit/s
+  USB 3 root hub). Enumerated at 480M: the hub (214b:7260, USB 2.0 only, two
+  cascaded 4-port hubs), its Ethernet adapter (0bda:8152, RTL8152: 10/100,
+  not gigabit; `r8152` bound, `enu1u1`) and its card reader (usb-storage).
+  No oops, no i2c error. Dead-man stopped after a fresh Wi-Fi login.
+- **S3, the hub lost its power (2026-12-05, 474 s after boot):** every USB
+  device disconnected at once, the charger went offline and the port has
+  no partner since: a sink-only port can't see an unpowered hub. So the
+  hub needs VBUS from the phone after all (B4c), and the plan grows S3b.
+
+### Resume here (state at 2026-12-05 22:47, for a fresh session)
+
+- **Phone:** on the hub (the hub's own power was out), reached over Wi-Fi only
+  (`OMAMOBILE_SSH_HOST=root@10.0.0.151 tools/phone-ssh --fresh ...`, ufw off).
+  Slot B holds `~/omamobile-kernel/out-usbhub/images` (S1: running kernel
+  `gfe179b99cbe9` + the usbc-tcpm/role/hub overlays + `pd-disable` removed).
+  `tcpci_maxim` was loaded by hand this boot (blacklisted at boot). The modem
+  was stopped for the S1 push and is masked by nothing: it starts at boot.
+- **Rollback set** (exactly what slot B held before S1, the TPU daily):
+  `~/omamobile-kernel/rollback-usbhub-base` (`SHA256SUMS`); its build dir
+  `~/omamobile-kernel/out-tpu-daily`.
+- **Branches:** repo `cheetah-usbc-hub` (from `cheetah-tpu-accel-rebased`;
+  this plan and `overlays/usbc-{hub,host}-test.dtso`); kernel
+  `omamobile-usbc-hub` in `~/omamobile-kernel/wt-usbc-hub` (three commits on
+  `omamobile-tpu-daily-r2`, no sign-off: the human adds it).
+- **Build in flight at handoff:** `KERNEL_DIR=~/omamobile-kernel/wt-usbc-hub
+  KERNEL_OUT=~/omamobile-kernel/out-usbc-hub bin/omamobile kernel && ... modules`
+  (logs `logs/kernel-usbc-hub.log`, `logs/modules-usbc-hub.log`). Check that
+  both finished and that `out-usbc-hub/modules-<release>.tar.zst` exists.
+- **Next (S3b):**
+  1. `cp ~/omamobile-kernel/out-tpu-daily/initramfs.cpio.lz4 ~/omamobile-kernel/out-usbc-hub/`
+     (cheetah has no INITRAMFS_MODULES, so it is release independent).
+  2. Thin images dir as in S0 (`out-usbhub2`: links to `out-usbc-hub`'s
+     `scripts include source toolchain.txt initramfs.cpio.lz4 modules-*.tar.zst
+     System.map arch/arm64/boot/Image`, plus its `gs201-cheetah.dtb` run through
+     `fdtoverlay` with usbc-tcpm-test, usbc-role-test, usbc-hub-test,
+     usbc-host-test, compiled with `dtc -@`; no `fdtput` needed any more),
+     then `KERNEL_DIR=... KERNEL_OUT=out-usbhub2 bin/omamobile images`. The
+     descriptor's own DTB_OVERLAYS (TPU etc.) apply on top as usual.
+  3. Identity check (compatible `google,gs201-cheetah`), `systemctl stop
+     omamobile-modem`, then `OMAMOBILE_SSH_HOST=root@10.0.0.151
+     KERNEL_OUT=.../out-usbhub2 bin/omamobile push` (new release: push runs
+     modules-push). Announce the reboot.
+  4. On the unpowered hub, over Wi-Fi: kmsg to `logs/`, a `systemd-run
+     --on-active=240` dead-man (`modprobe -r tcpci_maxim`), `modprobe
+     tcpci_maxim`, then the S3b pass list below; then Ethernet (`enu1u1`,
+     RTL8152 10/100) link, DHCP, throughput; each USB port.
+  5. Then S2 on the laptop (device mode through TCPM, both orientations,
+     `[sink]`), and S5 (load at boot, fold the overlays, device-cheetah bump).
+
+### S3b: VBUS from the phone (an unpowered hub, bus-powered devices)
+
+Stock (ext-otg-only, Google's `max77759_usecase.c` `gs101_otg_enable()`
+and `gs201-ravenclaw-usecases.dtsi`): the charger goes to mode 0, the
+external boost's enable (MAX77759 GPIO5, `bst-on`) goes high, 5 ms later
+the TCPC's `EXTBST_CTRL` (0x92 bit 0, load switch LSW1) closes, then 30 ms
+for VBUS; off in reverse (`bst-lsw-sequence`). The mainline charger already
+goes to mode 0 when no `tcpm-source` is online. Not ported: the boost's
+FCCM pin (`extbst-mode`, an S2MPG12 GPIO; efficiency at light load only)
+and the OVP toggle around `EXT_BST_EN` when VBUS isn't at vSafe0V (TCPM
+sources only from vSafe0V).
+
+Kernel `omamobile-usbc-hub` (on `omamobile-tpu-daily-r2`): `dt-bindings:
+usb: maxim,max33359: add maxim,ext-boost-load-switch`, `usb: typec:
+tcpci_maxim: drive the external boost's VBUS load switch`, `arm64: dts:
+... gs201-cheetah: describe the external VBUS boost` (a disabled
+`vbus_ext_boost` fixed regulator on MAX77759 GPIO5; `pd-disable` dropped
+from the disabled Type-C node). checkpatch `--strict`: only the missing
+human sign-off. Overlay `usbc-host-test.dtso`: the regulator on, the TCPC's
+`vbus-supply` and load switch, `power-role = "dual"`, try-sink, a
+5 V / 900 mA source PDO.
+
+Risk: two sources on VBUS. TCPM sources only after it sees a sink (Rd) and
+vSafe0V; a charger or a powered hub is a source, so try-sink keeps the
+phone a sink. **Never plug the phone into the laptop while it sources**
+(`/sys/class/typec/port0/power_role` reads `[source]`). Test on the
+unpowered hub first, over Wi-Fi; pass: `[source]`, `[host]`, the TCPC's
+VBUS near 5 V, the hub and its devices enumerated, the charger offline.
