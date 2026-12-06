@@ -1114,7 +1114,27 @@ error or i2c timeout on bus 5. **Rollback:** the slot B backup from S1.
   no partner since: a sink-only port can't see an unpowered hub. So the
   hub needs VBUS from the phone after all (B4c), and the plan grows S3b.
 
-### Resume here (state at 2026-12-05 22:47, for a fresh session)
+- **S3 on a powered dock (2026-12-06, HP USB-C Dock G5, over Wi-Fi):** phone on
+  kernel `7.3.0-rc6-omamobile-push1-g705027e1986a` (`omamobile-usbc-hub`) with the S1 DTB
+  (`~/omamobile-kernel/out-usbhub3`: that kernel's boot.img plus `out-usbhub`'s other images).
+  `modprobe tcpci_maxim` under a 300 s dead-man: PD 3.0, 5 V / 3 A (charging), `[sink]`,
+  the dock's data-role swap to `[host]`; enumerated at 480M: the dock hub (03f0:036b),
+  USB audio, the USB2734 hub, dock control (HID) and its RTL8153 (`r8152`, `enu1u4`;
+  `rtl_nic/rtl8153a-3.fw` absent, works without). Ethernet: 1000 Mb/s link, DHCP, default
+  route over it; upload 38.6 MB/s (the USB 2 ceiling), download 19.9 MB/s from a distant
+  public server. A flash drive on a dock port: `sde`, read 32.6 MB/s. Flipped plug: all
+  re-enumerated in 9 s, no errors. No oops, no xHCI error.
+- **Not a boot failure (2026-12-06):** pushes of `out-usbhub2` (S3b) and `out-usbhub4` (new
+  base DTB + S1 overlays) "landed in fastboot" (slot B, retry-count 1, successful no), and
+  were recovered with `bin/omamobile flash`. This is the known fastboot landing after a
+  push on this phone (boot-success can't mark B on devinfo 3.19, TPU-HANDOFF), not the
+  images: `fastboot -s <serial> reboot` boots B. The S3b DTB is untested, not broken.
+- **Risk for S5:** a USB disk takes the next `sd` name (`sde` here, after UFS's
+  `sda`-`sdd`). Today host mode starts only after boot; once `tcpci_maxim` loads at boot,
+  anything that names a UFS disk must keep finding it by PARTNAME on the UFS host, never by
+  `sdX` order (initramfs `boot_arch` reads `/sys/block/sda`).
+
+### Resume here (state at 2026-12-05 22:47, superseded below)
 
 - **Phone:** on the hub (the hub's own power was out), reached over Wi-Fi only
   (`OMAMOBILE_SSH_HOST=root@10.0.0.151 tools/phone-ssh --fresh ...`, ufw off).
@@ -1153,6 +1173,20 @@ error or i2c timeout on bus 5. **Rollback:** the slot B backup from S1.
      RTL8152 10/100) link, DHCP, throughput; each USB port.
   5. Then S2 on the laptop (device mode through TCPM, both orientations,
      `[sink]`), and S5 (load at boot, fold the overlays, device-cheetah bump).
+
+### Resume here (state at 2026-12-06 19:15)
+
+- **Phone:** on the HP G5 dock, Wi-Fi only (`OMAMOBILE_SSH_HOST=root@10.0.0.151`;
+  wired `enu1u4` 10.0.0.152), kernel `g705027e1986a` + S1 DTB, `tcpci_maxim` loaded by
+  hand, dead-man stopped, modem inactive. Slot B = `~/omamobile-kernel/out-usbhub3/images`.
+- **Image sets:** `out-usbhub2` = S3b (new kernel + new base DTB + tcpm/role/hub/host
+  overlays); `out-usbhub3` = new kernel + S1 DTB (running); `out-usbhub` = S1 (old kernel).
+- **Next:** (1) S3b: phone on the laptop, stop modem, push `out-usbhub2`; if it lands in
+  fastboot, prove `product=cheetah` and `fastboot -s "$FASTBOOT_SERIAL" reboot` (no flash).
+  Then on the unpowered hub: `[source]`, `[host]`, VBUS ~5 V, devices up, charger offline;
+  then the G5 dock again (try-sink must keep it `[sink]`). (2) S4 SuperSpeed (USB 3 PHY on
+  dwc3) for the G5's gigabit. (3) S5 defaults, then PRs (repo: robertzas fork main and
+  derekross/omamobile; kernel: derekross/linux-omamobile), on the owner's go.
 
 ### S3b: VBUS from the phone (an unpowered hub, bus-powered devices)
 
