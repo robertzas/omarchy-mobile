@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU's device node, as stock's ueventd sets it (0660, one group):
+# the render group, as for the kernel's other compute accelerators.
+SUBSYSTEM=="edgetpu", KERNEL=="janeiro", GROUP="render", MODE="0660"

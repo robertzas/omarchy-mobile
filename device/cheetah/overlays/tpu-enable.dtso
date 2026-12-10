@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Enable the TPU: its power domain (pd_tpu), its SysMMU and the TPU node.
+ * janeiro is loaded by omamobile-tpu-stack, which also starts the vendor
+ * stack; the domain is off while no client holds the TPU, as on stock.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&pd_tpu {
+	status = "okay";
+};
+
+&sysmmu_tpu {
+	status = "okay";
+};
+
+&edgetpu {
+	status = "okay";
+};

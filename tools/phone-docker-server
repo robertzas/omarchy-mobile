@@ -1,0 +1,284 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Turn the phone into a container host (Podman, with Docker compatibility):
+# remove the big desktop apps, stop the services a server doesn't use (modem
+# and fingerprint included), and make Podman, no-sleep and the charge limit
+# stick. Idempotent: run it again after a reinstall or an update that brought
+# something back. Runs ON THE PHONE as root:
+#
+#   tools/phone-ssh 'bash -s -- --dry-run' < tools/phone-docker-server
+#   tools/phone-ssh 'bash -s' < tools/phone-docker-server
+#
+# Containers: Docker (docker, docker-buildx, ufw-docker) is replaced by Podman.
+#   - podman-docker: `docker` runs podman, /run/docker.sock is podman's root socket
+#   - docker-compose kept: `docker compose` / `podman compose` / `docker-compose`
+#     talk to podman's API socket (DOCKER_HOST is set for every login shell)
+#   - as the user: rootless podman, its socket at /run/user/UID/podman/podman.sock,
+#     lingering so containers run at boot without a login; with sudo: rootful
+#   - podman-restart (root and user) brings back restart=always containers at boot
+#   - unprivileged ports from 80 up, so rootless containers can publish 80/443
+#   ufw stays on unless --no-firewall: open a published port with `ufw allow PORT/tcp`.
+#
+# Options:
+#   --dry-run          print what would change, change nothing
+#   --keep-apps        don't remove packages
+#   --keep-modem       leave the modem on (default: masked from the next boot,
+#                      omamobile-modem-boot.target; AGENTS.md: never restart it
+#                      in place). Saves ~250 MB.
+#   --keep-fingerprint leave fingerprint unlock on (default: omamobile-fp masked
+#                      from the next boot; never stop+start it in one boot)
+#   --charge-limit N   hold the battery at N% (default 50, 0 = no limit)
+#   --no-firewall      turn ufw off and keep it off at boot: every port, SSH
+#                      included, opens on every interface (Wi-Fi too). Only on
+#                      a trusted internal network. --undo turns it back on.
+#   --undo             unmask/re-enable what this script turned off; reinstall
+#                      the removed packages with:
+#                        pacman -S --needed $(cat /var/lib/omamobile-docker-server/removed)
+#
+# What it never touches: the shell/display session, audio, sensors/AoC, Wi-Fi,
+# USB, the storage guard, boot images.
+set -euo pipefail
+
+dry=0 keep_apps=0 no_modem=1 no_fp=1 undo=0 limit=50 no_fw=0
+while (($#)); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --keep-apps) keep_apps=1 ;;
+    --no-modem) no_modem=1 ;;          # the default; kept for old command lines
+    --no-fingerprint) no_fp=1 ;;       # the default
+    --keep-modem) no_modem=0 ;;
+    --keep-fingerprint) no_fp=0 ;;
+    --charge-limit) limit=${2:?}; shift ;;
+    --no-firewall) no_fw=1 ;;
+    --undo) undo=1 ;;
+    -h|--help) sed -n '2,/^set -e/p' "$0" 2>/dev/null | sed '$d'; exit 0 ;;
+    *) echo "unknown option $1 (see --help)" >&2; exit 1 ;;
+  esac
+  shift
+done
+[[ $limit =~ ^[0-9]+$ ]] && ((limit <= 100)) || { echo "--charge-limit takes 0-100" >&2; exit 1; }
+((EUID == 0)) || { echo "run as root (tools/phone-ssh is)" >&2; exit 1; }
+compat=$(tr -d '\0' </proc/device-tree/compatible 2>/dev/null || true)
+[[ $compat == google,gs* ]] || { echo "not an Omamobile phone ($compat): stopping" >&2; exit 1; }
+
+state=/var/lib/omamobile-docker-server
+user=$(getent passwd 1000 | cut -d: -f1)
+run() { if ((dry)); then echo "would run: $*"; else echo "+ $*"; "$@"; fi; }
+# Exact package names: `pacman -Qq docker` also matches podman-docker, which provides docker.
+pkgs_now=$(pacman -Qq)
+installed() { grep -cxF -- "$1" <<<"$pkgs_now" >/dev/null; }
+have_unit() { [[ -n $(systemctl list-unit-files --no-legend "$1" 2>/dev/null) ]]; }
+
+# Desktop apps a Docker host has no use for. A package something else still
+# requires is left alone (pacman says which).
+APPS=(libreoffice-fresh chromium obsidian localsend cliamp pinta dotnet-runtime-bin
+      voxtype-bin omamobile-voice moonlight-qt gpu-screen-recorder omacut omawrite
+      hype monologue gliff tesseract-data-eng tesseract
+      system-config-printer cups-pk-helper cups-filters cups)
+# System units: printing, mDNS, NFC.
+UNITS=(cups.service cups.socket cups.path avahi-daemon.service avahi-daemon.socket
+       neard.service omamobile-nfc-open.service)
+SLEEP=(sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target)
+
+if ((undo)); then
+  for u in "${UNITS[@]}"; do have_unit "$u" && run systemctl unmask "$u" && run systemctl enable "$u" || true; done
+  run systemctl unmask omamobile-modem-boot.target omamobile-fp.service || true
+  run systemctl unmask "${SLEEP[@]}"
+  # ufw back on (firstboot's rules are still there: SSH on usb0 stays open).
+  if command -v ufw >/dev/null; then
+    run systemctl enable ufw.service
+    run ufw --force enable
+  fi
+  echo "Sleep is allowed again and ufw is on; the charge limit and Podman are left as they are."
+  [[ -s $state/removed ]] && echo "Reinstall apps: pacman -S --needed $(tr '\n' ' ' <"$state/removed")"
+  echo "Reboot for the modem and fingerprint to come back."
+  exit 0
+fi
+
+echo "== memory before"; free -m | sed -n '1,2p'
+
+# 1. Apps.
+if ((!keep_apps)); then
+  echo "== apps"
+  installed=()
+  for p in "${APPS[@]}"; do installed "$p" && installed+=("$p"); done
+  if ((${#installed[@]})); then
+    removable=()
+    for p in "${installed[@]}"; do
+      req=$(LANG=C pacman -Qi "$p" | sed -n 's/^Required By *: //p')
+      ok=1
+      for r in $req; do
+        [[ $r == None ]] && continue
+        [[ " ${installed[*]} " == *" $r "* ]] || { ok=0; echo "keeping $p (required by $r)"; break; }
+      done
+      ((ok)) && removable+=("$p")
+    done
+    if ((${#removable[@]})); then
+      if ((dry)); then echo "would remove: ${removable[*]}"
+      else
+        mkdir -p "$state"
+        printf '%s\n' "${removable[@]}" >>"$state/removed"
+        sort -u -o "$state/removed" "$state/removed"
+        [[ -n $user ]] && systemctl --user -M "$user@" stop voxtype.service 2>/dev/null || true
+        run pacman -Rns --noconfirm "${removable[@]}"
+      fi
+    fi
+  else
+    echo "none of the listed apps are installed"
+  fi
+  # A removed app's shell plugin leaves a dangling link the shell would load.
+  if [[ -n $user ]]; then
+    for l in /home/"$user"/.config/omarchy/plugins/*; do
+      [[ -L $l && ! -e $l ]] && run rm -f "$l"
+    done
+  fi
+fi
+
+# 2. Services.
+echo "== services"
+for u in "${UNITS[@]}"; do
+  have_unit "$u" || continue
+  [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled ]] || systemctl is-active -q "$u" || continue
+  run systemctl disable --now "$u" 2>/dev/null || true
+done
+masked() { [[ $(systemctl is-enabled "$1" 2>/dev/null) == masked ]]; }
+if ((no_modem)) && have_unit omamobile-modem-boot.target && ! masked omamobile-modem-boot.target; then
+  run systemctl mask omamobile-modem-boot.target
+  systemctl is-active -q omamobile-modem.service && echo "  the modem stays up this boot; it is off from the next one"
+fi
+if ((no_fp)) && have_unit omamobile-fp.service && ! masked omamobile-fp.service; then
+  run systemctl mask omamobile-fp.service
+  systemctl is-active -q omamobile-fp.service && echo "  fingerprint stays up this boot; it is off from the next one"
+fi
+
+# 3. Never sleep.
+echo "== sleep"
+run systemctl mask "${SLEEP[@]}"
+
+# 4. Charge limit (the charger's own thresholds; the kernel needs the
+#    charge_control_* attributes, which our cheetah kernel has).
+echo "== charge limit"
+chg=$(ls -d /sys/class/power_supply/*/charge_control_end_threshold 2>/dev/null | head -1 || true)
+if [[ -z $chg ]]; then
+  echo "  this kernel has no charge_control_end_threshold: skipped"
+elif ((limit == 0)); then
+  run systemctl disable --now local-charge-limit.service 2>/dev/null || true
+  run sh -c "echo 100 > $chg"
+else
+  dir=${chg%/*} start=$((limit > 5 ? limit - 5 : 0))
+  unit=/etc/systemd/system/local-charge-limit.service
+  body="[Unit]
+Description=Local charge limit (hold the battery at $start-$limit %%)
+After=sys-subsystem-power_supply-devices.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c \"echo $start > $dir/charge_control_start_threshold; echo $limit > $dir/charge_control_end_threshold\"
+
+[Install]
+WantedBy=multi-user.target"
+  if [[ ! -f $unit || $(cat "$unit") != "$body" ]]; then
+    if ((dry)); then echo "would write $unit ($start-$limit %)"
+    else printf '%s\n' "$body" >"$unit"; systemctl daemon-reload; fi
+  fi
+  run systemctl enable local-charge-limit.service
+  run systemctl restart local-charge-limit.service
+fi
+
+# 5. Containers: Podman with Docker compatibility.
+echo "== podman"
+((dry)) || pkgs_now=$(pacman -Qq)
+docker_pkgs=()
+for p in docker docker-buildx ufw-docker; do installed "$p" && docker_pkgs+=("$p"); done
+if ((${#docker_pkgs[@]})); then
+  # podman-docker conflicts with docker (both own /usr/bin/docker). Don't drop
+  # Docker's data silently: stop if it holds containers, images or volumes.
+  if systemctl is-active -q docker.service || systemctl is-active -q docker.socket; then
+    if [[ -n $(docker ps -aq 2>/dev/null)$(docker images -q 2>/dev/null)$(docker volume ls -q 2>/dev/null) ]]; then
+      echo "  Docker still holds containers, images or volumes: move them first (or remove them), then run again" >&2
+      exit 1
+    fi
+  fi
+  for u in docker.service docker.socket containerd.service; do
+    have_unit "$u" && run systemctl disable --now "$u" 2>/dev/null || true
+  done
+  run pacman -Rns --noconfirm "${docker_pkgs[@]}"
+  [[ -n $user ]] && id -nG "$user" | tr ' ' '\n' | grep -cx docker >/dev/null && run gpasswd -d "$user" docker
+fi
+want=()
+for p in podman podman-docker docker-compose passt netavark aardvark-dns; do
+  installed "$p" || want+=("$p")
+done
+((${#want[@]})) && run pacman -S --needed --noconfirm "${want[@]}"
+# podman-docker's shim prints a notice on every call without this file.
+[[ -e /etc/containers/nodocker ]] || run touch /etc/containers/nodocker
+# Docker's short names: `docker run alpine` means docker.io/library/alpine.
+reg=/etc/containers/registries.conf.d/50-docker-hub.conf
+reg_body='# Written by tools/phone-docker-server: short image names resolve on Docker Hub, as with Docker.
+unqualified-search-registries = ["docker.io"]
+short-name-mode = "permissive"'
+if [[ ! -f $reg || $(cat "$reg") != "$reg_body" ]]; then
+  if ((dry)); then echo "would write $reg"; else mkdir -p "${reg%/*}"; printf '%s\n' "$reg_body" >"$reg"; fi
+fi
+# `docker compose` runs docker-compose against the socket; drop podman's banner about it.
+cc=/etc/containers/containers.conf.d/50-docker-compat.conf
+cc_body='# Written by tools/phone-docker-server.
+[engine]
+compose_warning_logs = false'
+if [[ ! -f $cc || $(cat "$cc") != "$cc_body" ]]; then
+  if ((dry)); then echo "would write $cc"; else mkdir -p "${cc%/*}"; printf '%s\n' "$cc_body" >"$cc"; fi
+fi
+# Rootful: /run/docker.sock (podman-docker's tmpfiles link) -> /run/podman/podman.sock.
+run systemctl enable --now podman.socket
+run systemctl enable podman-restart.service
+# Rootless, for the user, at boot without a login.
+if [[ -n $user ]]; then
+  uid=$(id -u "$user")
+  grep -q "^$user:" /etc/subuid || run usermod --add-subuids 100000-165535 "$user"
+  grep -q "^$user:" /etc/subgid || run usermod --add-subgids 100000-165535 "$user"
+  run loginctl enable-linger "$user"
+  run systemctl --global enable podman.socket podman-restart.service
+  if ((!dry)); then
+    systemctl --user -M "$user@" daemon-reload 2>/dev/null || true
+    systemctl --user -M "$user@" start podman.socket 2>/dev/null || true
+  fi
+fi
+prof=/etc/profile.d/podman-docker-host.sh
+prof_body='# Written by tools/phone-docker-server: docker-compose and other Docker API
+# clients talk to podman (rootless for a user, rootful for root).
+if [ "$(id -u)" = 0 ]; then
+  export DOCKER_HOST=unix:///run/podman/podman.sock
+else
+  export DOCKER_HOST=unix:///run/user/$(id -u)/podman/podman.sock
+fi'
+if [[ ! -f $prof || $(cat "$prof") != "$prof_body" ]]; then
+  if ((dry)); then echo "would write $prof"; else printf '%s\n' "$prof_body" >"$prof"; fi
+fi
+sysctl_f=/etc/sysctl.d/90-podman-unprivileged-ports.conf
+if [[ ! -f $sysctl_f ]]; then
+  if ((dry)); then echo "would write $sysctl_f (ports from 80 unprivileged)"
+  else echo 'net.ipv4.ip_unprivileged_port_start = 80' >"$sysctl_f"; sysctl -q -p "$sysctl_f"; fi
+fi
+
+# 6. Firewall off (--no-firewall). `ufw disable` writes ENABLED=no, which the
+#    boot-time ufw.service honours; disabling the unit as well keeps it off.
+if ((no_fw)) && command -v ufw >/dev/null; then
+  echo "== firewall"
+  LANG=C ufw status | grep -cx 'Status: active' >/dev/null && run ufw disable
+  [[ $(systemctl is-enabled ufw.service 2>/dev/null) == enabled ]] && run systemctl disable ufw.service
+fi
+
+((dry)) && exit 0
+echo "== memory after"; free -m | sed -n '1,2p'
+echo "== now"
+printf 'sleep:        %s\n' "$(systemctl is-enabled suspend.target 2>&1)"
+[[ -n $chg ]] && printf 'charge limit: %s-%s %%, battery %s %%\n' \
+  "$(cat "${chg%/*}/charge_control_start_threshold")" "$(cat "$chg")" \
+  "$(cat /sys/class/power_supply/*battery*/capacity 2>/dev/null | head -1)"
+printf 'podman:       %s (socket %s)\n' "$(podman --version 2>&1)" "$(systemctl is-active podman.socket 2>&1)"
+[[ -n $user ]] && printf 'rootless:     %s\n' "$(systemd-run --user -M "$user@" --wait --pipe -q podman info --format 'rootless={{.Host.Security.Rootless}} {{.Store.GraphDriverName}} {{.Host.NetworkBackend}} {{.Host.OCIRuntime.Name}}' 2>&1 | tail -1)"
+printf 'modem:        %s at boot\n' "$(systemctl is-enabled omamobile-modem-boot.target 2>&1)"
+command -v ufw >/dev/null && printf 'firewall:     %s (ufw.service %s at boot)\n' \
+  "$(LANG=C ufw status 2>&1 | sed -n '1s/^Status: //p')" "$(systemctl is-enabled ufw.service 2>&1)"
+printf 'fingerprint:  %s at boot\n' "$(systemctl is-enabled omamobile-fp.service 2>&1)"

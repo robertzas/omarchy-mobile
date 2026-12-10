@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU stack, started at boot as stock's init starts it: Trusty, GSA and
+# janeiro, then the vendor service manager in the chroot. The TPU itself stays
+# powered down until a client opens it (the kernel's pd_tpu). Enabled by a vendor wants
+# link; inert until tools/phone-provision has put the chroot in place, and
+# `systemctl mask omamobile-tpu-stack` keeps it off.
+[Unit]
+Description=Omarchy Mobile Edge TPU stack (modules and service manager)
+# A provisioned tree, in place or waiting to be taken over (tools/tpu-provision).
+ConditionPathExists=|/var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-iova
+ConditionPathExists=|/var/lib/omamobile-tpu/chroot.new/.omamobile-tpu-pending
+# Trusty is shared: the AoC start loads it first, and the fingerprint unit's
+# start depends on whether it is up, so it decides before Trusty comes up here.
+After=systemd-modules-load.service omamobile-aoc.service omamobile-fp.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-tpu-stack start
+ExecStop=/usr/bin/omamobile-tpu-stack stop
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

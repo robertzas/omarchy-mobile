@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+pkgdir=${1:?usage: install DESTDIR}
+# makepkg runs package() from $srcdir, so anchor on the package directory.
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+install -Dm755 bin/omamobile-tpu-stack "$pkgdir/usr/bin/omamobile-tpu-stack"
+install -Dm755 bin/omamobile-tpu-classify "$pkgdir/usr/bin/omamobile-tpu-classify"
+install -Dm755 bin/omamobile-tpu-compile "$pkgdir/usr/bin/omamobile-tpu-compile"
+install -Dm755 bin/omamobile-tpu-run "$pkgdir/usr/bin/omamobile-tpu-run"
+install -Dm755 bin/omamobile-tpu-selftest "$pkgdir/usr/bin/omamobile-tpu-selftest"
+install -Dm755 stack/tpu-exec.py "$pkgdir/usr/lib/omamobile-tpu/tpu-exec.py"
+install -Dm644 stack/tpu-chain-exec.sh "$pkgdir/usr/lib/omamobile-tpu/tpu-chain-exec.sh"
+python_site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+install -d "$pkgdir$python_site/omamobile_tpu"
+install -m644 lib/omamobile_tpu/*.py "$pkgdir$python_site/omamobile_tpu/"
+install -Dm644 udev/70-omamobile-tpu.rules "$pkgdir/usr/lib/udev/rules.d/70-omamobile-tpu.rules"
+install -Dm644 units/omamobile-tpu-stack.service "$pkgdir/usr/lib/systemd/system/omamobile-tpu-stack.service"
+# The stack starts at every boot, as stock's init starts the TPU services: a
+# vendor wants link (systemctl mask omamobile-tpu-stack keeps it off). It is
+# inert until tools/phone-provision has put the chroot in place, and the TPU
+# stays powered down until a client asks for it.
+install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+ln -sfn ../omamobile-tpu-stack.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-tpu-stack.service"

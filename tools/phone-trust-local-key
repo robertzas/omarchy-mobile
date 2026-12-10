@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Make the phone's pacman trust this laptop's local build key, so that a phone
+# on the "local" channel (/var/lib/omamobile/repo, filled by tools/repo-push)
+# can check for and install updates. Without it every pacman sync stops at
+#   error: omamobile: key "<fingerprint>" is unknown
+# and `omarchy update` / `omamobile-update check` say "Cannot fetch updates".
+# A reinstall gives the phone a fresh keyring, so run this again after one.
+#
+#   tools/phone-trust-local-key [CODENAME]      (default: cheetah)
+#
+# Laptop side. The key is the one tools/local-key-init made (keys/CODENAME/,
+# gitignored, looked up in every worktree of this checkout); only its public
+# half goes to the phone, trusted there alone (pacman-key --lsign-key).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+name=${1:-cheetah}
+[[ $name =~ ^[a-z0-9]+$ ]] || { echo "usage: tools/phone-trust-local-key [CODENAME]" >&2; exit 1; }
+
+asc=
+while read -r w; do
+  [[ -f $w/keys/$name/public.asc ]] && { asc=$w/keys/$name/public.asc; break; }
+done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+[[ -n $asc ]] || { echo "no keys/$name/public.asc in any worktree (run tools/local-key-init $name)" >&2; exit 1; }
+fpr=$(gpg --show-keys --with-colons "$asc" | awk -F: '/^fpr/{print $10; exit}')
+[[ $fpr =~ ^[0-9A-F]{40}$ ]] || { echo "could not read the key's fingerprint from $asc" >&2; exit 1; }
+
+# The phone must be the CODENAME device (device-intrinsic check, AGENTS.md §1).
+compat=$(tools/phone-ssh "tr -d '\\0' </proc/device-tree/compatible")
+[[ $compat == google,gs*-"$name"* ]] || { echo "the phone is not $name ($compat): stopping" >&2; exit 1; }
+
+tools/phone-ssh "set -e
+  t=\$(mktemp); cat >\"\$t\"
+  pacman-key --add \"\$t\" >/dev/null 2>&1; rm -f \"\$t\"
+  pacman-key --lsign-key $fpr >/dev/null 2>&1
+  echo 'trusted the local build key $fpr'
+  omamobile-update check 2>&1 | tail -n 15 || true" < "$asc"

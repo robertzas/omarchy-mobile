@@ -74,6 +74,23 @@ sound card and sensors; no unit failed on this boot, no UFS line, the modem
 came up registered (IMS voice and SMS, data bearer up, pings over `rmnet2`),
 and slot B was marked successful.
 
+## 2026-11-14: the TPU's CP2A/CP3A pair, and the matched A17 stack
+
+- **The TPU ran a mismatched generation pair until today.** The vendor chroot's
+  `SOURCE` is `CP2A.260705.006`; its `libdarwinn_hal.so` is 37,089,408 B and the
+  firmware in `/usr/lib/firmware/updates/google/` was the CP2A image (985,344 B,
+  sha256 `145993a4…`). The owner's CP3A factory image ships a different HAL
+  (33,448,672 B) and a larger firmware (1,039,168 B, sha256 `7ea9100f…`).
+- **The CP3A firmware loads on the mainline driver** [V]: after the swap (a
+  clean reboot with the modem stopped), `power-up ok`, KCI 11 -> 0,
+  `fw_info=b7dc1f6a0000000003000000dd6f2d37`, `transport: ok`, `spent:false`.
+  Keep the CP2A file as `…fw.cp2a`.
+- **The matched CP3A HAL still does not send the setup** [V]: `entry[3]`
+  creates the group, finalizes it `detachable 1` with no mailbox attach, and
+  blocks; no VII element and no gate line. The queue's first slot is the
+  firmware-info reply. The shipped `janeiro.ko` has no setup sender either, so
+  the A17 setup is the Tachyon/GXP path's. [TPU-PLAN](TPU-PLAN.md) P4.
+
 ## 2026-11-14: the release kernel for kernel-2026.11.15 boots, with the modem's sleep series
 
 The kernel that will be tagged `kernel-2026.11.15` is linux-omamobile's
@@ -148,6 +165,93 @@ the same day on this phone: installed from release 2026.11.08, it took
 Omarchy 4.5 and a new boot image from its Updates sheet, the hook wrote and
 read back slot B, and the phone restarted into it.
 
+## 2026-11-12: the TPU core boots; the runtime stops at the VII gate
+
+- TPU U239: U236's bind mount never ran — the chain's `mountpoint -q "$R/dev/binderfs"` found its own binderfs mount and skipped it, so servicemanager (`/dev/vndbinder`) and tachyon are on a superblock the host's `/dev/binderfs` is not; `mount --bind $R/dev/binderfs /mnt/tpufs` reaches the right manager. `tools/tpu-binder-client.c` (glibc, raw binder) gets its transaction delivered but the hand-built parcel fails libbinder's data-header check in 16 layouts; the interface token reads empty. A correct AIDL parcel needs the NDK or a bionic `service` binary, and neither is on the phone.
+
+- TPU U238: `tools/tpu-session.c` calls `TachyonComputeService_create` (x0 out, x1 name) and `createSession` (service, config, ret; all null-checked), pinned by disassembly. Two ABI walls on the first run: the bionic chroot has no glibc loader (glibc client exec fails ENOENT), and a static glibc build cannot dlopen a bionic library (SIGTRAP before its first print). The client must be bionic; the NDK is not on the laptop.
+
+- TPU U237: the ndk binding `com.google.edgetpu.tachyon-ndk.so` exposes `BpComputeService::createSession` and `IComputeServiceDefault`; with `TachyonComputeSession_setupCommandQueue` the session client is a small NDK program.
+
+- TPU U236: the chroot's `/dev/binderfs` was stale (ENXIO); the chain now bind-mounts the host's `/dev/binderfs` into the chroot, and the tachyon service registers (`IComputeService/default`, up 964 s).
+
+- TPU U235 correction 2: the kernel's `BINDER_VERSION` is command 9, the AOSP numbering (the A17 libbinder's too). The command-1 probe was the wrong test; the registration failure is the chroot's device path, not the UAPI numbering.
+
+- TPU U235 corrected: the kernel's `BINDER_VERSION` is `_IOWR('b', 9, ...)` (binder.h:267); the A17 libbinder uses command 1, so the services cannot register. Fix: a kernel binder that accepts the Android numbers, or a matching libbinder.
+
+- TPU U235: the chroot's binder node (507:1) opens but `BINDER_VERSION` is refused EINVAL for both the A17 and alternate numbers; the kernel logs the ioctl. The stock delegate path needs a libbinder matching the kernel's binder UAPI.
+
+- TPU U234: chain-first with a 60 s map hold works end to end (map 0, replay group 0, `0xf000009` for the sync payload). `libedgetpu_tachyon` exposes `CreateComputeSession`/`ComputeSession::Create` — the delegate's session call. The chroot's binder node (wrong 507:1) blocks registration.
+
+- TPU correction: the U232/U233 "session deaths" were not phone resets — `pkill -f edgetpu_app_service`/`pkill -f tachyon-service` matched the `bash -c` running the script itself. The phone stayed up. Kill chain services by pid, not by `-f` pattern.
+
+- TPU U233: with the chain restarted on the fixed binder nodes and the app host stopped, the replay still died with the session (U219 class), no result recorded. The long-held map wake is the next suspect; keep holds short and chain first.
+
+- TPU U232: the chroot's `vndbinder`/`hwbinder` symlinks pointed at a missing `binderfs/vndbinder`; they now point at `binderfs/binder`, the node that registered the tachyon service. The chain restart and replay were cut off by a session death, so the next run must capture the registration and the replay response.
+
+- TPU U231: the Darwinn NNAPI service starts through the chain's launcher, but the services still cannot use `/dev/vndbinder` (binderfs has only `binder`; the chroot's symlinks dangle), and the app host's TPU group blocks the raw replay's `create_group`. Next: real vndbinder/hwbinder nodes and the app host stopped.
+
+- TPU U230: binder was never missing from the kernel (`CONFIG_ANDROID_BINDER_IPC`/`BINDERFS`); binderfs was not mounted. With it mounted, the vendor chain registers the tachyon service and the Darwinn app host, which runs but has no real model signature. The setup still waits for the delegate's `CreateDevice`.
+
+- TPU U229: with the TPU-to-GXP map held, the gate replay still answers `0xf000009`; the payload is only the sync request. The vendor chain's services fail on `/dev/binder`, so stock's delegate host never reaches the tachyon service. Next: binder, or the runtime's setup builder (U5).
+
+- TPU U228: the stock TPU-to-GXP handshake now completes on slot B. The missing pieces were the driver wakelock (0xed1a) and the real group creation (0x4014ed06, 24/12/48/24, flags 0x38) before finalize; with them `map_tpu_mbx_queue` returns 0 and the HAL's watch line no longer carries `0xf000009`. The boot survived. The type-0 command/delegate probe is the next test.
+
+- TPU U227: the stock map handshake now runs; VD alloc and wake are 0, `GXP_MAP_TPU_MBX_QUEUE` answers -EINVAL. Either the gxp node lacks the `tpu-device` link/offset or the client's TPU fd has no device group. The phone reset after the wake (U219 class), so dmesg is unread.
+
+- TPU U226: stock's `GxpCapi_ConnectTpu` is the missing call; its kernel side, `GXP_MAP_TPU_MBX_QUEUE`, maps the TPU's DSP queues into the GXP firmware. `tools/gxp-tpu-connect.c` is built for that; the trial runs lost their output and the three boots reset in the known GXP-client class, so the map's return is unrecorded. The phone is back on slot B.
+
+- **Core 0 boots from the stock 6.1 gxp driver** on the default IOMMU
+  domain (built with `KCFLAGS=-DGXP_USE_DEFAULT_DOMAIN`): `Core 0 is
+  alive!`, `TOP access from core 0 successful!`, and the VD wakelock
+  serves `allocate_vd`/`acquire_wake` end to end (U216, U217).
+- **Load order:** `modprobe janeiro` first (gxp imports
+  `edgetpu_ext_driver_cmd`), then `insmod /root/gxp-stock.ko`; janeiro
+  does not autoload.
+- **The stock runtime works from the phone's vendor chroot**
+  (`/usr/lib/omamobile-vendor/edgetpu/root`). Its `/dev/janeiro` must be a
+  real cdev node: the tachyon runner leaves a regular file there, and a
+  regular file answers `ENOTTY` to every ioctl, which looked like a driver
+  UAPI failure for a day. With a real node, `edgetpu-run` creates the
+  group, sets its eventfd, finalizes and maps its queues, then waits at
+  the firmware's VII setup gate (U218).
+- **A gxp VD client run can reset the phone** (U219): it did once, with no
+  pstore entry. The probe's secure-data warning is a non-fatal `dev_warn`.
+  Run gxp clients only on a fresh boot with the log streamed.
+- `tools/tpu-exec.py`'s chroot-per-process pattern avoids the installed
+  tachyon runner's `LD_PRELOAD` leak, which segfaults host tools.
+- **The full vendor chain sends the VII setup (U220), but it does not
+  take (U221):** on a fresh boot with the repo runner, the HAL path sent a
+  128-byte setup payload at `0xffdff000` and the firmware answered
+  (mailbox IRQ, KCI codes 10 and 21). A direct client then sends the same
+  payload and the firmware answers its graph command "Setup is not done
+  yet received a command of type 0": the type/ordering still needs the
+  stock oracle.
+- **The HAL's type-1 payload still reads as type 0 (U222):** built with
+  `tools/tpu-setup-payload.py` and submitted through `EDGETPU_MAP_BUFFER`,
+  the bytes match the driver's dump and the firmware's ring still says
+  "Setup is not done yet ... type 0". The firmware's schema is not the
+  HAL's, so only the stock boot's setup element can name it.
+- **The GXP start does not set the TPU up (U223):** with core 0 alive
+  (VD 1, wakelock 0, 20 s) a TPU client in the same boot still hits the
+  type-0 gate, so the setup needs the AP's GXP DCI/job, not the firmware's
+  start alone.
+- **The GXP core, the chain and the HAL together still gate (U224):** on a
+  fresh boot the stock gxp module, the vendor chain (servicemanager,
+  power, vendor, tachyon, app) and the HAL ran; the HAL's group finalized
+  and the ring still answered `0xf000009`, with KCI 9/21/10/21 and no VII
+  payload. The detached GXP client's log (`allocate_vd ... -1 (Invalid
+  argument)`) shows the VD was never allocated, so core 0 never started.
+- **The TPU-first order starts the GXP core; the gate still holds (U225):**
+  with `tpu-hold` verified first (`power-up ok` at 9.46 s), the stock gxp
+  module and the VD client reached `Core 0 is alive!` and `TOP access from
+  core 0 successful!` at 13.45 s; the HAL still answered `0xf000009`, and
+  the phone reset at ~42 s (the U219 class). The stock boot is the oracle.
+- **The phone charges only to 50 % by the owner's Omarchy configuration.**
+  On 2026-11-12 the battery read 50 % and `Discharging` with the charger
+  online and about 11 mA drawn. That is the configured limit, not a
+  charger or driver fault: a runbook that asks for "battery above 50 %"
+  means "at the configured limit, charger online" on this phone.
 ## 2026-11-09: power off restarted the phone (the PMIC's WTSR), and the charger boot
 
 On a second Pixel 7 Pro (a release install with `AUTO_WRITE=yes`), not the

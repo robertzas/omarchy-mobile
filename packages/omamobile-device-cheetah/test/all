@@ -53,6 +53,33 @@ grep -q '0x35: 04 -> 06' <<<"$plan" || fail "mark-successful plans one byte (0x3
 cmp -s "$tmp/devinfo" "$tmp/devinfo.orig" || fail "a dry run writes nothing"
 pass "bootctl dry run plans one byte and writes nothing"
 
+# 3.19 is the bootloader on the reference phone (cloudripper-17.0-16466937).
+# Its slot array decodes at the same offsets (U415), so the write still plans
+# exactly byte 0x35; an unknown layout must stay refused.
+python3 - "$tmp/devinfo319" <<'PY'
+import struct, sys
+buf = bytearray(8192)
+buf[0:4] = b"DEVI"
+struct.pack_into("<HH", buf, 4, 3, 19)
+buf[0x30:0x34] = bytes([0, 0x0a, 0, 0])
+buf[0x34:0x38] = bytes([1, 0x04, 0, 0])
+open(sys.argv[1], "wb").write(buf)
+PY
+"$tmp/build/omamobile-bootctl" dump "$tmp/devinfo319" | grep -q 'version: 3.19 (verified layout)' \
+  || fail "bootctl knows the 3.19 layout"
+plan=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo319" b 2>&1 || true)
+grep -q '0x35: 04 -> 06' <<<"$plan" || fail "3.19 mark-successful plans one byte (0x35: 04 -> 06)"
+python3 - "$tmp/devinfo320" <<'PY'
+import struct, sys
+buf = bytearray(8192)
+buf[0:4] = b"DEVI"
+struct.pack_into("<HH", buf, 4, 3, 20)
+open(sys.argv[1], "wb").write(buf)
+PY
+out=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo320" b 2>&1 || true)
+grep -q 'refusing to write' <<<"$out" || fail "an unknown devinfo layout is still refused"
+pass "bootctl accepts 3.19 and still refuses an unknown layout"
+
 # The [omamobile] channel: installed phones follow stable, the file is kept
 # across upgrades (backup=), and a phone that read its own repository keeps
 # reading it after the upgrade that changes the default.
@@ -113,6 +140,13 @@ for f in usr/bin/omamobile-bootctl usr/bin/reboot-to usr/bin/omamobile-boot-succ
          usr/bin/omamobile-wifi-start usr/lib/systemd/system/omamobile-wifi.service usr/lib/modprobe.d/omamobile-wifi.conf; do
   [[ -e $tmp/root/$f ]] || fail "install stages $f"
 done
+# The Edge TPU's driver loads only from omamobile-tpu's stack, after Trusty and
+# GSA: udev must not load it from the device tree first.
+[[ -e $tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf ]] || fail "install stages usr/lib/modprobe.d/omamobile-tpu.conf"
+grep -qx 'blacklist janeiro' "$tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf" \
+  || fail "janeiro is blacklisted so udev cannot race the TPU stack"
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-tpu.service && ! -e $tmp/root/usr/bin/tpu-hold ]] \
+  || fail "the one-power-up-per-boot holder (K1) is gone: omamobile-tpu's stack starts the TPU"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service") == ../omamobile-boot-success.service ]] \
   || fail "the boot-success unit is enabled by a vendor wants link"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-wifi.service") == ../omamobile-wifi.service ]] \

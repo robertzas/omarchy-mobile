@@ -1,0 +1,90 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Static checks: the scripts parse and the unit carries the fields systemd needs.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { echo "FAIL: $*" >&2; exit 1; }
+bash -n install || fail "syntax: install"
+sh -n bin/omamobile-tpu-stack || fail "syntax: omamobile-tpu-stack"
+sh -n stack/tpu-chain-exec.sh || fail "syntax: tpu-chain-exec.sh"
+for f in bin/omamobile-tpu-stack bin/omamobile-tpu-classify bin/omamobile-tpu-compile bin/omamobile-tpu-run bin/omamobile-tpu-selftest stack/tpu-exec.py install; do [ -x "$f" ] || fail "not executable: $f"; done
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+PYTHONPYCACHEPREFIX="$tmp/pycache" python3 -m py_compile \
+  bin/omamobile-tpu-classify bin/omamobile-tpu-compile bin/omamobile-tpu-run \
+  bin/omamobile-tpu-selftest lib/omamobile_tpu/*.py stack/tpu-exec.py \
+  || fail "syntax: python"
+# The Python suites need numpy. A machine without it (CI's container) skips
+# them and says so; makepkg's check() has it as a dependency. OMAMOBILE_TPU_TEST_PYTHON picks another interpreter (a venv).
+py=${OMAMOBILE_TPU_TEST_PYTHON:-python3}
+has() { "$py" -c "import $1" >/dev/null 2>&1; }
+pysuite() { # pysuite FILE MODULES WHAT
+  if ! has "$2"; then echo "skip: $3 (needs python modules $2)"; return 0; fi
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/lib${PYTHONPATH:+:$PYTHONPATH}" \
+    "$py" -m unittest discover -s test -p "$1" || fail "$3"
+}
+pysuite test_tpu.py numpy "compile and run tools"
+pysuite test_classify.py numpy "classify and Coral self-test checks"
+# The stack refuses another phone before it touches a module.
+grep -q 'google,gs201-cheetah' bin/omamobile-tpu-stack || fail "the stack checks the device"
+grep -q 'no power domain (pd_tpu): not supported' bin/omamobile-tpu-stack || fail "the stack refuses a kernel without pd_tpu (K1)"
+if grep -Eq 'sleep [0-9]{2}|tpu-hold' bin/omamobile-tpu-stack stack/tpu-chain-exec.sh; then
+  fail "the stack waits for readiness, not fixed times, and holds no power-up"
+fi
+grep -q '^ExecStart=/usr/bin/omamobile-tpu-stack start$' units/omamobile-tpu-stack.service \
+  || fail "the stack unit brings the stack up"
+grep -q '^RemainAfterExit=yes$' units/omamobile-tpu-stack.service \
+  || fail "the stack unit stays active after its start"
+grep -q '^WantedBy=multi-user.target$' units/omamobile-tpu-stack.service || fail "the stack unit starts at boot"
+grep -q '^After=.*omamobile-aoc.service' units/omamobile-tpu-stack.service \
+  || fail "the stack loads Trusty after the AoC start, which shares it"
+# A provisioned tree takes over with the old tree's /data (the owner's
+# compiled graphs) moved into it.
+a="$tmp/adopt"; mkdir -p "$a/chroot/data/omamobile-tpu" "$a/chroot.new/vendor"
+touch "$a/chroot/data/omamobile-tpu/graph" "$a/chroot.new/.omamobile-tpu-pending"
+(
+  log() { :; }; die() { echo "$*" >&2; exit 1; }
+  eval "$(sed -n '/^adopt() {/,/^}/p' bin/omamobile-tpu-stack)"
+  R="$a/chroot"; adopt
+) || fail "adopt runs"
+[ -e "$a/chroot/vendor" ] && [ -e "$a/chroot/data/omamobile-tpu/graph" ] && [ ! -e "$a/chroot/.omamobile-tpu-pending" ] \
+  && [ ! -e "$a/chroot.new" ] || fail "adopt puts the new tree in place and keeps /data"
+grep -q '^ConditionPathExists=|/var/lib/omamobile-tpu/chroot.new/.omamobile-tpu-pending$' units/omamobile-tpu-stack.service \
+  || fail "the unit starts for a tree that waits to be taken over"
+./install "$tmp/pkg" || fail "staging"
+python_site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+for f in omamobile-tpu-compile omamobile-tpu-run omamobile-tpu-classify; do
+  [ -x "$tmp/pkg/usr/bin/$f" ] || fail "staging: $f"
+done
+grep -q 'SUBSYSTEM=="edgetpu", KERNEL=="janeiro", GROUP="render", MODE="0660"' \
+  "$tmp/pkg/usr/lib/udev/rules.d/70-omamobile-tpu.rules" || fail "staging: the device node's udev rule"
+# The package is the OS's TPU and its tools: no consumer, library or daemon.
+if find "$tmp/pkg" | grep -Eq 'sidecar|frigate|detector'; then fail "no consumers in the package"; fi
+[ -f "$tmp/pkg/usr/lib/systemd/system/omamobile-tpu-stack.service" ] || fail "staging: stack unit"
+[ -x "$tmp/pkg/usr/bin/omamobile-tpu-stack" ] || fail "staging: stack"
+[ -x "$tmp/pkg/usr/bin/omamobile-tpu-selftest" ] || fail "staging: Coral self-test"
+grep -q 'power-domains' bin/omamobile-tpu-stack || fail "the stack knows a pd_tpu kernel powers on demand"
+grep -q 'python-pillow' PKGBUILD || fail "the self-test reads parrot.jpg with Pillow"
+[ -f "$tmp/pkg/usr/lib/omamobile-tpu/tpu-chain-exec.sh" ] || fail "staging: chain"
+[ -f "$tmp/pkg$python_site/omamobile_tpu/tpu.py" ] || fail "staging: tpu module"
+# The stack is enabled by a vendor wants link, as stock's init starts the TPU
+# services; nothing else is.
+wants=$(cd "$tmp/pkg" && find . -path '*.wants/*' | LC_ALL=C sort)
+[ "$wants" = ./usr/lib/systemd/system/multi-user.target.wants/omamobile-tpu-stack.service ] \
+  || fail "the package enables the stack and nothing else: $wants"
+[ "$(readlink "$tmp/pkg/usr/lib/systemd/system/multi-user.target.wants/omamobile-tpu-stack.service")" = ../omamobile-tpu-stack.service ] \
+  || fail "the stack's wants link points at its unit"
+# The chain starts only the vendor service manager, Google's binary unpatched,
+# kills only what its pidfiles name, and waits for binder, not for time.
+if grep -Eq 'pkill|killall|sleep [0-9]+$|sleep [1-9]' stack/tpu-chain-exec.sh; then
+  fail "the chain stops by pidfile and waits for registration"
+fi
+grep -q 'tpu-svcwait' stack/tpu-chain-exec.sh || fail "the chain waits for servicemanager to answer"
+grep -q 'daemon sm /system/bin/servicemanager /dev/vndbinder' stack/tpu-chain-exec.sh || fail "the chain starts vndservicemanager"
+if grep -Eq 'power-service|edgetpu_vendor_service|tachyon-service|dba-service|app_service' stack/tpu-chain-exec.sh; then
+  fail "no client here uses the lazy vendor services or the power HAL: the chain must not start them"
+fi
+grep -q '^ExecStop=/usr/bin/omamobile-tpu-stack stop$' units/omamobile-tpu-stack.service \
+  || fail "the stack unit stops the service manager by its pidfile"
+grep -q 'PIDDIR' stack/tpu-exec.py || fail "tpu-exec.py writes the daemons' pidfiles"
+if ls units | grep -Eq 'gate|status'; then fail "the K1-era reporter units are retired"; fi
+echo "ok - omamobile-tpu"

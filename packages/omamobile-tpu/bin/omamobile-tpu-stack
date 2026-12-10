@@ -1,0 +1,141 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# omamobile-tpu-stack: bring the Edge TPU stack up for this boot, as stock's
+# init does: Trusty, GSA and janeiro (each awaited until it is ready, not for a
+# fixed time) and the vendor service manager in the chroot (tpu-chain-exec.sh).
+# The TPU itself stays off: the kernel powers it up
+# when a client opens it and down when the last one lets go (pd_tpu, the
+# janeiro BLK_TPU save and restore).
+#
+#   omamobile-tpu-stack start    bring up what is missing (idempotent)
+#   omamobile-tpu-stack stop     stop the service manager (the unit's ExecStop)
+#   omamobile-tpu-stack status   read-only
+#
+# It refuses a phone that is not a Pixel 7 Pro, a kernel whose TPU node has no
+# power domain (one power-up per boot, K1: not supported), and a chroot that
+# lacks the vendor files (tools/phone-provision puts them there; none ship
+# here).
+set -u
+R=${OMAMOBILE_TPU_ROOT:-/var/lib/omamobile-tpu/chroot}
+LIB=${OMAMOBILE_TPU_LIB:-/usr/lib/omamobile-tpu}
+SERVER=/vendor/bin/edgetpu-run-iova
+
+log() { echo "omamobile-tpu-stack: $*" >&2; }
+die() { log "$*"; exit 1; }
+loaded() { [ -d "/sys/module/$1" ]; }
+RUN=/run/omamobile-tpu
+# alive NAME: the chain's service NAME runs (its pidfile names a process in the chroot).
+alive() {
+	p=$(cat "$RUN/$1.pid" 2>/dev/null) || return 1
+	[ -n "$p" ] && [ "$(readlink "/proc/$p/root" 2>/dev/null)" = "$R" ]
+}
+
+identity() {
+	compat=$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null)
+	case "$compat" in
+	google,gs201-cheetah*) ;;
+	*) die "not a Pixel 7 Pro (cheetah): '$compat'" ;;
+	esac
+}
+
+# tools/tpu-provision leaves a new tree in chroot.new; take it over before
+# anything is mounted into the old one (at boot, or at a start of the stack).
+# The old tree's /data (compiled graphs, the self-test's files) is the
+# owner's: it moves into the new tree, as stock's /data outlives an update.
+adopt() {
+	new=${R%/*}/chroot.new
+	[ -e "$new/.omamobile-tpu-pending" ] || return 0
+	if grep -c " $R/" /proc/self/mounts >/dev/null; then
+		log "a new tree waits in $new; it takes over at the next boot"
+		return 0
+	fi
+	prev=${R%/*}/chroot.prev-$(date +%Y%m%d-%H%M%S)
+	[ ! -e "$R" ] || mv "$R" "$prev" || die "could not move $R aside"
+	mv "$new" "$R" || die "could not put $new in place"
+	rm -f "$R/.omamobile-tpu-pending"
+	if [ -d "$prev/data" ] && [ ! -e "$R/data" ]; then
+		mv "$prev/data" "$R/data" || log "could not move $prev/data into the new tree"
+	fi
+	log "the provisioned tree is in place (the old one is $prev)"
+}
+
+files() {
+	for f in /vendor/lib64/libedgetpu_util.so /vendor/lib64/libedgetpu_tflite_compiler.so "$SERVER"; do
+		[ -e "$R$f" ] || die "missing $R$f (provision the TPU chroot first)"
+	done
+}
+
+# The kernel cycles the TPU's power domain itself (pd_tpu). The platform
+# device exists from boot, before janeiro is loaded.
+repowerable() {
+	for n in /sys/bus/platform/devices/*.janeiro/of_node; do
+		[ -e "$n/power-domains" ] && return 0
+	done
+	return 1
+}
+
+# await SECONDS TEST...: poll every 0.2 s until TEST succeeds.
+await() {
+	n=$(($1 * 5)); shift
+	while ! "$@" 2>/dev/null; do
+		n=$((n - 1))
+		[ "$n" -gt 0 ] || return 1
+		sleep 0.2
+	done
+}
+
+gsa_bound() {
+	for d in /sys/bus/platform/drivers/google-gsa/*.gsa; do
+		[ -e "$d" ] && return 0
+	done
+	return 1
+}
+
+# The order stock's init and the AoC start use: Trusty (its IPC device means
+# it answers), then GSA (bound to its mailbox), then janeiro, whose probe asks
+# GSA's Trusty hwmgr.tpu for the TPU and ends with the device node.
+modules() {
+	for m in trusty_core trusty_ipc trusty_log trusty_virtio; do
+		loaded "$m" || modprobe "$m" || die "modprobe $m failed"
+	done
+	await 20 test -c /dev/trusty-ipc-dev0 || die "Trusty did not come up (no /dev/trusty-ipc-dev0)"
+	loaded gsa || modprobe gsa || die "modprobe gsa failed"
+	await 10 gsa_bound || die "GSA did not bind"
+	loaded janeiro || modprobe janeiro || die "modprobe janeiro failed"
+	await 20 test -c /dev/janeiro || die "/dev/janeiro did not appear"
+}
+
+chain() {
+	if alive sm; then
+		log "servicemanager already running"
+		return 0
+	fi
+	R="$R" TPU_RUN="$RUN" TPU_EXEC="$LIB/tpu-exec.py" \
+		sh "$LIB/tpu-chain-exec.sh" >&2 || die "the vendor chain failed"
+}
+
+case "${1:-}" in
+start)
+	identity
+	adopt
+	files
+	repowerable || die "this kernel's TPU node has no power domain (pd_tpu): not supported"
+	modules
+	chain
+	log "ready"
+	;;
+status)
+	printf 'modules  %s\n' "$(for m in trusty_core gsa janeiro; do loaded $m && printf '%s ' $m; done)"
+	printf 'power    %s\n' "$(repowerable && echo 'on demand (pd_tpu)' || echo 'no power domain (K1): unsupported')"
+	printf 'binder   %s\n' "$(alive sm && echo 'servicemanager running' || echo stopped)"
+	printf 'device   %s\n' "$(ls -l /dev/janeiro 2>/dev/null | cut -d' ' -f1,3,4 || echo missing)"
+	printf 'runtime  %s\n' "$(cat /sys/bus/platform/devices/*.janeiro/power/runtime_status 2>/dev/null)"
+	;;
+stop)
+	R="$R" TPU_RUN="$RUN" TPU_EXEC="$LIB/tpu-exec.py" sh "$LIB/tpu-chain-exec.sh" stop
+	;;
+*)
+	echo "usage: omamobile-tpu-stack start|stop|status" >&2
+	exit 2
+	;;
+esac

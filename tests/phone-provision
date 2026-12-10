@@ -115,7 +115,7 @@ pass "--fingerprint works from a backup directory with a space in its path"
 # ssh records any call, so a call made before the refusal is caught even
 # if the tool ignores its failure
 : > "$t/factory.zip"
-for o in --fingerprint "--fingerprint --restore-td" --import-home --restore-config --restore-wifi --with-waves --force "--restore $t" "--backup $t"; do
+for o in --fingerprint "--fingerprint --restore-td" --import-home --restore-config --restore-wifi --with-waves --force "--restore $t" "--backup $t" --tpu --tpu-replace; do
   # shellcheck disable=SC2086 # the --restore and --backup cases are two words on purpose
   if out=$(PHONE_SSH=$t/no-ssh tools/phone-provision -d raven --dry-run --work "$t/work" $o "$t/factory.zip" 2>&1); then
     fail "-d raven refuses $o"
@@ -124,7 +124,25 @@ for o in --fingerprint "--fingerprint --restore-td" --import-home --restore-conf
   grep -qF -- "-d raven doesn't support $named" <<<"$out" || { echo "$out"; fail "says it refuses $o"; }
   [[ ! -e $t/ssh.calls ]] || { cat "$t/ssh.calls"; fail "-d raven refuses $o without contacting the phone"; }
 done
-pass "-d raven refuses cheetah's backup and fingerprint options"
+pass "-d raven refuses cheetah's backup, fingerprint and TPU options"
+
+# --tpu (tools/tpu-provision) is opt-in and builds from the factory image:
+# its refusals come before the phone is contacted or tpu-provision runs (a
+# stand-in that records any call)
+printf '#!/bin/bash\necho "tpu-provision called: $*" >> "$T/tpu.calls"\n' > "$t/tpu-stub"
+chmod +x "$t/tpu-stub"
+for case in "--tpu-replace|--tpu-replace goes with --tpu" \
+            "--tpu --skip-extract|not with --skip-extract"; do
+  o=${case%%|*} want=${case#*|}
+  # shellcheck disable=SC2086 # options are several words on purpose
+  if out=$(PHONE_SSH=$t/no-ssh TPU_PROVISION=$t/tpu-stub tools/phone-provision --dry-run --restore "$B" --work "$t/work" \
+           --user alice $o "$t/factory.zip" 2>&1); then
+    fail "refuses $o"
+  fi
+  grep -qF -- "$want" <<<"$out" || { echo "$out"; fail "says why it refuses $o"; }
+  [[ ! -e $t/ssh.calls && ! -e $t/tpu.calls ]] || fail "refuses $o before the phone or tpu-provision"
+done
+pass "--tpu: --tpu-replace alone and --skip-extract are refused before anything runs"
 
 out=$(PHONE_SSH=$t/no-ssh tools/phone-provision --dry-run --skip-extract --restore "$B" --work "$t/work" --user alice 2>&1)
 grep -q 'speaker.conf\|nmconnection\|home.json\|omamobile-fp' <<<"$out" && fail "config, Wi-Fi, home and fingerprint stay opt-in"

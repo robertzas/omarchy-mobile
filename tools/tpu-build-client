@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# tpu-build-client: build tools/edgetpu-run.c, the Edge TPU inference server
+# omamobile-tpu runs, for the vendor chroot.
+#
+#   tools/tpu-build-client [OUT]      (default out/tpu/edgetpu-run-iova)
+#
+# It links against the bionic libc and the stock Edge TPU runtime from an
+# extracted vendor chroot (VENDOR_ROOT, default out/vendor-chroot-edgetpu/root)
+# with the pinned Android clang (tools/fetch-toolchain). Nothing from Google
+# ends up in the binary; it only names the libraries. Copy the result into the
+# phone's chroot as /vendor/bin/edgetpu-run-iova.
+set -eu
+cd -- "$(dirname -- "$0")/.."
+OUT=${1:-out/tpu/edgetpu-run-iova}
+V=${VENDOR_ROOT:-out/vendor-chroot-edgetpu/root}
+CLANG=${CLANG:-$HOME/.cache/omamobile/toolchain/clang-r596125/bin/clang}
+[ -x "$CLANG" ] || { echo "no Android clang at $CLANG (tools/fetch-toolchain)" >&2; exit 1; }
+for f in apex/com.android.runtime/lib64/bionic/libc.so system/lib64/liblog.so \
+	vendor/lib64/libedgetpu_util.so; do
+	[ -e "$V/$f" ] || { echo "missing $V/$f" >&2; exit 1; }
+done
+# The chroot's system/lib64 libc links dangle; link against the runtime APEX copies.
+L=$(mktemp -d)
+trap 'rm -rf "$L"' EXIT
+V=$(realpath "$V")
+for f in libc libm libdl; do ln -s "$V/apex/com.android.runtime/lib64/bionic/$f.so" "$L/"; done
+ln -s "$V/system/lib64/liblog.so" "$V/vendor/lib64/libedgetpu_util.so" "$L/"
+mkdir -p "$(dirname "$OUT")"
+"$CLANG" --target=aarch64-linux-android35 -O2 -ffreestanding -fno-builtin \
+	-fno-stack-protector -fPIE -pie -nostdlib -fuse-ld=lld \
+	-Wl,--dynamic-linker=/system/bin/linker64 -L"$L" -o "$OUT" tools/edgetpu-run.c \
+	-llog -lc -lm -ldl -ledgetpu_util
+if readelf -d "$OUT" | grep -ci textrel >/dev/null; then
+	echo "$OUT has text relocations" >&2
+	exit 1
+fi
+sha256sum "$OUT"
