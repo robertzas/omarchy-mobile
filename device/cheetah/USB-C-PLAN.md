@@ -1174,7 +1174,268 @@ error or i2c timeout on bus 5. **Rollback:** the slot B backup from S1.
   5. Then S2 on the laptop (device mode through TCPM, both orientations,
      `[sink]`), and S5 (load at boot, fold the overlays, device-cheetah bump).
 
-### Resume here (state at 2026-12-06 19:15)
+- **S3b on the unpowered hub (2026-12-06 19:19, over Wi-Fi):** `out-usbhub2` pushed from the
+  laptop and booted B directly (no fastboot landing). `modprobe tcpci_maxim` alone left 5-0025
+  unbound: `regulator-vbus-ext-boost` deferred ("can't get GPIO") because `gpio_max77759` is
+  blacklisted (`omamobile-max77759.conf`, bring-up caution). `modprobe gpio_max77759` (240 s
+  dead-man armed) resolved it: `[source]`, `[host]`, PD, `vbus-ext-boost` enabled, charger
+  offline, battery -575 mA; enumerated at 480M: the hub (214b:7260, two cascaded), RTL8152
+  (`enu1u1`) and the card reader (`sde`). No oops, no xHCI or i2c error. **S3b passes.**
+  Ethernet with the cable in: carrier on, NetworkManager DHCP (default route metric 100 over
+  `enu1u1`), 50 MB over SSH to the wired address: up 9.9 MB/s, down 7.5 MB/s (the RTL8152's
+  100 Mbit/s), 0 errors, still `[source]`.
+  Then straight to the powered G5 dock: try-sink made it `[sink]` (5 V / 3 A, charger online,
+  boost disabled), the dock's DR_SWAP gave `[host]`, the phone took VCONN (as on the hub). On
+  that physical plug-in, xHCI died enumerating the dock hub ("not responding to stop endpoint
+  command ... HC died", 5 s in; TCPM log `logs/usbhub-s3b-*-tcpm-dock.log`). A re-attach by
+  reloading `tcpci_maxim` enumerated everything (dock hub, audio, HID, USB2734 hub with a
+  124 GB flash drive `sde`, RTL8153 `enu1u4` carrier on). **Open:** the HC death on a
+  plug-in, 1 of 2 attaches; a plug-in soak on the dock belongs to S5 (D3-style replugs).
+  **Dock replug soak (2026-12-06 19:51, 5 plug-ins, 15 s out / 15 s in, flipped every other):**
+  power side 5 of 5 right (ended `[sink]`, 5 V / 3 A, DR_SWAP to `[host]`). On 2 of 5 the dock
+  first presented Rd, so the phone attached as source for ~30 ms (`SRC_ATTACHED`, `vbus:=1` from
+  vSafe0V), lost CC, removed VBUS, reached vSafe0V and then attached as sink; the dock's VBUS
+  came ~800 ms after vSafe0V, so no two sources (the Type-C handover), but the phone does feed
+  a dual-role dock briefly on plug-in. USB side: 2 of 5 clean (all 6 devices, Ethernet carrier);
+  1 RTL8153 not enabled (`setup context command completion code 0x11`, `hub failed to enable
+  device, error -22`); 1 without Ethernet in 7 s; 1 ended in `xHCI ... Host System Error` and a
+  wedged controller (`lsusb` hung), recovered by reloading `tcpci_maxim`. Plus the earlier
+  "HC died". The unpowered USB 2 hub never failed. **Suspect:** the SuperSpeed root port (xHCI
+  registers a 10 Gbit/s root hub while dwc3 has only the USB 2 PHY and `maximum-speed =
+  "high-speed"`) against a USB 3 dock; to check against stock's dwc3 quirks (Google's GPL
+  gs201 USB dtsi) and S4. Logs: `logs/usbhub-s3b-*-replug-{dmesg,tcpm}.log`.
+  For S5: `gpio_max77759` must leave the blacklist (the boost's GPIO).
+- **S4 built (2026-12-06 19:58):** overlay `usbc-ss-test.dtso` (dwc3 `phys` = USB 2 + PIPE3,
+  `super-speed-plus`, as gs101's Pixels upstream; the PHY's gs101 PIPE3 init and orientation lane
+  mux are mainline). Image set `~/omamobile-kernel/out-usbhub5` = `out-usbhub2` + that overlay;
+  only `vendor_kernel_boot` differs. Rollback: `out-usbhub2`. PHY supplies are dummies (rails
+  left on by the bootloader assumed; a PLL-lock timeout in dmesg would mean otherwise).
+- **S4 first boot (2026-12-06 19:59, pushed over Wi-Fi on the dock): fail.** `timed out waiting
+  for PLL lock: 0x00000040` at 0.29 s, then `dwc3: failed to enable ep0out`, gadget `wait for
+  SETUP phase timed out`; on the dock with `tcpci_maxim`: xHCI up, nothing enumerated
+  (`usb1-port1: connect-debounce failed`), so the failed PIPE3 PHY takes USB 2 down too.
+  Suspect: the USBDP rails (`vdda-usbdp`, `vddh-usbdp`, all dummies here) off. Next: stock's
+  supplies (Google's GPL gs201 DT), describe them, retry. Wi-Fi is the link meanwhile.
+  Stock: the rails are m LDO8/9/10, shared with USB 2 (so on); the real difference is the
+  reference clock, 19.2 MHz on gs201 (`phy_ref_clock`) against gs101's 26 MHz.
+- **S4b (2026-12-06 20:17):** kernel commit `5fb3f408a` "phy: exynos5-usbdrd: gs201: PIPE3
+  settings for a 19.2 MHz reference clock" (122 PMA writes, extracted by compiling Google's
+  `pma_default_sfr_update_19_2Mhz`/_Gen1/_Gen2 against stub registers; PMU offsets 0x3eb0/0x3eb4
+  match stock). Image set `out-usbhub6`. Push landed in fastboot (the known landing), `fastboot
+  reboot`: boots, **no PLL-lock timeout**, gadget `configured` to the laptop at 480M (no TCPC,
+  so no orientation; SuperSpeed to the laptop not tried yet).
+  On the G5 dock with `tcpci_maxim`: USB 2 side up, the SuperSpeed port stuck in RxDetect with
+  orientation `normal`; **flipped plug (`reverse`): SuperSpeed** — dock USB 3 hubs, a flash drive
+  and the RTL8153 at 5000M, Ethernet link 1000 Mb/s, flash read 182 MB/s (USB 2: 32.6). One
+  `setup address command completion code 0x11` during enumeration, recovered. Cause: the PIPE3
+  lane mux reads the orientation at phy_init (boot, before any report; unknown = reversed).
+- **S4c (2026-12-06 20:31):** kernel commit `03d2b2d6d` "phy: exynos5-usbdrd: redo the PIPE3 lane
+  setup when the orientation changes" (re-runs the PIPE3 init from the orientation switch).
+  Image set `out-usbhub7`; booted (after the fastboot landing), gadget configured at 480M.
+  Dock, orientation `normal`: still RxDetect; flipped (`reverse`): SuperSpeed again.
+- **S4d (debug commit `37617aa0b`, logs the lane choice; `out-usbhub8`):** at the attach the
+  re-init runs ("PIPE3 re-init for orientation 1", lanes for 1 = normal), and SuperSpeed still
+  stays in RxDetect. So physical `normal` fails with both lane settings (boot's unknown =
+  reverse lanes in S4b, normal lanes here), physical `reverse` works. Stock agrees with
+  mainline's mapping (tcpci_max77759 `orientation_switch_set`: NORMAL -> CC1 -> used_phy_port 0,
+  the same lane mux). Open: the dock's cable in that orientation (check the dock on the laptop
+  both ways), or an orientation-dependent stock step not in mainline (DT `tune_param`s).
+  Checked since: the dock gives the laptop SuperSpeed in both orientations (not the dock or its
+  cable); cheetah has no SuperSpeed mux or redriver (only an SBU mux for DP); stock's enable
+  sequence (ctrl_pma_ready, aux off, 19.2 MHz tables, set_pcs, DT RX tunes, lane mux, reset
+  release, lock checks, tune_late, a read-only offset-cal dump) matches ours apart from DT RX EQ
+  tunes and link TX de-emphasis (tune_late). Not yet excluded: the phone's own receptacle pins for
+  that orientation (needs another USB 3 device or cable in both orientations).
+- **S4e (2026-12-06 21:00, same kernel `g37617aa0bdea`, `out-usbhub8`): pass in both
+  orientations.** `tcpci_maxim` loaded with the dock already in (`normal`), then two hot
+  replugs (`reverse`, `normal`), all under a dead-man: each time `[sink]`, `[host]`, the
+  PIPE3 re-init for the reported orientation logged *before* xHCI is added, and the dock's
+  USB 3 hubs, the flash drive and the RTL8153 at 5000M, USB 2 side (audio, billboard) at
+  480M/12M. No HC died / Host System Error in the three attaches. One r8152 descriptor-read
+  timeout (-110) after its config reset in `reverse`, recovered by the next reset; one
+  `setup address` error on the first attach, recovered. `rtl_nic/rtl8153a-3.fw` missing
+  (the driver runs without it). So S4d's `normal` failure is not the receptacle (the same
+  orientation works now); its cause is unknown, possibly the attach order of that run.
+- **S4f (2026-12-06 21:01-21:04): software attach soak, 10 of 10.** Dock left in (`normal`),
+  10 cycles of `modprobe -r tcpci_maxim`, 3 s, `modprobe tcpci_maxim`, 14 s: every cycle
+  4 devices at 5000M (two hubs, flash, RTL8153) and 10 USB 2 interfaces, no HC died / Host
+  System Error. Benign lines only: the missing `rtl8153a-3.fw` each cycle, one r8152
+  `can't set config #1, error -22` (cycle 1) and one `device not accepting address 2`
+  (cycle 9), both recovered within the cycle. Physical replugs in both orientations are
+  still to soak.
+
+### Resume here (state at 2026-12-07 09:11 MST)
+
+- **09:18: PRs opened** on the owner's go: kernel derekross/linux-omamobile#376, repo derekross/omamobile#1315.
+
+- **Phone:** daily kernel `g3c3a57153964` (`wt-usbc-hub` @ `3c3a57153` **with** the TPU fragment, image set
+  `~/omamobile-kernel/out-usbhub10`): TPU self-test ok (median 956 us), tcpci_maxim + gpio_max77759 loaded, charge
+  limit 50, on the laptop. `out-usbhub9` (`gaefcddf7e852`) had **no TPU**: built from this worktree, which lacks the
+  untracked `device/cheetah/kernel.config` fragment (it lives in the rebase worktree); copy it in for a TPU build.
+- Overnight 12-06: the phone ran flat unplugged (sleep targets masked; `omamobile-sleepd` retried a refused suspend
+  every 31 s) and powered off at 23:42; on the cable this morning it waited in fastboot at 11 %. Not this series.
+- **S6 done:** PR kernel `g9536c9556049` phone-smoke 2026-12-07: all required ok (results in the PR branch's plan, S6).
+- **PR branches ready, not pushed** (the push was refused pending the owner's fresh go): repo `cheetah-usbc-hub-pr`
+  rebased on derekross main `3294c18a` (`25d0d303` plan with S6, `9aa54b3b` device-cheetah 0.1.62; pr-check and
+  package test pass; pre-rebase backup branch `cheetah-usbc-hub-pr-prerebase`); kernel `omamobile-usbc-hub-pr`
+  `9536c9556` (merges clean onto `omamobile` `5cf0fc578`, checkpatch --strict ok per commit). Bodies:
+  session scratchpad `kpr-body.md`, `rpr-body.md` (placeholders OMAMOBILE_PR / KERNEL_PR for the cross-links).
+- **Next on the owner's go:** `git push fork omamobile-usbc-hub-pr:omamobile-usbc-hub` (kernel worktree),
+  `git push origin cheetah-usbc-hub-pr:cheetah-usbc-hub` (repo PR worktree), then `gh pr create` against
+  derekross/linux-omamobile `omamobile` and derekross/omamobile `main`, and fill in the cross-links.
+
+### Resume here (state at 2026-12-06 22:24, superseded above)
+
+Owner said go (2026-12-06 ~21:35) for commits, kernel sign-off and PRs. Nothing pushed to GitHub yet.
+
+- **Kernel PR branch:** `omamobile-usbc-hub-pr` in `~/omamobile-kernel/wt-usbc-hub-pr`, 6 commits on
+  `origin/omamobile` `6fae41373` (remote `origin` = derekross; fork remote `fork` = robertzas), signed off
+  (Robert Z) with `Assisted-by: Claude:claude-opus-5-5`, head `9536c9556`. `tools/kernel-pr-check --build
+  --merge` all ok when run in the `omamobile-build:24.04` container (the host lacks `bc`); binding check
+  clean and cheetah `dtbs_check` only the base's framebuffer warning (scratchpad dtschema venv).
+  Build `~/omamobile-kernel/out-usbc-hub-pr` (release `g9536c9556049`), images in its `images/`
+  (initramfs copied from `out-usbc-hub`, same sources).
+- **Repo PR branch:** `cheetah-usbc-hub-pr` in `~/projects/omarchy-mobile-usbhub-pr`, 2 commits on
+  `origin/main` `3d48a7e9`: the squashed USB-C-PLAN commit (LAN addresses replaced by placeholders) and
+  `omamobile-device-cheetah 0.1.62` (TPU PR #1258 also claims 0.1.62). pr-check and the package test pass.
+- **Phone incident 22:03:** the first push of the PR images over USB stalled in `dd` to `boot_b` after
+  5.8 MB: the gadget's NCM bulk-OUT ring had no TRBs queued (phone side), `usb0` up both sides. Killed
+  the push and the phone's dd; rebinding the gadget's UDC (over Wi-Fi) brought USB back; 3 x 200 MB over
+  USB afterwards were clean (not reproduced). Kernel at the time `gaefcddf7e852` with tcpci_maxim bound.
+  Note for the PR: `bin/omamobile push` waits forever on a stalled dd.
+- **22:25:** the Wi-Fi push wrote and verified all five slot B images; it landed in fastboot (the known
+  landing), identity checked (`product=cheetah`, pinned serial), `fastboot reboot`: the phone runs the PR
+  kernel `g9536c9556049` on the laptop, `[sink]` `[device]`, SSH over USB works.
+- **22:27 laptop check on `g9536c9556049`: pass.** tcpci_maxim and gpio_max77759 loaded at boot, orientation
+  `normal`, gadget high-speed, charger online at a 3 A input limit, tcpm-source online, 2 x 200 MB over
+  USB clean. Failed units: omamobile-boot-success (the known devinfo 3.19 refusal) and
+  omamobile-tpu-stack (no TPU in this kernel), both expected. Next: owner moves the phone to the dock.
+- 22:28: kmsg follow over Wi-Fi (1 h) into `logs/usbc/s6-prkernel-20261206/dmesg-follow.log` in the main
+  checkout; the owner was asked to move the phone to the G5 dock (normal), then flip it.
+- 22:31 dock, first plug-in (`reverse`): **pass** (sink/host, 4 SuperSpeed devices, RTL8153 1000 Mb/s,
+  charger 3 A, no xHCI errors):
+```
+source [sink]
+[host] device
+reverse
+4
+7
+ilim=3000000 online=1
+enu1u4 up 1000
+0
+[exit 1]
+```
+- 22:31 dock, flipped (`normal`): **pass** with one recovered error: `xhci-hcd: ERROR: unexpected setup
+  address command completion code 0x11` (parameter error) at the first address of the RTL8153 (2-1.4); the
+  retry enumerated it at SuperSpeed and the link came up at 1000 Mb/s three seconds later. 4 SuperSpeed
+  devices, charger 3 A, no HC died. Readings 3 s after plug-in (Ethernet still coming up):
+```
+source [sink]
+[host] device
+normal
+4
+7
+ilim=3000000 online=1
+enu1u4 down -1
+1
+[stderr]
+
+Shell cwd was reset to /home/robertzas/projects/omarchy-mobile-rebase
+```
+- **22:20:** push re-run over Wi-Fi (`OMAMOBILE_SSH_HOST=root@<phone Wi-Fi address>`), log in the session
+  scratchpad `push2.log` (gone after reboot). **If its result is unknown: before any reboot, check
+  `boot_b` against `out-usbc-hub-pr/images/boot.img` by sha256 (boot_b may be half-written).** If the
+  phone landed in fastboot: identity check (`product=cheetah`, pinned serial), `fastboot reboot`.
+- **Next:** on `g9536c9556049`: laptop `[sink]` `[device]` + SSH over USB + a big transfer; owner moves the
+  phone: G5 dock both orientations, unpowered hub, replugs; `tools/phone-smoke`; then push the daily
+  `out-usbhub9` back (has TPU + charge limit; owner's limit 45/50); then push both branches to the
+  robertzas forks and open PRs against derekross/omamobile (main) and derekross/linux-omamobile
+  (omamobile), bodies with the CONTRIBUTING template, test evidence and merge order (either order works:
+  without the dts change neither driver binds).
+
+- 22:32 unpowered USB 2 hub: **pass** (`[source]` `[host]`, `vbus-ext-boost` enabled, charger and
+  tcpm-source offline, USB 2 side: a hub with an RTL8152/3 (r8152) and a nested hub with a card reader (`sdf`, empty) at 480M;
+  the flash drive (13fe:6400) enumerated on the SuperSpeed bus at 5000M as `sde`, so USB 3 also runs while
+  the phone sources VBUS; 100 MB direct read: Shell cwd was reset to /home/robertzas/projects/omarchy-mobile-rebase).
+  The xHCI line below is the dock's, from 15:31:
+```
+[source] sink
+[host] device
+normal
+vbus-ext-boost
+boost=enabled
+chg=0 src=0
+5
+sde   usb    115.4G
+sdf   usb        0B
+[Sun Dec  6 15:31:44 2026] xhci-hcd xhci-hcd.4.auto: ERROR: unexpected setup address command completion code 0x11.
+[stderr]
+
+Shell cwd was reset to /home/robertzas/projects/omarchy-mobile-rebase
+```
+
+- **22:33-22:35 replug soak on `g9536c9556049`: pass.** Unpowered hub: 3 replugs, each turned over, all
+  re-enumerated (USB 3 flash drive at 5000M, the USB 2 side at 480M). G5 dock: 3 replugs, each turned over,
+  each re-enumerated its SuperSpeed hub and USB 2 devices; the plugs were 4-5 s apart, before the RTL8153
+  (about 5 s after attach) came up; on the last, left in place, it enumerated at SuperSpeed and the link came
+  up at 1000 Mb/s. No xHCI errors in the whole soak (only the one recovered 0x11 at 15:31), no HC died, no
+  tcpm errors, no oops. Log: `logs/usbc/s6-prkernel-20261206/dmesg-follow.log`. Next: phone-smoke.
+
+### S5 built (2026-12-06 21:12), not yet on the phone
+
+- Kernel `omamobile-usbc-hub`: DEBUG commit dropped (backup branch
+  `omamobile-usbc-hub-s4-debug`); `aefcddf7e` folds the tcpm/role/hub/host/ss overlays into
+  `gs201-cheetah.dts` (port controller on, dual role try-sink, 5 V / 900 mA source PDO, one
+  5 V / 3 A sink PDO, orientation and role graphs, dwc3 `otg` + USB 3 PHY,
+  `super-speed-plus`, the boost regulator on). Unsigned. Release `gaefcddf7e852`.
+- Image set `~/omamobile-kernel/out-usbhub9` (links to `out-usbc-hub`), no usbc overlays.
+  Rollback: `out-usbhub8`.
+- device-cheetah 0.1.62 (uncommitted): `tcpci_maxim` and `gpio_max77759` out of the blacklist
+  (the conf file kept, comments only), test inverted. The rescue watcher stays: it exits once
+  a Type-C driver owns the chip. The new conf is already copied to the phone's
+  `/usr/lib/modprobe.d`.
+- **S5 boot on the laptop (2026-12-06 21:28): pass.** Push landed in fastboot (the known
+  landing; `product=cheetah`, `fastboot reboot`), SSH over USB 20 s later. Release
+  `gaefcddf7e852`; `tcpci_maxim` and `gpio_max77759` loaded at boot; `[sink]`, `[device]`,
+  orientation `normal`, gadget `configured` (high-speed), `tcpm-source-psy` online, charger
+  input limit 3 A; no PLL-lock timeout; the rescue watcher exited (TCPC owns the chip).
+  Before the push: after the dead-man unloaded `tcpci_maxim`, the laptop link stayed down
+  (rescue had exited, VBUS valid followed the gone orientation): restarted the rescue, set
+  `force_vbus_valid`, role `device` over Wi-Fi. A dead-man that unloads `tcpci_maxim` must
+  also restart `omamobile-usb-rescue`.
+- **S5 on the dock and the unpowered hub (2026-12-06 21:30): pass.** G5 dock `normal`, then
+  flipped `reverse`: `[sink]` `[host]`, 4 devices at 5000M and 10 USB 2 interfaces each time,
+  charger input limit 3 A, RTL8153 1000 Mb/s (link up a few seconds after the flip), no xHCI
+  errors. Unpowered USB 2.0 hub (214b:7260) with a flash drive and the hub's own devices:
+  `[source]` `[host]`, `vbus-ext-boost` enabled, charger and tcpm-source offline, all
+  enumerated at 480M (the hub is USB 2 only), the disks as `sde`/`sdf` after UFS.
+- 2026-12-06 21:33: the dts commit amended for checkpatch (a 106-column comment line
+  rewrapped, comment only): `aefcddf7e` is now `3c3a57153`; checkpatch `--strict` leaves only
+  the missing human sign-off on all six commits. The phone still runs `gaefcddf7e852`
+  (same DTB contents).
+- Was next: phone on the laptop, push `out-usbhub9` (modem inactive), fastboot landing then
+  `fastboot reboot`; check `[sink]` `[device]` and SSH over USB, then the dock both ways,
+  then the unpowered hub, then physical replugs.
+
+### Resume here (state at 2026-12-06 20:55)
+
+- **Phone:** cheetah on the HP G5 dock or unplugged, Wi-Fi `root@10.0.0.151`; kernel
+  `g37617aa0bdea` (`omamobile-usbc-hub` @ `37617aa0b`, the top commit is the DEBUG log, drop it
+  before any PR) with the S4 DTB; slot B = `~/omamobile-kernel/out-usbhub8/images`. `tcpci_maxim`
+  unloaded (blacklisted at boot; load with `modprobe gpio_max77759; modprobe tcpci_maxim` under a
+  dead-man). Every push lands in fastboot (retry 1): identity check, `fastboot reboot`.
+- **Works:** USB 2 host on an unpowered hub (phone sources VBUS) and on the powered dock; USB 3
+  (5 Gbit/s, flash 182 MB/s, RTL8153 1000 Mb/s) on the dock in the `reverse` orientation.
+- **Open:** (1) S4d's `normal` RxDetect did not recur in S4e (both orientations pass);
+  a replug soak in both orientations must show whether it comes back; (2) the dock's USB 2
+  enumeration errors on plug-in (HC died / Host System Error, before S4; re-test with S4);
+  (3) S5: `gpio_max77759` and `tcpci_maxim` out of the blacklist, overlays into the dts,
+  replug soaks, then commits/PRs on the owner's go.
+- **Kernel commits (no sign-off):** `5fb3f408a` gs201 19.2 MHz PIPE3 tunes; `03d2b2d6d` re-init
+  PIPE3 on orientation change; `37617aa0b` DEBUG. Google sources in the session scratchpad
+  (`usbdp-src/`) are gone after a reboot; URLs in the commits.
+
+### Resume here (state at 2026-12-06 19:15, superseded by the S3b result above)
 
 - **Phone:** on the HP G5 dock, Wi-Fi only (`OMAMOBILE_SSH_HOST=root@10.0.0.151`;
   wired `enu1u4` 10.0.0.152), kernel `g705027e1986a` + S1 DTB, `tcpci_maxim` loaded by
