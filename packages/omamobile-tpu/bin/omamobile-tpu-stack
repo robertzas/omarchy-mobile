@@ -1,0 +1,125 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# omamobile-tpu-stack: bring the Edge TPU stack up for this boot, in the order
+# proven on hardware (device/cheetah/TPU-STATUS.md, D4/D5):
+#   trusty_core, trusty_ipc, trusty_log, trusty_virtio (one by one), 30 s,
+#   gsa, 5 s, janeiro, 30 s; then the vendor services in the chroot and
+#   tpu-hold, which takes the boot's one TPU power-up (K1) and keeps it.
+# It also compiles the detector graph once (CPU only, no power-up).
+#
+#   omamobile-tpu-stack start    bring up what is missing (idempotent)
+#   omamobile-tpu-stack status   read-only
+#
+# It refuses a boot whose power-up is already spent (a second power-up wedges
+# the PSM), a phone that is not a Pixel 7 Pro, and a chroot that lacks the
+# vendor files (tools/phone-provision puts them there; none ship here).
+set -u
+R=${OMAMOBILE_TPU_ROOT:-/var/lib/omamobile-tpu/chroot}
+LIB=${OMAMOBILE_TPU_LIB:-/usr/lib/omamobile-tpu}
+RUN=/run/omamobile
+MARK=$RUN/tpu-powered
+MODEL=${OMAMOBILE_TPU_MODEL:-/vendor/etc/detect_raw.tflite}
+GRAPH=${OMAMOBILE_TPU_GRAPH:-/data/omamobile-tpu/detect-raw.dgc0}
+COMPILER=${OMAMOBILE_TPU_COMPILER:-/vendor/bin/tpu-compile-a14}
+SERVER=/vendor/bin/edgetpu-run-iova
+
+log() { echo "omamobile-tpu-stack: $*" >&2; }
+die() { log "$*"; exit 1; }
+loaded() { [ -d "/sys/module/$1" ]; }
+held() { pgrep -x tpu-hold >/dev/null 2>&1; }
+running() { pgrep -f "$1" >/dev/null 2>&1; }
+
+identity() {
+	compat=$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null)
+	case "$compat" in
+	google,gs201-cheetah*) ;;
+	*) die "not a Pixel 7 Pro (cheetah): '$compat'" ;;
+	esac
+}
+
+files() {
+	for f in /vendor/lib64/libedgetpu_util.so "$SERVER" "$MODEL"; do
+		[ -e "$R$f" ] || die "missing $R$f (provision the TPU chroot first)"
+	done
+}
+
+# A power-up this boot that tpu-hold does not hold is spent.
+spent() {
+	held && return 1
+	[ -e "$MARK" ] && return 0
+	dmesg 2>/dev/null | grep -c 'janeiro.*Powering up' >/dev/null && return 0
+	journalctl -k -b 0 -q --no-pager 2>/dev/null | grep -c 'janeiro.*Powering up' >/dev/null
+}
+
+modules() {
+	new=0
+	for m in trusty_core trusty_ipc trusty_log trusty_virtio; do
+		loaded "$m" && continue
+		modprobe "$m" || die "modprobe $m failed"
+		new=1
+	done
+	[ "$new" = 1 ] && { log "trusty loaded; waiting 30 s"; sleep 30; }
+	if ! loaded gsa; then
+		modprobe gsa || die "modprobe gsa failed"
+		sleep 5
+	fi
+	if ! loaded janeiro; then
+		modprobe janeiro || die "modprobe janeiro failed"
+		log "janeiro loaded; waiting 30 s"
+		sleep 30
+	fi
+	i=0
+	while [ ! -e /dev/janeiro ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	[ -e /dev/janeiro ] || die "/dev/janeiro did not appear"
+}
+
+chain() {
+	if held && running vendor.google.edgetpu_vendor_service; then
+		log "vendor service and tpu-hold already running"
+		return 0
+	fi
+	mkdir -p "$RUN"
+	R="$R" NO_APP=1 TPU_EXEC="$LIB/tpu-exec.py" TPU_HOLD="$LIB/tpu-hold" \
+		sh "$LIB/tpu-chain-exec.sh" >&2 || die "the vendor chain failed"
+	held || die "tpu-hold is not running (see /tmp/hold.log)"
+	: >"$MARK"
+	grep -c 'wakelock -> 0' /tmp/hold.log >/dev/null || die "tpu-hold did not take the wakelock"
+}
+
+compile() {
+	sum=$(sha256sum "$R$MODEL" | cut -d' ' -f1)
+	if [ -s "$R$GRAPH" ] && [ "$(cat "$R$GRAPH.source" 2>/dev/null)" = "$sum" ]; then
+		return 0
+	fi
+	mkdir -p "$(dirname "$R$GRAPH")"
+	log "compiling $MODEL (CPU only)"
+	R="$R" TPU_UID=0 TPU_GID=0 TPU_TIMEOUT=300 python3 "$LIB/tpu-exec.py" run \
+		"$COMPILER" "$MODEL" "$GRAPH" >&2 || die "compile failed"
+	[ -s "$R$GRAPH" ] || die "the compiler wrote no graph"
+	echo "$sum" >"$R$GRAPH.source"
+}
+
+case "${1:-}" in
+start)
+	identity
+	files
+	if spent; then
+		die "this boot's TPU power-up is spent and not held; reboot to use the TPU"
+	fi
+	modules
+	chain
+	compile
+	log "ready: graph $GRAPH"
+	;;
+status)
+	printf 'modules  %s\n' "$(for m in trusty_core gsa janeiro; do loaded $m && printf '%s ' $m; done)"
+	printf 'hold     %s\n' "$(held && echo running || echo stopped)"
+	printf 'vendor   %s\n' "$(running vendor.google.edgetpu_vendor_service && echo running || echo stopped)"
+	printf 'spent    %s\n' "$(spent && echo yes || echo no)"
+	printf 'graph    %s\n' "$([ -s "$R$GRAPH" ] && echo "$GRAPH" || echo missing)"
+	;;
+*)
+	echo "usage: omamobile-tpu-stack start|status" >&2
+	exit 2
+	;;
+esac

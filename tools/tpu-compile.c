@@ -12,11 +12,11 @@
 // compiler's own mmap at 0x9c5d74):
 //   int CompileTfliteFlatbuffer2(int model_fd, size_t model_size,
 //                                const char *options, uint32_t options_size,
-//                                uint32_t uid, uint32_t *out_size,
-//                                void **out_data, char **out_error);
+//                                uint32_t uid, int *out_fd,
+//                                size_t *out_size, char **out_error);
 // The model is passed as an open file descriptor: the compiler mmaps it
-// (PROT_READ, MAP_SHARED). The compiler frees the output with
-// LibEdgetpuTfliteCompilerFree.
+// (PROT_READ, MAP_SHARED). A successful call returns an owned output FD and
+// its byte count; neither output is a pointer to dereference. Close the FD.
 typedef unsigned long size_t;
 typedef long ssize_t;
 
@@ -151,8 +151,43 @@ static int spill(const char *path, const char *buf, unsigned long size) {
   return done == size ? 0 : -1;
 }
 
-// The compiler writes the real graph to its uid cache, not to the
-// library's out_data pointer. The cache entry is:
+static int spill_output_fd(int fd, unsigned long size,
+                           const char *out_path) {
+  unsigned long done = 0;
+  char *buf;
+
+  if (size < 8 || size > (64UL << 20)) return -1;
+  if (lseek(fd, 0, 0) != 0) return -1;
+  buf = (char *)malloc(size);
+  if (!buf) return -1;
+  while (done < size) {
+    long n = read(fd, buf + done, size - done);
+
+    if (n <= 0) break;
+    done += n;
+  }
+  if (done != size) {
+    free(buf);
+    return -1;
+  }
+  if (!((buf[4] == 'D' && buf[5] == 'G' && buf[6] == 'C' && buf[7] == '0') ||
+        (buf[4] == 'D' && buf[5] == 'W' && buf[6] == 'S' && buf[7] == '0') ||
+        (buf[4] == 'D' && buf[5] == 'W' && buf[6] == 'N' && buf[7] == '1'))) {
+    free(buf);
+    return -1;
+  }
+  if (spill(out_path, buf, size) != 0) {
+    free(buf);
+    return -1;
+  }
+  put("output FD graph ");
+  putdec((long)size);
+  put(" bytes\n");
+  free(buf);
+  return 0;
+}
+
+// Fallback for older compiler behavior. The cache entry is:
 //   u32 header_len (little endian), header[header_len], graph[graph_len]
 // The protobuf header carries graph_len in field 5, but the entry's remaining
 // bytes are exactly the graph, so the graph starts at 4 + header_len.
@@ -226,18 +261,25 @@ static int spill_cache_graph(const char *out_path) {
 }
 
 // The compiler asks the property service which SoC it runs on; a chroot has
-// none. The vendor runtime expects the Pixel 7 generation's ID.
+// none. Default to cheetah, and require an explicit override for another
+// vendor's configuration so the target is visible in the experiment log.
 int __system_property_get(const char *name, char *value) {
   static const char key[] = "ro.board.platform";
-  static const char val[] = "gs201";
+  static const char fallback[] = "gs201";
+  const char *val = getenv("TPU_BOARD_PLATFORM");
   int i = 0;
 
+  if (!val || !val[0]) val = fallback;
   while (key[i] && name[i] == key[i]) i++;
   if (key[i] || name[i]) {
     value[0] = 0;
     return 0;
   }
-  for (i = 0; val[i]; i++) value[i] = val[i];
+  for (i = 0; val[i] && i < 31; i++) value[i] = val[i];
+  if (val[i]) {
+    value[0] = 0;
+    return 0;
+  }
   value[i] = 0;
   return i;
 }
@@ -429,18 +471,21 @@ int ashmem_unpin_region(int fd, size_t offset, size_t len) {
 }
 
 typedef int (*compile_fn)(int, unsigned long, const char *, unsigned,
-                          unsigned, unsigned *, void **, char **);
+                           unsigned, int *, unsigned long *, char **);
 typedef void (*free_fn)(void *);
 
 int main(int argc, char **argv) {
   const char *model_path;
   const char *out_path;
   const char *opt_path;
+  const char *compiler_path = getenv("COMPILER");
+  const int compiler_override = compiler_path && compiler_path[0];
   unsigned long model_size, opt_size = 0;
   int model_fd;
   char *opts = 0;
-  unsigned out_size = 0;
-  void *out = 0;
+  int out_fd = -1;
+  unsigned long out_size = 0;
+  int spill_rc;
   char *err = 0;
   char *msg = 0;
   void *h;
@@ -451,6 +496,11 @@ int main(int argc, char **argv) {
   int rc;
 
   put("tpu-compile\n");
+  if (getenv("TPU_BOARD_PLATFORM")) {
+    put("board platform ");
+    put(getenv("TPU_BOARD_PLATFORM"));
+    put("\n");
+  }
   if (argc < 3) {
     put("usage: tpu-compile MODEL OUT [OPTIONS]\n");
     return 2;
@@ -477,6 +527,8 @@ int main(int argc, char **argv) {
       opts = (char *)malloc(opt_size);
       if (!opts || slurp(opt_path, opts, opt_size)) {
         put("options read failed\n");
+        free(opts);
+        close(model_fd);
         return 1;
       }
     }
@@ -487,8 +539,6 @@ int main(int argc, char **argv) {
   }
 
   {
-    const char *compiler_path = getenv("COMPILER");
-
     if (!compiler_path || !compiler_path[0])
       compiler_path = "/vendor/lib64/libedgetpu_tflite_compiler.so";
     put("compiler ");
@@ -500,6 +550,8 @@ int main(int argc, char **argv) {
     put("dlopen: ");
     put(dlerror() ? dlerror() : "?");
     put("\n");
+    free(opts);
+    close(model_fd);
     return 1;
   }
   compile = (compile_fn)dlsym(h, "CompileTfliteFlatbuffer2");
@@ -509,7 +561,11 @@ int main(int argc, char **argv) {
   put(" free=");
   puthex((unsigned long)release);
   put("\n");
-  if (!compile) return 1;
+  if (!compile) {
+    free(opts);
+    close(model_fd);
+    return 1;
+  }
 
   // The compiler asks its static DirectoryRegistry for a config by the
   // runtime version, in two places: the cache key (ldr w20, [x0, #0x50] at
@@ -517,17 +573,40 @@ int main(int argc, char **argv) {
   // plain TFLite model carries no version, so both ask for v1 and miss; this
   // build ships only v5 (the janeiro config at 0x3f41050, selected by version
   // 14). Force both loads to 14 for this run.
-  if (getenv("COMPILER") && getenv("COMPILER")[0]) {
-    put("compiler override: tegu-only version patches skipped\n");
+  const char *cp3a_profile = getenv("COMPILER_CP3A_HUSKY");
+
+  if (compiler_override &&
+      cp3a_profile &&
+      cp3a_profile[0] == '1' &&
+      (cp3a_profile[1] == 0 ||
+       (cp3a_profile[1] == '4' &&
+        cp3a_profile[2] == 0) ||
+       (cp3a_profile[1] == '6' &&
+        cp3a_profile[2] == 0))) {
+    unsigned char *base = (unsigned char *)compile - 0x899194;
+    unsigned version = cp3a_profile[1] == '6' ? 16 : 14;
+
+    // Pixel 8 CP3A (changelist 930075800): the same two version sources
+    // are ldr w20,[x0,#0x50] at 0x8999fc and ldr w0,[x21,#0x8] at
+    // 0x8a53ec. Version 14 maps to cheetah v5; 16 maps to Pixel 8 v6.
+    put("CP3A runtime version ");
+    putdec(version);
+    put("\n");
+    patch_insn(base, 0x8999fc, 0xb9405014,
+               0x52800000 | (version << 5) | 20, "CP3A cache version");
+    patch_insn(base, 0x8a53ec, 0xb9400aa0,
+               0x52800000 | (version << 5), "CP3A config version");
+  } else if (compiler_override) {
+    put("compiler override: version patches skipped\n");
   } else {
     unsigned char *base = (unsigned char *)compile - 0xc0871c;
     patch_insn(base, 0xc08f98, 0xb9405014, 0x528001d4, "cache version");
     patch_insn(base, 0xc14cc0, 0xb9400aa0, 0x528001c0, "config version");
   }
 
-  // The vendor compiler caches by uid, not by model. A stale _1000 entry
-  // returns a 66-byte cache artifact at an unmapped address (TPU-PLAN U251),
-  // which looks like success to the raw API. Drop the entry first.
+  // The vendor compiler caches by uid, not by model. Drop a stale _1000
+  // entry and its checksum so this invocation cannot reuse another model's
+  // cache entry (TPU-PLAN U251).
   if (unlink("/data/vendor/edgetpu/cache/_1000") == 0)
     put("dropped stale cache _1000\n");
   unlink("/data/vendor/edgetpu/cache/_1000_checksum");
@@ -536,13 +615,13 @@ int main(int argc, char **argv) {
   putdec((long)opt_size);
   put(" option bytes)...\n");
   rc = compile(model_fd, model_size, opts, (unsigned)opt_size, 1000,
-               &out_size, &out, &err);
+                &out_fd, &out_size, &err);
   put("rc ");
   putdec(rc);
+  put(" out_fd ");
+  putdec(out_fd);
   put(" out_size ");
   putdec((long)out_size);
-  put(" out ");
-  puthex((unsigned long)out);
   put(" err ");
   puthex((unsigned long)err);
   put("\n");
@@ -551,24 +630,37 @@ int main(int argc, char **argv) {
     put(err);
     put("\n");
   }
-  // A compiled graph is much larger than this. A 66-byte value is the
-  // cache artifact, not a model, and its pointer is not safe to dereference.
-  // The API's out_data is not the graph: a cold compile returns a small
-  // result (55 bytes in U253) whose pointer is not mapped. The real graph is
-  // in the uid cache entry, so never dereference out.
+  // Read the owned output FD directly. If it is not a readable graph
+  // container, fall back to the older cache extraction before closing it.
   if (rc == 0) {
-    if (out_size < 1024)
-      put("API returned a small result; reading the cache entry\n");
-    if (spill_cache_graph(out_path) == 0) {
+    if (out_fd < 0) {
+      put("compile returned no output FD\n");
+      free(err);
+      close(model_fd);
+      free(opts);
+      return 1;
+    }
+    spill_rc = spill_output_fd(out_fd, out_size, out_path);
+    if (spill_rc != 0) {
+      put("output FD is not a readable graph; trying the cache entry\n");
+      spill_rc = spill_cache_graph(out_path);
+    }
+    close(out_fd);
+    out_fd = -1;
+    if (spill_rc == 0) {
       put("wrote ");
       put(out_path);
       put("\n");
     } else {
       put("no DGC0/DWS0/DWN1 graph in the cache entry\n");
+      free(err);
+      close(model_fd);
+      free(opts);
       return 1;
     }
   }
   free(err);
+  if (out_fd >= 0) close(out_fd);
   close(model_fd);
   free(opts);
   (void)msg;

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU stack for this boot: modules in the proven order, the vendor
+# services in the chroot and tpu-hold, which holds the boot's one TPU power-up.
+# Its processes stay in this unit, so restarting the detector never drops the
+# power-up; stopping this unit does, and the TPU then needs a reboot (K1).
+# Not enabled by the package; omamobile-tpu-detector pulls it in.
+[Unit]
+Description=Omarchy Mobile Edge TPU stack (modules, vendor services, power hold)
+ConditionPathExists=/var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-iova
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-tpu-stack start
+TimeoutStartSec=300

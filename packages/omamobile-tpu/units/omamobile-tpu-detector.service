@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU object detector (SSD MobileNet backbone on the TPU, SSD
+# post-processing on the CPU) behind the ZMQ sidecar Frigate's omamobile_tpu
+# detector talks to. Not enabled by the package: it loads the TPU modules and
+# takes the boot's one power-up, so enabling it is the owner's call
+# (systemctl enable --now omamobile-tpu-detector).
+[Unit]
+Description=Omarchy Mobile Edge TPU object detector
+ConditionPathExists=/var/lib/omamobile-tpu/chroot/vendor/bin/edgetpu-run-iova
+ConditionPathExists=/var/lib/omamobile-tpu/models/ssd-post.json
+Requires=omamobile-tpu-stack.service
+After=omamobile-tpu-stack.service multi-user.target
+
+[Service]
+Type=simple
+# The mid and big cores (A76, X1). Each request wakes this process and the
+# server after a TPU wait; on the little cores at their idle clock the round
+# trip was 34 ms, here 11.5 ms (TPU-STATUS D8). The server inherits it.
+CPUAffinity=4-7
+RuntimeDirectory=omamobile
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/omamobile-tpu-sidecar --backend tpu --model /data/omamobile-tpu/detect-raw.dgc0 --server-log /run/omamobile/tpu-server.log
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

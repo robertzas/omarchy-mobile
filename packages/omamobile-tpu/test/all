@@ -6,10 +6,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n install || fail "syntax: install"
 sh -n bin/omamobile-tpu || fail "syntax: omamobile-tpu"
+sh -n bin/omamobile-tpu-stack || fail "syntax: omamobile-tpu-stack"
+sh -n stack/tpu-chain-exec.sh || fail "syntax: tpu-chain-exec.sh"
 grep -q '^ExecStart=/usr/bin/omamobile-tpu status --json$' units/omamobile-tpu-status.service \
   || fail "the unit runs the reporter"
 grep -q '^\[Service\]$' units/omamobile-tpu-status.service || fail "the unit has a [Service]"
-for f in bin/omamobile-tpu install; do [ -x "$f" ] || fail "not executable: $f"; done
+for f in bin/omamobile-tpu bin/omamobile-tpu-sidecar bin/omamobile-tpu-stack stack/tpu-exec.py install; do [ -x "$f" ] || fail "not executable: $f"; done
 grep -q 'for a in "\$@"' bin/omamobile-tpu || fail "the reporter finds --json among its arguments"
 grep -q '^WantedBy=multi-user.target$' units/omamobile-tpu-status.service || fail "the unit is enable-able"
 grep -q '^ExecStartPre=/usr/bin/sleep 10$' units/omamobile-tpu-status.service || fail "the unit waits for the module"
@@ -38,4 +40,48 @@ grep -q '^SuccessExitStatus=3$' units/omamobile-tpu-selftest.service \
 out=$(TPU_DEBUGFS=$tmp PATH=$PWD/bin:$PATH omamobile-tpu selftest --json 2>/dev/null || true)
 printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["rc"] in (1,3), d' \
   || fail "the JSON self-test is not one parseable record"
+PYTHONPYCACHEPREFIX="$tmp/pycache" python3 -m py_compile \
+  bin/omamobile-tpu-sidecar frigate/omamobile_tpu.py lib/omamobile_tpu/*.py stack/tpu-exec.py \
+  || fail "syntax: detector sidecar"
+# The Python suites need the package's runtime modules (numpy, pyzmq) and,
+# for the Frigate adapter, pydantic. A machine without them (CI's container)
+# skips the suite and says so; makepkg's check() has them as depends and
+# checkdepends. OMAMOBILE_TPU_TEST_PYTHON picks another interpreter (a venv).
+py=${OMAMOBILE_TPU_TEST_PYTHON:-python3}
+has() { "$py" -c "import $1" >/dev/null 2>&1; }
+pysuite() { # pysuite FILE MODULES WHAT
+  if ! has "$2"; then echo "skip: $3 (needs python modules $2)"; return 0; fi
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/lib${PYTHONPATH:+:$PYTHONPATH}" \
+    "$py" -m unittest discover -s test -p "$1" || fail "$3"
+}
+pysuite test_frigate_sidecar.py numpy,pydantic,zmq "detector sidecar protocol/Frigate tests"
+pysuite test_tpu_backend.py numpy "SSD post-processing and TPU backend tests"
+# The stack refuses another phone before it touches a module.
+grep -q 'google,gs201-cheetah' bin/omamobile-tpu-stack || fail "the stack checks the device"
+grep -q 'power-up is spent' bin/omamobile-tpu-stack || fail "the stack refuses a spent boot"
+grep -q '^ExecStart=/usr/bin/omamobile-tpu-stack start$' units/omamobile-tpu-stack.service \
+  || fail "the stack unit brings the stack up"
+grep -q '^RemainAfterExit=yes$' units/omamobile-tpu-stack.service \
+  || fail "the stack unit keeps tpu-hold alive after start"
+grep -q '^Requires=omamobile-tpu-stack.service$' units/omamobile-tpu-detector.service \
+  || fail "the detector needs the stack"
+if grep -q 'omamobile-tpu-stack start' units/omamobile-tpu-detector.service; then
+  fail "the detector must not own the stack's processes (a restart would drop the power-up)"
+fi
+grep -q -- '--backend tpu' units/omamobile-tpu-detector.service || fail "the detector unit runs the TPU backend"
+./install "$tmp/pkg" || fail "staging: detector sidecar"
+python_site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+[ -x "$tmp/pkg/usr/bin/omamobile-tpu-sidecar" ] || fail "staging: sidecar launcher"
+[ -f "$tmp/pkg$python_site/omamobile_tpu/protocol.py" ] || fail "staging: protocol module"
+[ -f "$tmp/pkg/usr/lib/omamobile-tpu/frigate/detectors/plugins/omamobile_tpu.py" ] \
+  || fail "staging: Frigate adapter"
+[ -f "$tmp/pkg/usr/lib/systemd/system/omamobile-tpu-detector.service" ] || fail "staging: detector unit"
+[ -f "$tmp/pkg/usr/lib/systemd/system/omamobile-tpu-stack.service" ] || fail "staging: stack unit"
+[ -x "$tmp/pkg/usr/bin/omamobile-tpu-stack" ] || fail "staging: stack"
+[ -f "$tmp/pkg/usr/lib/omamobile-tpu/tpu-chain-exec.sh" ] || fail "staging: chain"
+[ -f "$tmp/pkg$python_site/omamobile_tpu/tpu.py" ] || fail "staging: TPU backend"
+# Nothing is enabled by the package: the detector takes the boot's power-up.
+if find "$tmp/pkg" -path '*.wants*' | grep -c . >/dev/null; then
+  fail "the package must not enable a unit"
+fi
 echo "ok - omamobile-tpu"

@@ -8,6 +8,56 @@ are newest-first in the status section and U-number order in the log.
 
 ---
 
+### 2026-12-01 (rev 264-265): real memfd allocation/mmap; breakpoint lifecycle correction
+
+- Rev264 proved model_fd real memfd FD23 with successful mmap and options_fd real memfd FD24. The stock memfd selection works. No request submission, DGD0, registration or inference occurred.
+- Duplicate resuming temporary post-call breakpoints then stopped capture before options mmap. Rev265 explicitly deletes one dynamic post-call point on first hit, with no property or allocator change. Consecutive-allocation controls and fresh execution review precede another cold capture. CP2A and cleanup/disarm pass; boot 97e9fd60… is spent. See `logs/tpu/rev264-result.txt`.
+
+### 2026-11-29 (rev 254): genuine physical setup response 0 and service READY
+
+- The reviewed direct transport substituted original 0xffeff000 with physical 0x82eb6000 and independently read the exact stock 128-byte request through pidfd_getfd. Kernel CQ names 0x82eb6000/0x80 and RQ is `0f000000`; setup completed and service READY followed. Error 9 is solved as payload transport. The request hash b84481aa… is consistent across private artifacts.
+- The cold chain did not reach DGD0 because the client could not link `libneuralnetworks.so`; no registration or inference occurred. Next is a client-only stock NNAPI APEX path correction. CP2A is restored and the recovery boot is clean. See `logs/tpu/rev254-result.txt`.
+
+### 2026-11-29 (rev 247-rev248): exact sync semantics established, CPU request lifetime is the next blocker
+
+- Rev247 proved the genuine CPU link `/dmabuf:system` and observed sync flags 7 before stopping. Rev248 corrected the UAPI to END|RW and advanced to the finalized request read, where GDB could no longer access recorded pointer 0xfffff7dfc000. The setup transport had reached original 0xffeff000 -> physical 0x82fee000. No element was published in either boot and no VII response occurred.
+- Rev248 cleanup restored CP2A, removed mounts/holders, verified watchdog disarm and preserved NV/modem/fingerprint/AoC state. `logs/tpu/rev248-result.txt` binds evidence. Further cold boots pause until offline mmap/munmap and command-buffer ownership analysis supplies a valid finalized request source and fresh review.
+
+### 2026-11-29 (rev 246): physical substitution reached, publication stopped by procfd spelling
+
+- One independently reviewed cold capture ran. KCI and OPEN_DEVICE passed; setup scratch and original payload IOVA matched rev244. The debugger substituted physical page 0x8307e000, then rejected the genuine CPU dma-buf link `/dmabuf:system` before final payload copy, END|WRITE, queue verification or doorbell publication. No VII response or error 9 occurred, so this is not a firmware result.
+- CP2A is restored, cleanup/NV/modem/fingerprint/AoC checks passed, watchdog disarm verified, and no same-boot retry occurred. `logs/tpu/rev246-result.txt` binds evidence and hashes. Rev247 accepts both exact dma-buf link spellings only, with fresh review and cold boot; registration and inference remain prohibited.
+
+### 2026-11-29 (rev 245): guarded setup reaches firmware, returns error 9
+
+- The complete continuation ledger is `logs/tpu/rev245-context-handoff.txt`; the pasteable prompt is `logs/tpu/rev245-new-context-prompt.txt`. The phone is at CP2A with all TPU/Trusty/GSA modules absent, no mounts and no active watchdog. No model execution or Frigate detector exists.
+- Rev243/rev244 reached guarded type-5 setup submission to firmware. Full Trusty and bare Janeiro probe work; stock HAL/service initialization, `+0x08`, compiler loop fork and `+0x18` open pass. `tpu-hold` fixed `No more mailboxes available`. The current failure is `Sync VII command failed, error_code=9` at `H+0x133241c` before direct DGD0 capture.
+- Next work is evidence-based analysis of the guarded setup/KCI negotiation, then rebuild and fresh exact review before a cold boot. Do not retry blindly, force capabilities, synthesize DGD0, or proceed into public registration. If startup does not return within five minutes, check for fastboot and issue `fastboot reboot` only after proving `product=cheetah` with the privately pinned serial; no flash or slot change.
+
+### 2026-11-26 (rev 222): watchdog candidate persisted; owner requested stop
+
+- The owner requested all state needed for a new context and a detailed continuation prompt, then a stop. Use `logs/tpu/rev222-new-context-prompt.txt`; the complete ledger is `logs/tpu/rev222-implementation-handoff.txt`.
+- No rev222 phone command, firmware change, cold cycle, service, debugger, capture, registration, scalar output, inference, benchmark or acceptance run occurred. No commit, stage, push or separate-worktree operation occurred; unrelated work remains preserved.
+- The original four CP3A sources are unchanged. Only the unreviewed watchdog candidate was added and passes `sh -n`. Capture.gdb and run.sh remain absent, the full build has not run, and no final runbook or independent execution GO exists. Rev222 preserves exact symbol/guard clarifications and unreviewed integration notes for the next implementation session.
+
+### 2026-11-25 (rev 221): implementation handoff persisted before stopping
+
+- The owner requested continued work through a fully functional TPU and necessary flashing of the actual Pixel 7 Pro, then requested this new-context handoff and stop. Use `logs/tpu/rev221-new-context-prompt.txt`; the complete ledger and exact offline measurements are in `logs/tpu/rev221-implementation-handoff.txt`.
+- No rev220/rev221 phone command, firmware change, cold cycle, service, debugger, capture, registration, scalar output, inference, benchmark or acceptance run occurred. The three missing helpers were not created, the full build was not run, and no final runbook or independent execution GO exists.
+- The original four CP3A sources and all unrelated dirty/untracked work remain preserved. Rev221 records exact service/HAL opcodes, mountpoint/binder findings and unreviewed implementation notes so a new context can finish the helpers, offline validation and exact-artifact review before any phone operation.
+
+### 2026-11-25 (rev 220): implementation state persisted for a new context
+
+- Current handoff is `logs/tpu/rev220-implementation-state.txt`, with pasteable instructions in `logs/tpu/rev220-new-context-prompt.txt`. No rev220 phone command, firmware change, cold boot, service, capture, registration, inference or acceptance run occurred.
+- Exact CP3A system/vendor/runtime/NNAPI/statsd payloads and manifest pass. Payload self-test rejects the genuine empty DGD0 and direct/embedded mismatch. Client and property shim pass real-NDK syntax checks. Client hash `11c7a284cae39fd4130cdfe85f21ea156c0e9eeac4a2ce0412f9c695cd042d87`; props `b2de29edd3bf9e24fe30e6e8660a51c80fa2b4f1fbac99f1d4304149e433d004`; payload `f5e53cc178a181a142e589d3d718f5322d80203edabfff9df998d3305cb93fdf`; build `2a1c0902479fad0206e361cf0b5bf51982ac0f98f8ac1b208716808a9cd38a4a`.
+- `tools/tpu-cp3a-capture.gdb`, `tools/tpu-cp3a-run.sh` and `tools/tpu-cp3a-watchdog.sh` are not yet created; full build, final manifest/runbook and independent execution GO remain. Finish offline helpers/review before any phone command. Empty or mismatched DGD0 is a genuine negative, never registration.
+
+### 2026-11-24 (rev 219): verified cold NNAPI producer justifies capture-only design
+
+- Exact review (`logs/tpu/rev219-cp3a-nnapi-producer-analysis.txt`) proves a model-derived DGD0 builder in CP3A cold NNAPI prepareModel. Correct chain reaches normal mode-zero H+0x1c856a0 and H+0x1de5090 through compiler virtual H+0x153a358/H+0x1547b30; the initial cache-path chain was rejected. NnapiModelInfo remains separate and public optional model info is disengaged.
+- Capture gates: direct DGD0 at H+0x1de52a0 (sp+0xd8 pointer, sp+0xc8 length, cold LR load_bias+0x1c859bc), common DGC0 at H+0x1538fc0 with cold LR H+0x153a494, and stop before H+0x13334fc. Empty/invalid output aborts without registration; static capability is not runtime proof.
+- Rev218 closes direct traditional type-3 empty-DGD0 registration but verifies internal type-5 setup. Proper NNAPI lifecycle supplies device ownership without Tachyon/GXP. Both initial inconsistent artifact tables were superseded by exact reviewed hashes. Next is offline capture-only runbook implementation/review; no phone operation or inference occurred.
+
 ### 2026-11-24 (rev 217): expanded factory-reset authorization and intrinsic identity requirement
 
 - Owner explicitly permits flashing, resetting and factory resetting the actual Pixel 7 Pro, including factory-reset data loss and stock/NV/slot-state consequences (`logs/tpu/rev217-identity-and-factory-reset-authorization.txt`). Calibration/NV destruction, permanent-brick risk and wrong-device operations remain prohibited. No factory reset has run.
@@ -20570,3 +20620,73 @@ The number of mapped buffers is not the blocker.
   Any on-device TPU-open experiment will be treated as first-power-up, logged,
   and followed by modem-stop/reboot only if needed and appropriate. No model or
   inference claimed.
+
+
+## D1-D4 (2026-12-02): the SSD backbone on the TPU, 300 frames, accuracy equal to CPU
+
+Kernel `7.3.0-rc6-omamobile-push1-g982e599c9996-dirty`, stock CP2A HAL/util/firmware 895567958.
+- Mini-graph provenance settled offline: `4e4ec8fc…` = `mini-fc-u8.tflite` (U253); "expected 6" is `[37,0,0,1]`.
+- `detect_raw.tflite` compiled on the phone (CPU only) -> `82809098…`, identical to the old "stock-large" graph.
+- D1 (99223d31): registered, then SIGSEGV: `Graph_GetInput/OutputTensor` take an out pointer and return status. Fixed.
+- D2 (c561176a): 3 frames x 10, 30/30, mean 3.91 ms; detections identical to CPU on 3/3 frames.
+- D3 (81be136f): with `tpu-hold`; second client process in the same boot ran 30/30 (K1 solved by the hold);
+  client 1 failed at frame 176: its extra wakelock kept util's idle release from closing the context, and util's
+  re-sent setup was refused ("Setup is already done", error 9).
+- D4 (681df0f1): `TPU_NO_CLIENT_WAKELOCK=1`: 300/300 frames, mean 4.70 ms; identical detections on 300/300 frames;
+  mAP50 0.29999 / recall50 0.300, equal to the CPU reference, accuracy gates pass. Second client 30/30.
+Evidence: `logs/tpu/claude-20261202-sysmmu/d{1,2,3,4}*`. Detail: TPU-STATUS.md "Current state".
+
+
+## D5 (2026-12-02): the detector as a packaged service; soak and three cold boots
+
+- `edgetpu-run` serve mode (fd 3/4 framed protocol), `tools/tpu-build-client` (reproducible `d1d1bfe6…`).
+- numpy SSD post-processing bit-exact to `post20.tflite` on 300/300 frames; assets from `tools/tpu-detector-assets.py`.
+- `omamobile_tpu.tpu` backend + `spawn.py`; sidecar `--backend tpu`; units `omamobile-tpu-stack` (oneshot,
+  holds the chain/tpu-hold) and `omamobile-tpu-detector` (not enabled).
+- Boot 681df0f1: backend 300/300 identical to D4; ZMQ end to end 300/300; 30-minute soak at 10 fps:
+  18,000 requests, 0 mismatches, 0 errors, max 56 °C.
+- Cold boots 170f7dde, 8aac1427, 01be53ab: stack up in 79-80 s, 300/300 identical, a detector restart kept
+  tpu-hold and served 300/300 again, no IOMMU fault or oops.
+- Found before the reboots: running the chain from the detector's ExecStartPre would put tpu-hold in the
+  detector's cgroup, so a restart would spend the power-up; split into the stack unit.
+- Phone got python-numpy 2.5.5 / python-pyzmq 27.3.0 (+blas/cblas/lapack) from Arch Linux ARM via the laptop
+  (no phone network; `[omamobile]` key unknown to pacman).
+Evidence: `logs/tpu/claude-20261202-sysmmu/d5/`. Detail: TPU-STATUS.md "Current state".
+
+
+## D6 (2026-12-02): installed through pacman; cold boot from the package
+
+- `omamobile-tpu` 0.1.17 built on the phone (`makepkg -f --nodeps`, Frigate suite skipped: no pydantic) and
+  installed with `pacman -U` against a pacman.conf without `[omamobile]` (its database is signed by key
+  `5260322A…`, unknown to the phone and absent from `omamobile-keyring` 20261026; not imported).
+- Cold boot b78c57c3: `systemctl start omamobile-tpu-detector`, stack 79 s, 300/300 identical; restart kept
+  tpu-hold, 300/300 again; 0 IOMMU faults, 0 oops.
+- `test/all` skips a Python suite whose modules are missing (CI); a venv with pyzmq runs all 45 tests.
+- Fastboot gate: the serial is now pinned in the gitignored `omamobile.local.conf`.
+Evidence: `logs/tpu/claude-20261202-sysmmu/d6/`.
+
+
+## D7 (2026-12-02): reproducible provisioning, tested on cold boots
+
+- extract-vendor-chroot edgetpu profile (176 files from CP2A), shims/compiler/server rebuilt from source (NDK clang; tpu-compile needs --export-dynamic), detect_raw.tflite reproduced from the public model, assets with --max-detections 20, new tools/tpu-provision.
+- Provisioned on boot 4534bc3c (186 files checked on the phone, firmware unchanged, old chroot kept): 300/300, restart 300/300, but the power HAL died at start: the props stub answered "1" for vendor.powerhal.config (the old chroot had a vendor/etc/1 copy of powerhint.json). Stub fixed; boots 1eae0873 and 21aada0d: 300/300 twice each, power HAL up.
+- Power HAL logs ~8.8 KB/s for ever (absent vendor_sched/devfreq nodes, thermal HAL lookups) into /tmp: tpu-exec.py LOG_MAX (RLIMIT_FSIZE), chain caps pw.log and smsys.log at 2 MiB; omamobile-tpu 0.1.18. Boot 3414c015: 300/300 twice, log stopped at 2,097,152 B, HAL alive, 300/300 after the cap.
+Evidence: `logs/tpu/claude-20261202-sysmmu/d7/`. Detail: TPU-STATUS.md "Current state".
+
+
+## D7-D8 (2026-12-02): provisioning hook; latency 34 -> 12 ms
+
+- `tools/phone-provision --tpu MODEL.zip [--tpu-replace]` runs `tools/tpu-provision` (dry run: `--build-only`,
+  no phone read). Refusals tested in `tests/phone-provision`. A real dry run with the CP2A zip and stand-in NV
+  sums built the same tree (186 files, firmware `52c1cccd…`). `packages/omamobile-tpu/README.md` added.
+- The owner chose not to commit yet.
+- Latency profile on boot 3414c015 (`logs/tpu/claude-20261202-sysmmu/d8/profile.txt`): server Submit+Wait
+  4.3 ms, `raw()` 8.9 ms, `infer()` 28 ms in the executor thread, client 33-36 ms. SSD post 2 ms warm vs
+  10.6 ms after a TPU wait on the same outputs. Pinning sidecar+server to cores 4-7: 11.5 ms.
+- `ssd.py` block NMS (96 candidates, float32 IoU matrix, row-loop continuation): 300/300 equal to the old
+  code on TPU outputs and to the CPU reference; unit test at blocks 1/7/64/96.
+- 0.1.19 (`CPUAffinity=4-7` + block NMS) installed with pacman: 300/300 twice at 12.9/13.4 ms mean.
+  Reboot (identity gate in Linux and fastboot, one fastboot pass) to boot a346eee8: pkgboot 300/300 at
+  11.9 ms, restart 300/300 at 12.6 ms, hold kept, 0 faults.
+- `/root/pkgboot.sh`'s `pacman -Q` hung at the `[omamobile]` key import prompt; killed, key not imported;
+  the script now reads `/var/lib/pacman/local`.

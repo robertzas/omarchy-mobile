@@ -1,6 +1,122 @@
 <!-- SPDX-License-Identifier: MIT -->
 # TPU / NPU plan: the Edge TPU (Janeiro / Abrolhos) on cheetah (gs201)
 
+> **2026-12-02:** the context-IOMMU root cause is found and fixed in the worktree; see [TPU-STATUS.md](TPU-STATUS.md). Sections below predate it.
+
+## Goal (set 2026-12-02 by the owner): a like-stock TPU, working 100 %, then a clean PR into main
+
+"Like-stock" means the Edge TPU behaves under Omamobile the way it does under stock Android on the
+same phone. Every gate below passes on the final code before anything is proposed for main.
+
+| gate | like stock means | state (2026-12-02) |
+| --- | --- | --- |
+| S1 runtime power | the TPU powers up on demand and down when idle, any number of times per boot: `pd_tpu` as a genpd with the DTZPC save/restore stock's `exynos-pd` does, the driver's `pm_runtime` calls as stock; no K1 refusal and no `tpu-hold` | **open**: K1 (one power-up per boot), `tpu-hold` keeps it on for the boot |
+| S2 boot | systemd starts the stack at boot like stock's init (services up, TPU off until a client); nothing by hand after `phone-provision --tpu`; a reboot boots (no fastboot landing) | open: units not enabled, stack ~80 s, every reboot lands in fastboot once |
+| S3 client API | any Edge-TPU-compiled TFLite model through one documented path (library or daemon), several clients at once, CPU fallback; the Frigate detector is one consumer | partial: one model (SSD) through the detector service |
+| S4 stock parts unmodified | Google's binaries run unpatched where stock runs them unpatched; shims minimal and documented; kernel without bring-up prints, debug paths or experiment-only config (SELinux for R96) | open: power HAL IStats patch, VII setup rewrite parameter, verbose prints, SELinux in omamobile.config |
+| S5 suspend | s2idle with the stack up; the TPU works after every wake | not tested |
+| S6 parity | latency and accuracy against stock Android on this phone (approved slot-A runbook); thermal limits through `tpu-thermal` | accuracy = CPU reference; stock not measured |
+| S7 reliability | 30-min soak, 3 cold boots, 1000 power-down/up cycles, all on the final code | soak and cold boots pass on the held-power design only |
+
+Then the PR, split as the project takes it: the kernel series on `linux-omamobile` (upstream-style
+commits, the owner signs off, `tools/kernel-pr-check`), and one `omamobile` PR from `main`
+(`omamobile-tpu`, provisioning, device-cheetah, a condensed plan; no bring-up logs, no identifiers or
+Google files; `tools/pr-check` and `tests/packages` pass). Order: S1, S2, S4, S5, S3, S6, S7, PR.
+
+## Acceptance status (2026-12-02, D6)
+
+| gate | status | evidence |
+| --- | --- | --- |
+| scalar smoke (mini FC, "6") | pass, 7/7 bit-exact (F8) | `logs/tpu/claude-20261202-sysmmu/f8-client.log` |
+| real model, raw backbone on TPU + CPU post-processing | pass, identical detections (D2, D4) | `d2-compare.txt`, `d4-compare.txt` |
+| 300-input corpus, accuracy gates | pass, mAP50 0.29999 / recall50 0.300 = CPU (D4) | `d4/accuracy-tpu-full300.json` |
+| ten or more correct invocations | pass (300 per client, several clients per boot) | D4, D5 |
+| packaged service path | pass: `omamobile-tpu` 0.1.17 installed by pacman, `systemctl start omamobile-tpu-detector` on a cold boot, 300/300 twice (D6) | `d6/pkgboot-1.txt` |
+| 30-minute soak | pass: 18,000 requests, 0 mismatches, 0 errors (D5) | `d5/soak-30min.jsonl` |
+| three cold-boot passes | pass: 3/3, 300/300 each, restart keeps the power-up (D5) | `d5/coldboot-{1,2,3}.txt` |
+| stock Android parity | not started (needs an approved slot-A runbook) | - |
+
+Remaining work is in TPU-STATUS.md "Next steps (from D6)": provisioning, a real Frigate, latency,
+kernel print cleanup and publication, boot-success, the phone's `[omamobile]` key, stock parity.
+
+## R30 by-buffer status (2026-12-02): direct HAL buffer registration is the remaining reviewed-route candidate
+
+CP4A.261105.040.A1 was downloaded with owner consent and does not reopen NNAPI: HAL/util selectors still return zero and all 27 parsed stock DGD0 payloads are empty (`logs/tpu/cp4a-offline-verdict.txt`). The full CP3A scan likewise found no alternate provider and 21/21 empty DGD0 payloads (`rev267-stock-inventory.txt`). No model-only, selector or registration capture is justified.
+
+The GXP C API accepts dynamically loaded ELF libraries, not DWS0, so it is not an immediate standalone-model shortcut. Mainline GXP is only a skeleton; the matching CP4A stock boot set remains only a fallback (`logs/tpu/cp4a-stock-kernel-route.txt`). FreeTPU builds 4/4 tests but is G5-only; its external-buffer assumptions do not directly apply to Janeiro.
+
+The remaining lead is `DarwinnApi2_VirtualDevice_RegisterGraphByBuffer`, which takes a real standalone DGC0 through an opaque mapped buffer without an external model-info argument. Public Apache-2.0 source uses this exact ABI, and CP2A R30 was planned but never actually ran (`logs/tpu/r30-bybuffer-evidence.txt`). A new `halcall buffer MODEL` client is built with replicated options and mock coverage: source `78e73a34…`, binary `498b5423…`, mini DGC0 `4e4ec8fc…`. Independent route adjudication and an exact CP2A runtime/runbook are in progress. No registration, inference, stock boot or new phone operation is authorized yet.
+
+## Rev 267 status (2026-12-02): worker chain reaches direct DGD0, but it is an empty header; producer analysis required
+
+Local GDB 18.1 reproduces rev266's exact second-fork failure: command-level `continue` handles the first fork, then outer `run` returns at the second fork before its Python handler. Rev267 removes command-level `continue` from catchpoint commands and resumes catchpoint stops in a bounded outer loop, selecting a live inferior after an exit. The replacement handles both forks, reaches the worker gate and completes all three inferiors normally. Capture `598c74cc…` and manifest `6f1cecaa…` pass the complete mocked suite, full build/staging, static/missing-input and scoped gates. Offline evidence: `logs/tpu/rev267-validation.txt`, `rev267-fork-original.log`, `rev267-fork-resume.log` and `rev267-controls.log`. `rev267-execution-review.txt` gave independent GO for exactly one new cold pre-registration capture. That capture ran once (`logs/tpu/rev267-result.txt`): the explicit resume driver handled the second fork, worker/compiler/builder gates passed, and H+0x1de52a0 produced a 36-byte DGD0 header. The strict parser correctly rejected it as unpopulated before copy completion; no worker output, common DGC0, registration or inference occurred. CP2A readback and complete cleanup/disarm passed; boot dabc984a… is spent.
+
+`logs/tpu/rev267-producer-resolution.txt` resolves the buffer lifecycle and call-result ownership: A0 is after this builder's finalization/verifier, and its result is the exact DGC0 selected for common registration. Later builders cannot repair it, and output_fd correctly comes later. This is a genuine empty selected graph, not an early/wrong capture. No rev268 capture of the same FC model, A0/C8 gate move or alternate-LR experiment is justified. Historical rev216/rev218 show cheetah's traditional selector 0 and closed empty traditional route. `logs/tpu/rev267-selector-verdict.txt` completes the selector review: the known provider is constant zero and App/GXP/Tachyon startup cannot repair it. Only two offline leads remain: a distinct stock provider in the full CP3A images, or proof of model-dependent registration-record emission. No same-FC capture, selector-1 runbook or public traditional registration is justified. Preserve the working breakpoint/resume fixes.
+
+## Rev 266 status (2026-12-02): both service memfds mmap; second-fork capture stop needs offline analysis
+
+Rev265's self-delete-in-stop is reproduced as host GDB SIGSEGV 3/3 with local GDB 18.1, matching the phone failure class and GDB's documented prohibition on modifying breakpoints inside `stop()`. Rev266 instead installs one ordinary persistent post-call breakpoint in `install_hal_gates`; no handler creates, deletes or modifies a breakpoint. Capture `5b060203…` and manifest `1f0630f5…` pass the complete mocked suite (one object/three hits/zero modifications), repeated real-GDB persistent and fail-closed negative controls, full build/staging, inferior-free static/missing-input checks and the scoped branch gate. Offline evidence: `logs/tpu/rev266-host-gdb-validation.txt`, `rev266-controls.log` and `rev266-runbook.txt`. `rev266-execution-review.txt` gave independent GO for exactly one new cold pre-registration capture. That capture has now run once (`logs/tpu/rev266-result.txt`): persistent breakpoint behavior passed, model_fd/options_fd both allocated and mmap succeeded, and compiler submission/loop/pre-worker gates passed. The second genuine request-worker fork then returned control from GDB without capture success, before worker output or DGD0. CP2A readback and complete cleanup/disarm passed; boot dd5d8469… is spent. Keep the persistent breakpoint unchanged and stop phone experiments pending multi-inferior fork reproduction, controls and fresh exact execution GO.
+
+A separate offline first-scalar client now builds and passes 22 API/arithmetic/negative controls (`logs/tpu/rev266-scalar-offline.txt`). It requires input {37,0,0,1} and output 6, but explicitly has no hardware execution evidence or runtime GO. It can be used only after populated DGD0 and a separate registration/execution design and review.
+
+## Rev 264-265 status (2026-12-02): rev265 reached model_fd, then host GDB segfaulted; offline analysis required
+
+`logs/tpu/rev264-result.txt` is authoritative for rev264. Rev264 proved real model_fd memfd allocation/mmap and options_fd allocation. The valid options FD then triggered a duplicate dynamic post-call breakpoint and capture stopped before mmap. No request submission, DGD0, registration or inference occurred. Boot 97e9fd60… is spent and archived.
+
+Rev265 does not change properties, allocator behavior or producer/DGD0 gates. It replaces the resuming temporary post-call breakpoint with one ordinary point explicitly deleted on first hit. Capture `822753b1…` and 19-file manifest `dedfcc36…` now pass the complete mocked controls (including three consecutive allocations and duplicate-stop rejection), full build/staging, real inferior-free GDB static validation, missing-input controls, shell/diff checks and `tools/pr-check origin/cheetah-tpu-accel`. Evidence: `logs/tpu/rev265-offline-validation.txt`, `rev265-controls.log` and `rev265-runbook.txt`. `rev265-execution-review.txt` gave independent GO for exactly one new cold, pre-registration capture with those hashes. That capture has now run once and failed closed: `logs/tpu/rev265-result.txt` records setup and genuine model_fd FD23, then host GDB SIGSEGV after the first one-shot return handler, before model mmap or any options/worker allocation. No request submission, DGD0, registration or inference occurred. CP2A readback and complete cleanup/disarm passed; boot 9a64c713… is spent. Stop phone experiments pending a no-device GDB reproduction, a minimal reviewed lifecycle correction, complete controls and fresh exact execution GO.
+
+2026-12-02 read-only revalidation (`logs/tpu/rev265-live-baseline.txt`) confirmed the phone is still on spent boot 97e9fd60…, with no capture mount, holder or watchdog and all six protected NV partitions matching the backup. The installed firmware is actually CP3A `7ea9100f…`, contradicting rev264's cleanup sentence that CP2A was restored; the execution review must account for this live-state discrepancy. The active phone payload remains rev264 and no candidate quarantine or activation exists. The default pr-check's historical model/pycache findings are documented in `rev265-runtime-tests.txt`; the scoped rev265 branch gate passes. The TPU package's 33 sidecar/protocol tests also pass in an isolated workspace test environment, which is not hardware inference evidence.
+
+## Rev 254 status (2026-11-29): guarded type-5 setup completes with response 0
+
+`logs/tpu/rev254-result.txt` is authoritative. The stock request was independently read through pidfd_getfd, copied unchanged to physical 0x82eb6000, and the exact CQ/RQ returned `0f000000`. Guarded setup completed and service READY was reached, resolving error 9 as physical transport, not KCI API negotiation. No DGD0 or inference occurred: the client could not link stock `libneuralnetworks.so` from the mounted NNAPI APEX. Next is a client-only stock APEX library-path correction, fresh review and cold boot. CP2A is restored and the recovery boot is clean.
+
+## Rev 248 status (2026-11-29): finalized-request CPU pointer is not readable at END|RW
+
+`logs/tpu/rev248-result.txt` is authoritative, with rev247/rev246 results. Three one-capture cold boots advanced through setup transport substitution and genuine CPU dma-buf discovery, then stopped respectively on `/dmabuf:system`, stock flags 7, and an unreadable recorded CPU pointer at final request read. Rev248's corrected END|RW gate passed, but 0xfffff7dfc000 could not be read. No setup element was published in any revision; no error-9 response, service READY, DGD0, registration or inference occurred.
+
+Stop capture iterations. Offline work must trace mmap/munmap and command-buffer ownership around H+0x137eabc/H+0x13810ec and establish a valid finalized stock request source before a newly reviewed boot. CP2A is restored, no mounts/holders/watchdog remain, and the spent boot's modules stay loaded. The pre-doorbell physical-address/size gate remains mandatory.
+
+## Rev 246 status (2026-11-29): capture stopped before publication on dma-buf link spelling
+
+`logs/tpu/rev246-result.txt` is the complete result. The reviewed physical-transport delta allocated page 0x8307e000 for original IOVA 0xffeff000, then stopped before finalization or doorbell publication because Android names the genuine CPU dma-buf link `/dmabuf:system`, not `/dev/dma_heap/system`. No type-5 request, error-9 response, service READY, DGD0 or inference occurred. CP2A is restored, mounts/holders/watchdog are clear, NV passed, and the boot is spent with modules still loaded.
+
+Rev247 may change only that source check to accept both exact link spellings, then must rebuild, revalidate and pass fresh exact-artifact review before another cold boot. The error-9 transport hypothesis remains open; do not claim a fix until the actual queue descriptor and response are captured. No same-boot retry or public registration.
+
+## Rev 245 status (2026-11-29): complete handoff; guarded setup returns error 9
+
+Use `logs/tpu/rev245-context-handoff.txt` as the authoritative handoff and `logs/tpu/rev245-new-context-prompt.txt` for a fresh context. The phone is safe with CP2A, zero TPU/Trusty/GSA modules, no mounts and no active watchdog. No inference or Frigate support exists.
+
+The stock CP3A HAL/service now completes `+0x08`, starts the compiler loop and opens `+0x18`. Guarded setup `x1=1,x2=0x100000000` reaches firmware; `tpu-hold` prevents `No more mailboxes available`. The next blocker is `Sync VII command failed, error_code=9` at `H+0x133241c`, before service READY and direct DGD0 capture. Analyze the guarded setup/KCI request and stock mailbox enable/version negotiation, then rebuild and independently review the next minimal change before a cold boot. Do not assume a DT mailbox property fixes it or continue into public registration.
+
+If startup does not return within five minutes, check for fastboot and use `fastboot reboot` after proving `product=cheetah` with the privately pinned serial, without flashing or changing slots. If not in fastboot and still silent, request attended recovery instead of guessing.
+
+## Rev 222 status (2026-11-26): owner-requested handoff, two helpers still absent
+
+The current standalone prompt is `logs/tpu/rev222-new-context-prompt.txt`; exact state and unreviewed implementation notes are in `logs/tpu/rev222-implementation-handoff.txt`. No rev222 phone operation or capture occurred and no execution GO exists. Only the shell-syntax-checked, unreviewed watchdog candidate was added; capture.gdb and run.sh remain absent, the full build/linked client/final manifests/runbook are pending, and all capture/execution/acceptance gates remain unrun. Finish and independently review the offline artifacts before any phone operation.
+
+## Rev 221 status (2026-11-25): persisted new-context handoff, no implementation or execution GO
+
+The current standalone prompt is `logs/tpu/rev221-new-context-prompt.txt`; the exact state, offline measurements and next sequence are in `logs/tpu/rev221-implementation-handoff.txt`. The owner requested continued work through a fully functional TPU and permits flashing the actual Pixel 7 Pro as necessary, but this does not bypass rev217 identity or the independent execution-review gate.
+
+No rev220/rev221 phone operation or capture occurred. `tools/tpu-cp3a-capture.gdb`, `tools/tpu-cp3a-run.sh` and `tools/tpu-cp3a-watchdog.sh` remain absent; the full build, linked client, final manifests/runbook and independent execution review remain pending. Complete those offline artifacts first. Only a reviewed capture yielding populated direct DGD0 plus identical embedded DGD0 can justify a separate registration/execution runbook; scalar 6, benchmark, corpus, invocation, soak and three-cold-boot acceptance remain separate later gates.
+
+## Rev 220 status (2026-11-25): capture implementation in progress, no execution GO
+
+Current handoff is `logs/tpu/rev220-implementation-state.txt`; new-context instructions are `logs/tpu/rev220-new-context-prompt.txt`. No rev220 phone command, firmware change, cold boot, service, capture, registration, inference or acceptance run has occurred. Rev220's design review was implementation GO only.
+
+Offline complete: exact five-image CP3A payload/APEX layout and manifest; payload parser and negative controls; capture-only client/property-shim syntax checks with `/opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang`. Client source hash `11c7a284cae39fd4130cdfe85f21ea156c0e9eeac4a2ce0412f9c695cd042d87`, props `b2de29edd3bf9e24fe30e6e8660a51c80fa2b4f1fbac99f1d4304149e433d004`, payload `f5e53cc178a181a142e589d3d718f5322d80203edabfff9df998d3305cb93fdf`, build script `2a1c0902479fad0206e361cf0b5bf51982ac0f98f8ac1b208716808a9cd38a4a`.
+
+Still required: create `tools/tpu-cp3a-capture.gdb`, `tools/tpu-cp3a-run.sh` and `tools/tpu-cp3a-watchdog.sh`; run full build/manifest/negative-control tests; write final DRAFT runbook; obtain fresh exact-artifact independent execution GO. Only then stage and use a true cold capture boot. Direct DGD0 and common DGC0 must pass rev219's exact gates before public registration; empty or mismatched data is a negative and no retry.
+
+## Rev 219 status (2026-11-24): cold NNAPI producer verified; design capture before registration
+
+`logs/tpu/rev219-cp3a-nnapi-producer-analysis.txt` proves a genuine model-derived DGD0 producer in CP3A cold NNAPI, correcting the initial chain. The compiler virtual call is H+0x153a358 -> H+0x1547b30, then H+0x15480ec -> H+0x1c85384 -> normal mode-zero H+0x1c856a0 -> H+0x1de5090. H+0x1de5090 consumes compiler graph/interpreter state; it is not a static empty-table writer. DGC0 carries the resulting embedded DGD0 into common pre-registration H+0x1538fc0; optional public model info is disengaged and NnapiModelInfo remains separate.
+
+Capture only: at H+0x1de52a0 read DGD0 pointer sp+0xd8 and length sp+0xc8 before teardown/copy, requiring cold LR load_bias+0x1c859bc. If proceeding, stop at H+0x1538fc0 with cold LR H+0x153a494 and correlate embedded DGD0 before H+0x13334fc. Empty/invalid output is a negative, never a registration retry. Proper stock NNAPI lifecycle reaches internal type-5 setup without Tachyon/GXP, but actual setup remains a runtime gate.
+
+Rev218 closes direct traditional empty-DGD0 registration (type 3 / zero-interpreter rejection); it does not close this distinct cold producer. Exact final ledgers supersede both earlier inconsistent identity tables. Next is offline capture-runbook implementation and independent review under rev217 identity requirements. No phone operation or inference has occurred.
+
 ## Rev 217 status (2026-11-24): factory reset authorized only after intrinsic cheetah identification
 
 The owner expanded authorization to flashing, resetting and factory resetting the actual Pixel 7 Pro (`logs/tpu/rev217-identity-and-factory-reset-authorization.txt`). Multiple devices may be attached, so IP/USB/attachment order is not identity. Every operation and every write/reset requires fresh intrinsic proof: Linux compatible `google,gs201-cheetah`, or fastboot `product=cheetah` plus privately pinned serial passed explicitly to every fastboot command. Stop without writing if uncertain. No serial or other identifier may be logged or committed.

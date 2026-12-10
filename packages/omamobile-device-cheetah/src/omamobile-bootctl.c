@@ -84,11 +84,15 @@
 #define DEVINFO_MIN_VERSION	0x00030003u	/* "only version 3.3+ supports A/B data" */
 
 /*
- * The only layout version this port has been checked against (Pixel 7 Pro,
- * cheetah, stock CP2A bootloader, devinfo 3.15). Writes refuse anything else.
+ * Layouts this port has been checked against: 3.15 (Pixel 7 Pro, cheetah,
+ * stock CP2A bootloader) and 3.19 (cloudripper-17.0-16466937, 2026-11-14).
+ * On 3.19 the slot array still decodes at 0x30-0x37 (U415: slot b read
+ * `01 04 00 00`, retry 1, active, not successful), and a write still touches
+ * only those eight bytes. Writes refuse anything else.
  */
 #define VERIFIED_VER_MAJOR	3
 #define VERIFIED_VER_MINOR	15
+#define VERIFIED_VER_MINOR_319	19
 
 /* devinfo is 8 KiB on cheetah; refuse anything absurdly large */
 #define MAX_REGION		(1024 * 1024)
@@ -151,6 +155,12 @@ static uint8_t *read_region(const char *path, size_t *len)
 	return buf;
 }
 
+static int verified_version(uint16_t maj, uint16_t min)
+{
+	return maj == VERIFIED_VER_MAJOR &&
+	       (min == VERIFIED_VER_MINOR || min == VERIFIED_VER_MINOR_319);
+}
+
 static int check_header(const uint8_t *d, int for_write)
 {
 	uint32_t magic = rd32(d + OFF_MAGIC);
@@ -163,7 +173,7 @@ static int check_header(const uint8_t *d, int for_write)
 		fprintf(stderr, "%s: devinfo version %u.%u has no A/B data (need 3.3+)\n", argv0, maj, min);
 		return -1;
 	}
-	if (for_write && (maj != VERIFIED_VER_MAJOR || min != VERIFIED_VER_MINOR)
+	if (for_write && !verified_version(maj, min)
 #ifdef OMAMOBILE_DEVINFO_EXTRA_MINOR
 	    && (maj != 3 || min != OMAMOBILE_DEVINFO_EXTRA_MINOR)
 #endif
@@ -222,7 +232,7 @@ static int cmd_dump(const char *path)
 	printf("devinfo: %s (%zu bytes)\n", path, len);
 	printf("magic:   0x%08x \"DEVI\"\n", rd32(d + OFF_MAGIC));
 	printf("version: %u.%u%s\n", rd16(d + OFF_VER_MAJOR), rd16(d + OFF_VER_MINOR),
-	       rd16(d + OFF_VER_MAJOR) == VERIFIED_VER_MAJOR && rd16(d + OFF_VER_MINOR) == VERIFIED_VER_MINOR
+	       verified_version(rd16(d + OFF_VER_MAJOR), rd16(d + OFF_VER_MINOR))
 	       ? " (verified layout)" : " (NOT the verified layout: read-only)");
 	for (int i = 0; i < DEVINFO_AB_SLOT_COUNT; i++)
 		print_slot(d, i);

@@ -28,6 +28,8 @@
 //   VII_BADDR    expected blob iova, hex (default 0 = accept and print)
 //   VII_COPY     HOSTFILE@OFFSET[,HOSTFILE@OFFSET...]: copied into the blob
 //                region before the commands (offset hex, blob-relative)
+//   VII_SCOPY    HOSTFILE@OFFSET[,HOSTFILE@OFFSET...]: copied into the global
+//                scratch after the setup (offset hex, scratch-relative)
 //   VII_CODE     element code u32 at +8 (default 5, the working setup's value)
 //   VII_T10      element byte +10 (default 11, the stock HAL's priority)
 //   VII_HOLD     seconds to stay alive after the last command (default 3)
@@ -74,6 +76,12 @@
 #define KCI_PAYLOAD "/sys/kernel/debug/edgetpu/janeiro/kci_payload"
 #define KCI_LOWMEM "/sys/kernel/debug/edgetpu/janeiro/kci_lowmem"
 typedef unsigned long size_t;
+
+/* VII_DGD0EARLY: the DGD0 page mapped before the 16 MiB scratch, at the top
+ * of the host window (U596). The firmware allocator owns the pages around
+ * the scratch; the top is outside its heap and the A32 may read it. */
+static unsigned char *g_dgd_page;
+static unsigned long g_dgd_dev;
 
 extern void __libc_init(void *, void *, int (*)(int, char **, char **), void *);
 extern int open(const char *, int, ...);
@@ -303,6 +311,74 @@ static void apply_patches(unsigned char *buf, long n) {
   }
 }
 
+/* VII_LOWPATCH=off:delta[:width],... writes the low page's physical base plus
+ * the graph offset plus delta at off, as a u32 (width 4) or u64 (8).
+ * VII_LOWSIZE=off:value,... writes a static u32. A DGD0 element's executable
+ * and model-info addresses are offsets into the graph, and the page's address
+ * is only known once the driver has allocated it (U585). */
+static void patch_low(unsigned char *buf, unsigned long n,
+                      unsigned long lphys, unsigned long goff) {
+  const char *c = getenv("VII_LOWPATCH");
+
+  while (c && *c) {
+    unsigned long off = 0, delta = 0, v;
+    int width = 8, i;
+
+    while (*c && *c != ':') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      off = off * 16 + (unsigned long)d;
+      c++;
+    }
+    if (*c != ':') return;
+    c++;
+    while (*c && *c != ':' && *c != ',') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      delta = delta * 16 + (unsigned long)d;
+      c++;
+    }
+    if (*c == ':') {
+      c++;
+      width = 0;
+      while (*c && *c != ',') {
+        int d = hexdig(*c);
+        if (d < 0) return;
+        width = width * 16 + d;
+        c++;
+      }
+    }
+    if (*c == ',') c++;
+    if (width != 4 && width != 8) continue;
+    v = lphys + goff + delta;
+    if (off + (unsigned long)width > n) continue;
+    for (i = 0; i < width; i++) buf[off + i] = (unsigned char)(v >> (8 * i));
+  }
+  c = getenv("VII_LOWSIZE");
+  while (c && *c) {
+    unsigned long off = 0, val = 0;
+    int i;
+
+    while (*c && *c != ':') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      off = off * 16 + (unsigned long)d;
+      c++;
+    }
+    if (*c != ':') return;
+    c++;
+    while (*c && *c != ',') {
+      int d = hexdig(*c);
+      if (d < 0) return;
+      val = val * 16 + (unsigned long)d;
+      c++;
+    }
+    if (*c == ',') c++;
+    if (off + 4 <= n)
+      for (i = 0; i < 4; i++) buf[off + i] = (unsigned char)(val >> (8 * i));
+  }
+}
+
 static long provision_payload(const char *path, unsigned off, int val,
                               unsigned long *phys) {
   static unsigned char buf[4096];
@@ -337,6 +413,203 @@ static long provision_payload(const char *path, unsigned off, int val,
 
 static long provision_phys(const char *path, unsigned long *phys) {
   return provision_payload(path, 0, -1, phys);
+}
+
+static int fmtdec(char *b, unsigned long v) {
+  char t[24];
+  int i = 0, j = 0;
+
+  do {
+    t[i++] = (char)('0' + (int)(v % 10));
+    v /= 10;
+  } while (v);
+  while (i) b[j++] = t[--i];
+  b[j++] = '\n';
+  return j;
+}
+
+/* Put a payload and a graph in one DMA32 page: the payload at offset 0, the
+ * graph at graph_off, with the payload's graph base (a u64 at VII_LOWGFIELD,
+ * default 0x64) set to the page's physical address + graph_off. The firmware
+ * reads both at their physical addresses, and a DMA32 page is above
+ * 0x11000000 in practice, which RegisterGraph's memory check requires (U567).
+ * The driver frees the old page on each kci_lowmem write, so the page is
+ * re-allocated until the allocator returns the same one; only then does the
+ * content name the address it is actually at. */
+static long provision_lowpage(int devfd, const char *payload_path,
+                              const char *graph_path, unsigned long graph_off,
+                              unsigned long *phys, unsigned long *payload_len) {
+  static unsigned char buf[8 * 1024 * 1024 + 0x1000];
+  unsigned long total, field = envhex("VII_LOWGFIELD", 0x64);
+  unsigned long field2 = envhex("VII_LOWGFIELD2", 0x74);
+  const char *dg = getenv("VII_LOWDGD0");
+  const char *dgdevs = getenv("VII_DGD0DEV");
+  unsigned char dgd[4096];
+  unsigned char *dgp = 0;
+  unsigned long dglen = 0, dgd_dev = 0;
+  char b[32];
+  long n, g, w;
+  int fd, i, tries;
+
+  n = slurp(payload_path, buf, 0x1000);
+  if (n <= 0) return -1;
+  if (graph_off < (unsigned long)n || graph_off >= sizeof(buf)) return -2;
+  g = slurp(graph_path, buf + graph_off, sizeof(buf) - graph_off);
+  if (g <= 0) return -3;
+  total = graph_off + (unsigned long)g;
+  if (field + 8 > (unsigned long)n) return -4;
+  if (field2 + 4 > (unsigned long)n) return -13;
+  if (dgdevs) {
+    /* The vector is already in a device-window scratch (0x101xxxxx):
+     * the driver's kci_scratch, filled through kci_payload/kci_send. Its
+     * length word is at dgd_dev and the DGD0 follows. */
+    dgd_dev = envhex("VII_DGD0DEV", 0) + envhex("VII_DGD0OFF", 0);
+    if (!dgd_dev) return -14;
+    put("vii: dgd0 device vector ");
+    puthex(dgd_dev);
+    put("\n");
+  } else if (dg) {
+    dglen = (unsigned long)slurp(dg, dgd, sizeof(dgd));
+    if (dglen == 0 || dglen + 4 > 0x1000) return -14;
+    if (g_dgd_page) {
+      dgp = g_dgd_page;
+      dgd_dev = g_dgd_dev;
+    } else {
+      dgp = mmap(0, 0x1000, 3, 0x22, -1, 0);
+      if ((long)dgp < 0) return -14;
+      if (map_buffer(devfd, dgp, 0x1000, &dgd_dev) != 0 || !dgd_dev) return -14;
+    }
+    for (i = 0; i < 4; i++) dgp[8 + i] = (unsigned char)(dglen >> (8 * i));
+    for (i = 0; i < (int)dglen; i++) dgp[12 + i] = dgd[i];
+    if (sync_buffer(devfd, dgd_dev, 0x1000) != 0) return -14;
+    put("vii: dgd0 page ");
+    puthex(dgd_dev);
+    put("\n");
+  }
+  *payload_len = (unsigned long)n;
+  *phys = 0;
+  for (tries = 0; tries < 10; tries++) {
+    unsigned long prev;
+
+    if (tries) {
+      unsigned long v = *phys + graph_off;
+
+      for (i = 0; i < 8; i++) buf[field + i] = (unsigned char)(v >> (8 * i));
+      patch_low(buf, total, *phys, graph_off);
+      if (dg || dgdevs) {
+        unsigned long vec = dgd_dev + (dgp ? 8 : 0);
+        unsigned long rel = vec - (*phys + field2);
+
+        /* The device window (0x101xxxxx) can be below the low page, so
+         * the field2 uoffset is negative; write its low 32 bits. Whether
+         * the firmware sign-extends it is the R8 question. */
+        put("vii: dgd0 field2 offset ");
+        puthex((unsigned long)(unsigned)rel);
+        put("\n");
+        for (i = 0; i < 4; i++) buf[field2 + i] = (unsigned char)(rel >> (8 * i));
+        if (dgp) {
+          unsigned long gphys = *phys + graph_off;
+
+          if (!envu("VII_DGD0NOFIX", 0)) {
+            unsigned long gsz = (unsigned long)g;
+            unsigned long midelta = envhex("VII_LOWMIDELTA", 0);
+            unsigned long misize = envhex("VII_LOWMISIZE", 0);
+            unsigned long ebase, esize;
+
+            if (midelta >= gsz) return -17;
+            ebase = gphys + midelta;
+            esize = misize ? misize : (gsz - midelta);
+            /* DGD0 file: element f2 Buffer base 0x48, size 0x50; entry f2
+             * Buffer base 0x7c, size 0x84. The old 0x44/0x4c wrote the
+             * graph base into the element size and left the base zero. */
+            for (i = 0; i < 8; i++) {
+              dgp[12 + 0x48 + i] = (unsigned char)(gphys >> (8 * i));
+              dgp[12 + 0x7c + i] = (unsigned char)(ebase >> (8 * i));
+            }
+            for (i = 0; i < 4; i++) {
+              dgp[12 + 0x50 + i] = (unsigned char)(gsz >> (8 * i));
+              dgp[12 + 0x84 + i] = (unsigned char)(esize >> (8 * i));
+            }
+          }
+          /* VII_DGDPATCH=off:delta[:width],...: write gphys+delta into the
+           * DGD0 at off (relative to the DGD0 start). The stock registration
+           * info repeats one Buffer per interpreter/cluster, so a three-
+           * cluster graph needs three element and three entry addresses. */
+          {
+            const char *dp = getenv("VII_DGDPATCH");
+
+            while (dp && *dp) {
+              unsigned long off = 0, delta = 0, v;
+              int width = 8;
+
+              while (*dp && *dp != ':') {
+                int hd = hexdig(*dp);
+                if (hd < 0) { dp = 0; break; }
+                off = off * 16 + (unsigned long)hd;
+                dp++;
+              }
+              if (!dp || *dp != ':') break;
+              dp++;
+              while (*dp && *dp != ':' && *dp != ',') {
+                int hd = hexdig(*dp);
+                if (hd < 0) { dp = 0; break; }
+                delta = delta * 16 + (unsigned long)hd;
+                dp++;
+              }
+              if (!dp) break;
+              if (*dp == ':') {
+                dp++;
+                width = 0;
+                while (*dp && *dp != ',') {
+                  int hd = hexdig(*dp);
+                  if (hd < 0) { dp = 0; break; }
+                  width = width * 16 + hd;
+                  dp++;
+                }
+                if (!dp) break;
+              }
+              if (*dp == ',') dp++;
+              if (width != 4 && width != 8) continue;
+              if (off + (unsigned long)width > dglen) continue;
+              v = gphys + delta;
+              for (i = 0; i < width; i++)
+                dgp[12 + off + i] = (unsigned char)(v >> (8 * i));
+            }
+          }
+          if (sync_buffer(devfd, dgd_dev, 0x1000) != 0) return -16;
+        }
+      }
+    }
+    fd = open(KCI_PAYLOAD, 1);
+    if (fd < 0) return -5;
+    w = write(fd, buf, total);
+    close(fd);
+    if (w != (long)total) return -6;
+    w = fmtdec(b, total);
+    fd = open(KCI_LOWMEM, 1);
+    if (fd < 0) return -7;
+    if (write(fd, b, (size_t)w) != w) {
+      close(fd);
+      return -8;
+    }
+    close(fd);
+    fd = open(KCI_LOWMEM, 0);
+    if (fd < 0) return -9;
+    w = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (w <= 0) return -10;
+    b[w] = 0;
+    prev = hexstr(b);
+    if (prev == (unsigned long)-1) return -11;
+    if (tries && prev == *phys) break;
+    *phys = prev;
+  }
+  if (tries == 10) return -12;
+  if (dg && dgp) {
+    for (i = 0; i < 4; i++) dgp[8 + i] = (unsigned char)(dglen >> (8 * i));
+    if (sync_buffer(devfd, dgd_dev, 0x1000) != 0) return -16;
+  }
+  return (long)total;
 }
 
 static unsigned ring_used(void) {
@@ -533,6 +806,22 @@ int main(int argc, char **argv) {
     put("\n");
   }
 
+  /* VII_DGD0EARLY: map the DGD0 page before the 16 MiB scratch. The
+   * firmware's allocator owns the pages around the scratch; the top of the
+   * host window is outside its heap, and the A32 can read that region. */
+  if (getenv("VII_LOWDGD0") && envu("VII_DGD0EARLY", 0)) {
+    g_dgd_page = mmap(0, 0x1000, 3, 0x22, -1, 0);
+    if ((long)g_dgd_page < 0) return 1;
+    for (i = 0; i < 0x1000; i++) g_dgd_page[i] = 0;
+    if (map_buffer(fd, g_dgd_page, 0x1000, &g_dgd_dev) != 0 || !g_dgd_dev) {
+      put("vii: dgd0 early map failed\n");
+      return 1;
+    }
+    put("vii: dgd0 early page ");
+    puthex(g_dgd_dev);
+    put("\n");
+  }
+
   /* The setup on its own page, mapped before the scratch and the blob, so a
    * failure can be told from one caused by the mappings after it (U545). */
   if (setup_first) {
@@ -719,6 +1008,126 @@ int main(int argc, char **argv) {
     }
   }
   g_patch_off = 0;
+
+  /* VII_LOWGRAPH=FILE@OFFSET: put the command payload and a graph in one
+   * physical DMA32 page (U567). */
+  if (getenv("VII_LOWGRAPH")) {
+    const char *c = getenv("VII_LOWGRAPH");
+    char path[128];
+    int p = 0, any = 0;
+    unsigned long goff = 0, lphys = 0, lplen = 0;
+    long n;
+
+    while (*c && *c != '@' && p < 127) path[p++] = *c++;
+    path[p] = 0;
+    if (*c == '@') {
+      c++;
+      while (*c) {
+        int d = hexdig(*c);
+        if (d < 0) break;
+        goff = goff * 16 + (unsigned long)d;
+        any = 1;
+        c++;
+      }
+    }
+    if (!any) goff = 0x1000;
+    n = provision_lowpage(fd, argc > 2 ? argv[2] : argv[1], path, goff,
+                          &lphys, &lplen);
+    if (n <= 0) {
+      put("vii: lowpage failed ");
+      putdec(n);
+      put("\n");
+      return 1;
+    }
+    put("vii: lowpage payload ");
+    puthex(lphys);
+    put(" graph ");
+    puthex(lphys + goff);
+    put(" bytes ");
+    putdec(n);
+    put("\n");
+    make_elem(elem, 0, t10, lphys, (unsigned)lplen);
+    submit_elem(fd, elem, lphys, (unsigned)lplen);
+    if (hold) usleep(hold * 1000000);
+    return 0;
+  }
+
+  /* VII_DUMP: did the firmware write into the global scratch? The setup's
+   * publisher allocated the app context from it, so a nonzero sum here means
+   * the firmware's accesses reach the host pages (U566). */
+  if (envu("VII_DUMP", 0)) {
+    unsigned long k, sum = 0, nz = 0, v;
+
+    for (k = 0; k < scratch_size; k++) {
+      sum += scratch[k];
+      if (scratch[k])
+        nz++;
+    }
+    put("vii: scratch sum ");
+    puthex(sum);
+    put(" nonzero ");
+    putdec((long)nz);
+    put(" first");
+    for (k = 0; k < 4; k++) {
+      v = scratch[k * 4] | (scratch[k * 4 + 1] << 8) |
+          (scratch[k * 4 + 2] << 16) | ((unsigned long)scratch[k * 4 + 3] << 24);
+      put(" ");
+      puthex(v);
+    }
+    put("\n");
+  }
+
+  /* Copy files into the global scratch: a type-3 graph must live where the
+   * firmware's memory manager can reach it, and the scratch is the one host
+   * region the setup published (U563). VII_SCOPY=HOSTFILE@OFFSET[, ...]. */
+  {
+    const char *c = getenv("VII_SCOPY");
+
+    while (c && *c) {
+      char path[128];
+      int p = 0;
+      unsigned long dst = 0;
+      long n;
+
+      while (*c && *c != '@' && *c != ',' && p < 127) path[p++] = *c++;
+      path[p] = 0;
+      if (*c != '@') break;
+      c++;
+      {
+        unsigned long v = 0;
+        int any = 0;
+        while (*c && *c != ',') {
+          int d;
+          if (*c >= '0' && *c <= '9') d = *c - '0';
+          else if (*c >= 'a' && *c <= 'f') d = *c - 'a' + 10;
+          else if (*c >= 'A' && *c <= 'F') d = *c - 'A' + 10;
+          else break;
+          v = v * 16 + (unsigned long)d;
+          any = 1;
+          c++;
+        }
+        dst = any ? v : 0;
+      }
+      if (*c == ',') c++;
+      if (dst >= scratch_size) {
+        put("vii: copy offset outside the scratch\n");
+        return 1;
+      }
+      n = slurp(path, scratch + dst, scratch_size - dst);
+      put("vii: scopy ");
+      put(path);
+      put(" -> scratch+");
+      puthex(dst);
+      put(" ");
+      putdec(n);
+      put(" bytes\n");
+      if (n <= 0) return 1;
+    }
+    if (envu("VII_SYNC", 1)) {
+      r = sync_buffer(fd, scratch_dev, (unsigned)scratch_size);
+      puterrno("vii: scratch sync", r);
+    }
+  }
 
   /* Copy the model (and anything else) into the blob region. */
   {

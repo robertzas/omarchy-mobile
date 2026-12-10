@@ -148,6 +148,10 @@ static const char tachyon_log_value[] = "3";
  * property above). Level 3 makes the DBA HAL log its session and setup path,
  * which is what tells a blocked createSession from a refused one (U284). */
 static const char darwinn_log_value[] = "3";
+/* The power HAL reads /vendor/etc/<vendor.powerhal.config>; stock init sets
+ * it to powerhint.json. With the default "1" it looked for /vendor/etc/1,
+ * aborted and segfaulted (TPU-STATUS D7). */
+static const char powerhal_config_value[] = "powerhint.json";
 
 static struct {
 	char name[32];
@@ -184,23 +188,34 @@ static const char *app_property(const char *name)
 	return 0;
 }
 
-int __system_property_get(const char *name, char *value)
+/* Every property reads "1" except these. */
+static const char *lookup(const char *name)
 {
-	const char *v = "1";
 	const char *app = app_property(name);
 
 	if (app)
-		v = app;
-	else if (name && is_name(name, "servicemanager.ready"))
-		v = "true";
-	else if (name && is_name(name, "ro.build.version.sdk"))
-		v = sdk_value;
-	else if (name && is_name(name, "ro.board.platform"))
-		v = get_platform_value();
-	else if (name && is_name(name, "vendor.tachyon.log_level"))
-		v = tachyon_log_value;
-	else if (name && is_name(name, "vendor.darwinn.log_level"))
-		v = darwinn_log_value;
+		return app;
+	if (!name)
+		return "1";
+	if (is_name(name, "servicemanager.ready"))
+		return "true";
+	if (is_name(name, "ro.build.version.sdk"))
+		return sdk_value;
+	if (is_name(name, "ro.board.platform"))
+		return get_platform_value();
+	if (is_name(name, "vendor.tachyon.log_level"))
+		return tachyon_log_value;
+	if (is_name(name, "vendor.darwinn.log_level"))
+		return darwinn_log_value;
+	if (is_name(name, "vendor.powerhal.config"))
+		return powerhal_config_value;
+	return "1";
+}
+
+int __system_property_get(const char *name, char *value)
+{
+	const char *v = lookup(name);
+
 	copy(value, v, 92);
 	return (int)str_len(v);
 }
@@ -213,22 +228,9 @@ const void *__system_property_find(const char *name)
 
 int __system_property_read_callback(const void *pi, void (*cb)(void *, const char *, const char *, uint32_t), void *cookie)
 {
-	const char *value = "1";
-	const char *app = app_property(last_name);
+	const char *value = lookup(last_name);
 
 	(void)pi;
-	if (app)
-		value = app;
-	else if (is_name(last_name, "servicemanager.ready"))
-		value = "true";
-	else if (is_name(last_name, "ro.build.version.sdk"))
-		value = sdk_value;
-	else if (is_name(last_name, "ro.board.platform"))
-		value = get_platform_value();
-	else if (is_name(last_name, "vendor.tachyon.log_level"))
-		value = tachyon_log_value;
-	else if (is_name(last_name, "vendor.darwinn.log_level"))
-		value = darwinn_log_value;
 	if (cb)
 		cb(cookie, last_name, value, 0);
 	return 0;

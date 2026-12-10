@@ -2,8 +2,8 @@
 /*
  * tpu-nnapi: drive the A17 Darwinn NNAPI HAL through the NNAPI runtime.
  *
- * Enumerates the devices the runtime sees, builds a small fully-quantized
- * ADD model, calls ANeuralNetworksCompilation_finish (the HAL's
+ * Enumerates the devices the runtime sees, builds a fully-quantized
+ * fully-connected model, calls ANeuralNetworksCompilation_finish (the HAL's
  * prepareModel, the setup producer), and tries one execution.
  *
  * Build (laptop, NDK):
@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef NNAPI_CACHE_DIR
+#define NNAPI_CACHE_DIR "/data/vendor/hal_neuralnetworks_darwinn"
+#endif
+
 static void fail(const char *what, int rc)
 {
 	fprintf(stderr, "FAIL %s rc=%d\n", what, rc);
@@ -32,11 +36,33 @@ int main(void)
 {
 	ANeuralNetworksDevice *devs[32];
 	uint32_t n = 0, i;
-	uint32_t dims[4] = { 1, 8, 8, 3 };
+	uint32_t input_dims[2] = { 1, 192 }, weight_dims[2] = { 1, 192 };
+	uint32_t bias_dims[1] = { 1 }, output_dims[2] = { 1, 1 };
 	ANeuralNetworksOperandType qt = {
 		.type = ANEURALNETWORKS_TENSOR_QUANT8_ASYMM,
-		.dimensionCount = 4,
-		.dimensions = dims,
+		.dimensionCount = 2,
+		.dimensions = input_dims,
+		.scale = 1.0f,
+		.zeroPoint = 0,
+	};
+	ANeuralNetworksOperandType wt = {
+		.type = ANEURALNETWORKS_TENSOR_QUANT8_ASYMM,
+		.dimensionCount = 2,
+		.dimensions = weight_dims,
+		.scale = 1.0f,
+		.zeroPoint = 0,
+	};
+	ANeuralNetworksOperandType bt = {
+		.type = ANEURALNETWORKS_TENSOR_INT32,
+		.dimensionCount = 1,
+		.dimensions = bias_dims,
+		.scale = 1.0f,
+		.zeroPoint = 0,
+	};
+	ANeuralNetworksOperandType ot = {
+		.type = ANEURALNETWORKS_TENSOR_QUANT8_ASYMM,
+		.dimensionCount = 2,
+		.dimensions = output_dims,
 		.scale = 1.0f,
 		.zeroPoint = 0,
 	};
@@ -49,8 +75,10 @@ int main(void)
 	};
 	ANeuralNetworksModel *model = NULL;
 	ANeuralNetworksCompilation *comp = NULL;
-	uint32_t in0, in1, act, out;
-	uint32_t ins[3], outs[1], inputs[2], outputs[1];
+	uint32_t in0, weights, bias, act, out;
+	uint32_t ins[4], outs[1], inputs[1], outputs[1];
+	uint8_t weight_values[192] = { [0 ... 191] = 1 };
+	int32_t bias_value = 0;
 	int32_t fused = ANEURALNETWORKS_FUSED_NONE;
 	int chosen = -1;
 	int rc;
@@ -113,34 +141,47 @@ int main(void)
 	if (rc)
 		fail("add in0", rc);
 	in0 = 0;
-	rc = ANeuralNetworksModel_addOperand(model, &qt);
+	rc = ANeuralNetworksModel_addOperand(model, &wt);
 	if (rc)
-		fail("add in1", rc);
-	in1 = 1;
+		fail("add weights", rc);
+	weights = 1;
+	rc = ANeuralNetworksModel_addOperand(model, &bt);
+	if (rc)
+		fail("add bias", rc);
+	bias = 2;
 	rc = ANeuralNetworksModel_addOperand(model, &at);
 	if (rc)
 		fail("add act", rc);
-	act = 2;
-	rc = ANeuralNetworksModel_addOperand(model, &qt);
+	act = 3;
+	rc = ANeuralNetworksModel_addOperand(model, &ot);
 	if (rc)
 		fail("add out", rc);
-	out = 3;
+	out = 4;
+	rc = ANeuralNetworksModel_setOperandValue(model, weights, weight_values,
+						  sizeof(weight_values));
+	if (rc)
+		fail("set weights", rc);
+	rc = ANeuralNetworksModel_setOperandValue(model, bias, &bias_value,
+						  sizeof(bias_value));
+	if (rc)
+		fail("set bias", rc);
 	rc = ANeuralNetworksModel_setOperandValue(model, act, &fused,
 						  sizeof(fused));
 	if (rc)
 		fail("set act", rc);
 	ins[0] = in0;
-	ins[1] = in1;
-	ins[2] = act;
+	ins[1] = weights;
+	ins[2] = bias;
+	ins[3] = act;
 	outs[0] = out;
-	rc = ANeuralNetworksModel_addOperation(model, ANEURALNETWORKS_ADD, 3,
+	rc = ANeuralNetworksModel_addOperation(model,
+					       ANEURALNETWORKS_FULLY_CONNECTED, 4,
 					       ins, 1, outs);
 	if (rc)
-		fail("add op", rc);
+		fail("fully connected op", rc);
 	inputs[0] = in0;
-	inputs[1] = in1;
 	outputs[0] = out;
-	rc = ANeuralNetworksModel_identifyInputsAndOutputs(model, 2, inputs, 1,
+	rc = ANeuralNetworksModel_identifyInputsAndOutputs(model, 1, inputs, 1,
 							   outputs);
 	if (rc)
 		fail("identify", rc);
@@ -158,9 +199,15 @@ int main(void)
 	}
 	printf("createForDevices rc=%d\n", rc);
 	if (rc == ANEURALNETWORKS_NO_ERROR && comp) {
+		uint8_t token[32] = { 0x6f, 0x6d, 0x61, 0x72, 0x63, 0x68, 0x79,
+				      0x2d, 0x66, 0x63, 0x2d, 0x31 };
+
 		rc = ANeuralNetworksCompilation_setPreference(
 			comp, ANEURALNETWORKS_PREFER_LOW_POWER);
 		printf("setPreference rc=%d\n", rc);
+		rc = ANeuralNetworksCompilation_setCaching(comp, NNAPI_CACHE_DIR,
+							token);
+		printf("setCaching(%s) rc=%d\n", NNAPI_CACHE_DIR, rc);
 		printf("calling Compilation_finish (prepareModel)...\n");
 		fflush(stdout);
 		rc = ANeuralNetworksCompilation_finish(comp);
@@ -171,34 +218,27 @@ int main(void)
 	/* The setup is the point; the execution is the bonus first inference. */
 	if (rc == ANEURALNETWORKS_NO_ERROR && comp) {
 		ANeuralNetworksExecution *ex = NULL;
-		static uint8_t a[192], b[192], o[192];
+		static uint8_t a[192], o[1];
 
 		rc = ANeuralNetworksExecution_create(comp, &ex);
 		printf("Execution_create rc=%d\n", rc);
 		if (rc == ANEURALNETWORKS_NO_ERROR && ex) {
-			unsigned sum = 0;
-
 			memset(a, 1, sizeof(a));
-			memset(b, 2, sizeof(b));
 			memset(o, 0, sizeof(o));
 			rc = ANeuralNetworksExecution_setInput(ex, 0, NULL, a,
 							       sizeof(a));
 			printf("setInput0 rc=%d\n", rc);
-			rc = ANeuralNetworksExecution_setInput(ex, 1, NULL, b,
-							       sizeof(b));
-			printf("setInput1 rc=%d\n", rc);
 			rc = ANeuralNetworksExecution_setOutput(ex, 0, NULL, o,
 								sizeof(o));
 			printf("setOutput rc=%d\n", rc);
 			rc = ANeuralNetworksExecution_compute(ex);
 			printf("compute rc=%d\n", rc);
 			if (rc == ANEURALNETWORKS_NO_ERROR) {
-				for (i = 0; i < sizeof(o); i++)
-					sum += o[i];
-				printf("out[0..7]=%u %u %u %u %u %u %u %u "
-				       "sum=%u (expect 576)\n",
-				       o[0], o[1], o[2], o[3], o[4], o[5], o[6],
-				       o[7], sum);
+				printf("out=%u (expect 6)\n", o[0]);
+				if (o[0] == 6)
+					printf("INFERENCE PASS\n");
+				else
+					return 4;
 			}
 			ANeuralNetworksExecution_free(ex);
 		}

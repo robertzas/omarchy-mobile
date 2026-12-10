@@ -3,11 +3,13 @@
 pkgname=omamobile-tpu
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omarchy Mobile Edge TPU report for the Pixel 7 Pro: the bring-up state, named honestly"
+pkgdesc="Omarchy Mobile Edge TPU stack and object detector service for the Pixel 7 Pro"
 arch=(aarch64)
 url="https://github.com/derekross/omarchy-mobile"
 license=(MIT)
-depends=(bash systemd coreutils)
+depends=(bash systemd coreutils kmod procps-ng python python-numpy python-pyzmq)
+makedepends=(gcc)
+checkdepends=(python-pydantic)
 
 check() {
   "$startdir/test/all"

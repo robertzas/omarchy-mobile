@@ -446,6 +446,12 @@ int ioctl(int fd, unsigned long req, ...)
 		} else if (m[1] == 0x100000 && !scratch_iova) {
 			scratch_iova = m[2];
 			scratch = mmap(0, m[1], 3, 1, fd, 0);
+			if ((long)scratch == -1) {
+				/* Some dmabufs have no CPU mapping. The IOVA is still valid;
+				 * do not zero 1 MiB at MAP_FAILED before the setup sync. */
+				scratch = 0;
+				put("dba scratch mmap unavailable\n");
+			}
 			put("dba scratch iova ");
 			puthex(scratch_iova);
 			put("\n");

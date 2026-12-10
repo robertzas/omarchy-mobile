@@ -36,6 +36,18 @@
 #                python with unicorn and pyelftools, ~/.cache/omamobile-venv;
 #                without it, the backup's copies are used, and a first
 #                install has none)
+#   Edge TPU     with --tpu MODEL.zip only (cheetah): tools/tpu-provision builds
+#                the TPU chroot omamobile-tpu runs from (Google's TPU runtime,
+#                compiler, firmware and services, our bionic shims and server,
+#                the detector model from MODEL.zip, the public
+#                coco_ssd_mobilenet_v1_1.0_quant_2018_06_29.zip) ->
+#                /var/lib/omamobile-tpu/{chroot,models} and the firmware to
+#                /usr/lib/firmware/updates/google. Only the CP2A.260705.006
+#                factory image is validated; it refuses a boot whose TPU stack
+#                has started, and an existing chroot unless --tpu-replace (kept
+#                as chroot.prev-DATE). Needs the Android NDK and a Python with
+#                ai_edge_litert (tools/tpu-provision --help). A dry run builds
+#                the tree and stops there
 # From the backup (--restore DIR; the one in use was made before the rename:
 # its paths use the old names and are mapped to the new):
 #   always       the modem's board id (var/lib/omamobile-vendor/modem/props.conf)
@@ -115,6 +127,7 @@ backup=""
 work=${XDG_CACHE_HOME:-$HOME/.cache}/omamobile-provision
 getprop=$HOME/android/reference/raven-stock/getprop.txt
 nv_backup=""
+tpu_model="" tpu_replace=0
 dry=0 skip_extract=0 fingerprint=0 restore_td=0 import_home=0 restore_config=0 restore_wifi=0 waves=0 keep=0 force=0 backup_given=0 first_given=0
 user="" factory="" device=cheetah
 PHONE_SSH=${PHONE_SSH:-$ROOT/tools/phone-ssh}
@@ -140,6 +153,8 @@ while (($#)); do
     -d) device=${2:?}; shift ;;
     --getprop) getprop=${2:?}; shift ;;
     --nv-backup) nv_backup=${2:?}; shift ;;
+    --tpu) tpu_model=${2:?}; shift ;;
+    --tpu-replace) tpu_replace=1 ;;
     -h|--help) awk 'NR > 2 && !/^#/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$ROOT/tools/phone-provision"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [[ -z $factory ]] || die "one factory image only"; factory=$1 ;;
@@ -164,8 +179,18 @@ if [[ $device == raven ]]; then
   ((waves)) && unsupported+=(--with-waves)
   ((force)) && unsupported+=(--force)
   ((backup_given)) && unsupported+=(--restore)
+  [[ -n $tpu_model ]] && unsupported+=(--tpu)
+  ((tpu_replace)) && unsupported+=(--tpu-replace)
   ((${#unsupported[@]} == 0)) || die "-d raven doesn't support ${unsupported[*]} (cheetah only)"
 fi
+
+((tpu_replace == 0)) || [[ -n $tpu_model ]] || die "--tpu-replace goes with --tpu MODEL.zip"
+if [[ -n $tpu_model ]]; then
+  ((skip_extract == 0)) || die "--tpu builds from the factory image: not with --skip-extract"
+  [[ -f $tpu_model ]] || die "--tpu: no $tpu_model (coco_ssd_mobilenet_v1_1.0_quant_2018_06_29.zip)"
+  tpu_model=$(readlink -f "$tpu_model")
+fi
+TPU_PROVISION=${TPU_PROVISION:-$ROOT/tools/tpu-provision}
 
 phone() { "$PHONE_SSH" "$@"; }
 
@@ -623,6 +648,24 @@ PY
     else
       DID+=("restored the fingerprint calibration and persist:/ss copies, not TD (service stopped, not started)")
     fi
+  fi
+fi
+
+if [[ -n $tpu_model ]]; then
+  say "Edge TPU chroot (tools/tpu-provision)"
+  tpu_args=(--factory "$factory" --model-zip "$tpu_model" -o "$W/tpu")
+  if ((dry)); then
+    # tpu-provision's own --dry-run still reads the phone; this one must not
+    tpu_args+=(--build-only)
+  elif ((tpu_replace)); then
+    tpu_args+=(--replace)
+  fi
+  PHONE_SSH=$PHONE_SSH "$TPU_PROVISION" "${tpu_args[@]}" || die "tools/tpu-provision failed (nothing after its last step was written)"
+  if ((dry)); then
+    note "would copy the TPU chroot, ssd-post.json and the firmware to the phone (tools/tpu-provision)"
+    DID+=("would provision the Edge TPU chroot")
+  else
+    DID+=("provisioned the Edge TPU chroot; on a fresh boot: systemctl start omamobile-tpu-detector")
   fi
 fi
 

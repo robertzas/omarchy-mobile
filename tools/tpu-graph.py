@@ -11,6 +11,7 @@ Examples:
   tools/tpu-graph.py inspect out/bench/graph-dgc0-fb.bin
   tools/tpu-graph.py inspect out/edgetpu-runtime/graph.bin --offset 8
   tools/tpu-graph.py scan out/bench/graph-cache.bin
+  tools/tpu-graph.py dgd0 out/tpu-client/direct-fc-compiler-output.bin --require-populated
   tools/tpu-graph.py compare out/bench/graph-dgc0.bin out/bench/graph-dgc0-fb.bin
 """
 import argparse
@@ -275,6 +276,184 @@ def cmd_verify(args):
     return 1 if errors else 0
 
 
+def table_vector(b, table, table_size, vt_off, nfields, index,
+                 element_size):
+    """Read a vector field within its table and the bounded input file."""
+    if index >= nfields:
+        return None
+    off = u16(b, vt_off + 4 + 2 * index)
+    if not off:
+        return None
+    if off + 4 > table_size:
+        raise ValueError(
+            f"field {index} offset {off} exceeds table size {table_size}")
+    at = table + off
+    target = at + u32(b, at)
+    if target < at or target % 4:
+        raise ValueError(
+            f"field {index} has invalid vector target {target} at {at}")
+    count = u32(b, target)
+    data_offset = target + 4
+    end = data_offset + count * element_size
+    if end > len(b):
+        raise ValueError(
+            f"field {index} vector at {target} has {count} elements of "
+            f"{element_size} bytes, beyond file size {len(b)}")
+    return {
+        "field": index,
+        "value_offset": at,
+        "offset": target,
+        "data_offset": data_offset,
+        "count": count,
+        "element_size": element_size,
+        "end": end,
+    }
+
+
+def inspect_interpreter(b, at, index):
+    table = at + u32(b, at)
+    vt = vtable(b, table)
+    if not vt:
+        raise ValueError(
+            f"interpreter {index} at {at} has no valid vtable at {table}")
+    vt_off, vt_size, table_size = vt
+    nfields = (vt_size - 4) // 2
+    result = {
+        "index": index,
+        "offset": at,
+        "table": table,
+        "vtable": vt_off,
+        "table_size": table_size,
+        "scalars": [],
+    }
+    for field in range(2):
+        if field >= nfields:
+            result["scalars"].append(None)
+            continue
+        off = u16(b, vt_off + 4 + 2 * field)
+        if off and off + 4 > table_size:
+            raise ValueError(
+                f"interpreter {index} scalar field {field} offset {off} "
+                f"exceeds table size {table_size}")
+        result["scalars"].append(u32(b, table + off) if off else None)
+    result["model"] = table_vector(b, table, table_size, vt_off, nfields,
+                                   2, 1)
+    return result
+
+
+def inspect_dgd0(path, offset):
+    with open(path, "rb") as f:
+        b = f.read()
+    if offset is None:
+        ident, _, root = ident_at(b, 0)
+        if ident == "DGD0" and root is not None:
+            offset = 0
+        else:
+            candidates = [m["offset"] - 4 for m in scan_markers(b)
+                          if m["marker"] == "DGD0" and m["offset"] >= 4]
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"expected one embedded DGD0, found {len(candidates)}; "
+                    "use --offset")
+            offset = candidates[0]
+    ident, idat, root = ident_at(b, offset)
+    if ident != "DGD0" or root is None:
+        raise ValueError(
+            f"offset {offset} is {ident!r}, not a rooted DGD0 flatbuffer")
+    table = offset + root
+    vt = vtable(b, table)
+    if not vt:
+        raise ValueError(f"DGD0 root at {table} has no valid vtable")
+    vt_off, vt_size, table_size = vt
+    nfields = (vt_size - 4) // 2
+    errors = []
+    vectors = []
+    for field in range(2):
+        try:
+            vectors.append(table_vector(b, table, table_size, vt_off,
+                                        nfields, field, 4))
+        except ValueError as exc:
+            errors.append(str(exc))
+            vectors.append(None)
+    interpreters = []
+    if vectors and vectors[0] is not None:
+        vector = vectors[0]
+        for index in range(vector["count"]):
+            at = vector["data_offset"] + 4 * index
+            try:
+                interpreters.append(inspect_interpreter(b, at, index))
+            except ValueError as exc:
+                errors.append(str(exc))
+    has_model_bytes = any(
+        item["model"] is not None and item["model"]["count"] > 0
+        for item in interpreters)
+    models_complete = bool(interpreters) and all(
+        item["model"] is not None and item["model"]["count"] > 0
+        for item in interpreters)
+    interpreters_populated = bool(vectors and vectors[0] is not None
+                                  and vectors[0]["count"] > 0)
+    registration_populated = bool(len(vectors) > 1
+                                  and vectors[1] is not None
+                                  and vectors[1]["count"] > 0)
+    populated = bool(interpreters_populated and registration_populated
+                     and models_complete and not errors)
+    return {
+        "path": path,
+        "size": len(b),
+        "sha256": hashlib.sha256(b).hexdigest(),
+        "offset": offset,
+        "identifier": ident,
+        "identifier_offset": idat,
+        "root_uoffset": root,
+        "root_table": table,
+        "vtable": vt_off,
+        "table_size": table_size,
+        "vectors": vectors,
+        "interpreters": interpreters,
+        "has_model_bytes": has_model_bytes,
+        "models_complete": models_complete,
+        "interpreters_populated": interpreters_populated,
+        "registration_populated": registration_populated,
+        "populated_candidate": populated,
+        "errors": errors,
+        "caveat": "strict structural candidate only; provenance and runtime "
+                  "acceptance remain unproven",
+    }
+
+
+def print_dgd0(data):
+    print(f"{data['path']}: {data['size']} B, sha256 {data['sha256']}")
+    print(f"DGD0 at {data['identifier_offset']}, root table "
+          f"{data['root_table']}, vtable {data['vtable']}")
+    for field, vector in enumerate(data["vectors"]):
+        if vector is None:
+            print(f"  field {field}: absent or invalid")
+        else:
+            print(f"  field {field}: {vector['count']} element(s) at "
+                  f"{vector['data_offset']}")
+    for item in data["interpreters"]:
+        model = item["model"]
+        model_size = "absent" if model is None else model["count"]
+        print(f"  interpreter {item['index']}: scalars {item['scalars']}, "
+              f"model bytes {model_size}")
+    for error in data["errors"]:
+        print(f"  ERROR: {error}")
+    print(f"interpreters_populated: {str(data['interpreters_populated']).lower()}")
+    print(f"registration_populated: {str(data['registration_populated']).lower()}")
+    print(f"models_complete: {str(data['models_complete']).lower()}")
+    print(f"populated_candidate: {str(data['populated_candidate']).lower()}")
+    print(data["caveat"])
+
+
+def cmd_dgd0(args):
+    data = inspect_dgd0(args.file, args.offset)
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print_dgd0(data)
+    return 1 if args.require_populated and not data["populated_candidate"] else 0
+
+
 def cmd_scan(args):
     with open(args.file, "rb") as f:
         b = f.read()
@@ -324,6 +503,15 @@ def main(argv):
     ve.add_argument("--depth", type=int, default=1)
     ve.add_argument("--json", action="store_true")
     ve.set_defaults(func=cmd_verify)
+
+    dg = sub.add_parser("dgd0", help="inspect DGD0 registration population")
+    dg.add_argument("file")
+    dg.add_argument("--offset", type=int, default=None,
+                    help="DGD0 flatbuffer base (default: auto-detect)")
+    dg.add_argument("--require-populated", action="store_true",
+                    help="require both root vectors and every interpreter model")
+    dg.add_argument("--json", action="store_true")
+    dg.set_defaults(func=cmd_dgd0)
 
     sc = sub.add_parser("scan", help="list graph identifier markers")
     sc.add_argument("file")

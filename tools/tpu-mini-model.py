@@ -105,7 +105,7 @@ def build_model(dtype_name="uint8"):
     else:
         input_type = tf.INT8
         dtype = np.int8
-    input_values = np.array([[1, 2, 3, 4]], dtype=dtype)
+    input_values = np.array([[37, 0, 0, 1]], dtype=dtype)
     weights = np.array([[16, -8, 4, 8]], dtype=np.int8)
     bias = np.array([0], dtype=np.int32)
 

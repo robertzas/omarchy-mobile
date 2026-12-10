@@ -17,6 +17,13 @@
 typedef unsigned long size_t;
 typedef long ssize_t;
 
+#ifndef SETUP_SCRATCH_IOVA
+#define SETUP_SCRATCH_IOVA 0
+#endif
+#ifndef SETUP_SCRATCH_SIZE
+#define SETUP_SCRATCH_SIZE 0x1000000UL
+#endif
+
 extern void __libc_init(void *, void *, int (*)(int, char **, char **), void *);
 extern int open(const char *, int, ...);
 extern void *mmap(void *, size_t, int, int, int, long);
@@ -31,8 +38,14 @@ extern void *dlopen(const char *, int);
 extern long syscall(long, ...);
 extern int ioctl(int, unsigned long, ...);
 extern char *getenv(const char *);
+extern int mallopt(int, int);
 extern int usleep(unsigned int);
 extern unsigned long strtoul(const char *, char **, int);
+extern void *memcpy(void *, const void *, size_t);
+extern int memcmp(const void *, const void *, size_t);
+
+/* serve mode, once ready: no per-call hook lines unless a call fails */
+static int g_quiet;
 
 // libdarwinn_hal.so is the stock NNAPI HAL runtime (self-contained: libc, libm,
 // libdl, liblog). Its only exported entry point returns a table of function
@@ -75,11 +88,21 @@ extern int DarwinnApi2_MemoryOptions_IsReplicated(void *);
 extern void DarwinnApi2_MemoryOptions_Free(void *);
 extern void *DarwinnApi2_AllocateBufferOptions(int, int);
 extern void DarwinnApi2_BufferOptions_Free(void *);
-extern long DarwinnApi2_BufferFactory_AllocateBuffer(void *, size_t, void *,
-                                                     void *,
+/* Checked against util 2026-12-02 (CP2A 90908694): AllocateBuffer forwards
+   (memory options, buffer options, size) to driver2::BufferFactory slot 0x20
+   (0x191408), which looks up the allocator from the MemoryOptions and calls
+   HostBufferAllocator::Allocate (0x109ba8) with (buffer options, size,
+   alignment). Buffer CopyTo/CopyFrom are memcpy of (size) bytes at (offset)
+   in the buffer (MallocBuffer 0x10d740/0x10d7f0). */
+extern long DarwinnApi2_BufferFactory_AllocateBuffer(void *factory,
+                                                     void *memory_options,
+                                                     void *buffer_options,
+                                                     size_t size,
                                                      DarwinnApi2Buffer **);
-extern long DarwinnApi2_Buffer_CopyFrom(DarwinnApi2Buffer *, const void *);
-extern long DarwinnApi2_Buffer_CopyTo(DarwinnApi2Buffer *, void *);
+extern long DarwinnApi2_Buffer_CopyFrom(DarwinnApi2Buffer *, const void *,
+                                        size_t size, size_t offset);
+extern long DarwinnApi2_Buffer_CopyTo(DarwinnApi2Buffer *, void *, size_t size,
+                                      size_t offset);
 extern void DarwinnApi2_Buffer_Free(DarwinnApi2Buffer *);
 extern long DarwinnApi2_VirtualDevice_CreateInferenceRequest(void *, void *,
                                                              void **);
@@ -89,13 +112,23 @@ extern long DarwinnApi2_InferenceRequest_AddOutput(void *, int,
                                                    DarwinnApi2Buffer *);
 extern void DarwinnApi2_InferenceRequest_Free(void *);
 extern long DarwinnApi2_VirtualDevice_Submit(void *, void *);
+/* util 0xf8154: x0 is CreateInferenceRequest's wrapper; calls Request::Wait. */
+extern long DarwinnApi2_Request_Wait(void *);
 extern long DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(
     void *, DarwinnApi2Buffer *, DarwinnApi2Buffer *, int, int, void **);
 extern long DarwinnApi2_VirtualDevice_RegisterGraph(void *, const void *,
                                                     size_t, const void *,
                                                     size_t, int, int, void **);
-extern void *DarwinnApi2_Graph_GetInputTensor(void *, int);
-extern void *DarwinnApi2_Graph_GetOutputTensor(void *, int);
+/* util 0xf3860/0xf38d8: status (graph, index, TensorInfo **out); the
+   TensorInfo is written through the third argument (D1, 2026-12-02). */
+extern long DarwinnApi2_Graph_GetInputTensor(void *, int, void **);
+extern long DarwinnApi2_Graph_GetOutputTensor(void *, int, void **);
+static void *graph_tensor(void *graph, int output, int index) {
+  void *ti = 0;
+  long st = output ? DarwinnApi2_Graph_GetOutputTensor(graph, index, &ti)
+                   : DarwinnApi2_Graph_GetInputTensor(graph, index, &ti);
+  return st ? 0 : ti;
+}
 extern size_t DarwinnApi2_TensorInfo_SizeBytes(void *);
 extern int DarwinnApi2_Graph_NumInputTensors(void *);
 extern int DarwinnApi2_Graph_NumOutputTensors(void *);
@@ -182,6 +215,7 @@ struct structors_array {
 };
 struct structors_array structors;
 
+#ifndef EDGETPU_RUN_HOST_TEST
 __attribute__((naked)) void _start(void) {
   __asm__ volatile(
       "mov x0, sp\n"
@@ -192,6 +226,7 @@ __attribute__((naked)) void _start(void) {
       "add x3, x3, :lo12:structors\n"
       "bl __libc_init\n");
 }
+#endif
 
 static void put(const char *s) {
   size_t n = 0;
@@ -274,8 +309,16 @@ int open(const char *path, int flags, ...) {
   }
   fd = real_open(path, flags, mode);
   if (fd >= 0 && streq(path, "/dev/edgetpu")) {
+    long r = 0;
+
     tpu_fd = fd;
-    long r = syscall(29, fd, 0xed1a, 0);
+    /* TPU_NO_CLIENT_WAKELOCK: leave the wakelock count to the runtime. The
+       extra reference kept the count above zero when util released its
+       wakelock on idle, so the firmware context never closed and util's
+       re-sent setup was refused ("Setup is already done", error 9; D3). With
+       tpu-hold keeping the power, util's release/acquire then only closes
+       and reopens the context. */
+    if (!getenv("TPU_NO_CLIENT_WAKELOCK")) r = syscall(29, fd, 0xed1a, 0);
     put("runtime wakelock on fd ");
     putdec(fd);
     put(": ");
@@ -341,15 +384,17 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {
   if (!real_mmap) real_mmap = dlsym((void *)-1, "mmap");
   r = real_mmap ? real_mmap(addr, len, prot, flags, fd, off)
                 : (void *)syscall(222, addr, len, prot, flags, fd, off);
-  put("mmap fd ");
-  putdec(fd);
-  put(" len ");
-  puthex(len);
-  put(" off ");
-  puthex((unsigned long)off);
-  put(" -> ");
-  puthex((unsigned long)r);
-  put("\n");
+  if (!g_quiet || (long)r == -1) {
+    put("mmap fd ");
+    putdec(fd);
+    put(" len ");
+    puthex(len);
+    put(" off ");
+    puthex((unsigned long)off);
+    put(" -> ");
+    puthex((unsigned long)r);
+    put("\n");
+  }
   if (fd > 0 && fd != 3 && len == 0x1000 && r && (long)r != -1) {
     g_setup_fd = fd;
     g_setup_user = r;
@@ -413,6 +458,11 @@ static const void *g_graph_bytes;
 static unsigned long g_graph_bytes_len;
 static unsigned long g_graph_phys;
 static unsigned long g_graph_iova;
+static int g_capture_only;
+/* TPU_IOVA_ONLY: pass every ioctl through unchanged. The physical-address
+   substitutions below predate the kernel that programs the TPU's PASID
+   contexts (2026-12-02); this mode tests the stock HAL's own IOVAs. */
+static int g_iova_only;
 
 // Log every runtime ioctl and its result, so a stall names the operation.
 static int (*real_ioctl)(int, unsigned long, ...);
@@ -427,6 +477,10 @@ int ioctl(int fd, unsigned long req, ...) {
   __builtin_va_start(ap, req);
   arg = __builtin_va_arg(ap, void *);
   __builtin_va_end(ap);
+  if (g_iova_only) {
+    r = real_ioctl ? real_ioctl(fd, req, arg) : syscall(29, fd, req, arg);
+    goto logged;
+  }
   /* The HAL's setup payload names its own 1 MiB scratch at 0xfff00000, which
      the publisher cannot use. Point it at the 16 MiB scratch mapped above. */
   /* The HAL maps its 1 MiB scratch first at 0xfff00000. Map ours just before
@@ -484,8 +538,8 @@ int ioctl(int fd, unsigned long req, ...) {
     put("\n");
     unsigned long sync[1] = {4};
     syscall(29, fd, 0x40086200, sync);
-    u[7] = g_scratch_iova;
-    u[8] = 0x1000000UL;
+    u[7] = SETUP_SCRATCH_IOVA ? SETUP_SCRATCH_IOVA : g_scratch_iova;
+    u[8] = SETUP_SCRATCH_SIZE;
     u[15] = 0xdeadbeefUL;
     sync[0] = 5;
     syscall(29, fd, 0x40086200, sync);
@@ -516,18 +570,19 @@ int ioctl(int fd, unsigned long req, ...) {
     }
     g_setup_patched = 1;
   }
-  if (req == 0x4020ed04 && arg && g_graph_phys) {
+  if ((req == 0x4020ed04 || req == 0x4028ed12) && arg && g_graph_phys) {
     unsigned long *um = arg;
     if (um[2] == g_graph_phys) {
       /* The HAL must see success when it releases the substituted address;
-         the driver can only unmap the original IOVA. */
+         the driver can only unmap the original IOVA. DMA-buf cleanup uses
+         EDGETPU_UNMAP_DMABUF (0x4028ed12), not UNMAP_BUFFER (0x4020ed04). */
       um[2] = g_graph_iova;
       graph_unmap = 1;
       put("graph payload unmap restored iova\n");
     }
   }
   r = real_ioctl ? real_ioctl(fd, req, arg) : syscall(29, fd, req, arg);
-  if (req == 0x4020ed04 && r == 0 && graph_unmap) {
+  if ((req == 0x4020ed04 || req == 0x4028ed12) && r == 0 && graph_unmap) {
     g_graph_phys = 0;
     g_graph_iova = 0;
   }
@@ -542,12 +597,14 @@ int ioctl(int fd, unsigned long req, ...) {
     if (m && m[2]) g_scratch_iova = m[2];
     g_scratch = 0;
   }
-  if (req == 0xc028ed11 && r == 0 && arg && g_graph_bytes) {
+  if (req == 0xc028ed11 && r == 0 && arg && g_graph_bytes &&
+      !g_capture_only) {
     unsigned long *m = arg;
     /* RegisterGraph's DIVE points inside this buffer (DWS0 is at +0x1d40
        for the mini DGC0). The firmware reads it through a low physical
-       address, not the ordinary high-IOVA mapping. */
-    if (m[1] == g_graph_bytes_len) {
+       address, not the ordinary high-IOVA mapping. The dmabuf allocation
+       is page-rounded even when the graph file is not. */
+    if (m[1] == ((g_graph_bytes_len + 0xfff) & ~0xfffUL)) {
       unsigned long phys = 0;
       if (low_alloc(g_graph_bytes, g_graph_bytes_len, &phys) == 0) {
         g_graph_iova = m[2];
@@ -580,6 +637,8 @@ int ioctl(int fd, unsigned long req, ...) {
       }
     }
   }
+logged:
+  if (g_quiet && r >= 0) return (int)r;
   put("ioctl fd ");
   putdec(fd);
   put(" req ");
@@ -3320,6 +3379,41 @@ static int mini_rc = -1;
 // virtual device (not the graph) to create the request, and the setters take
 // an opaque buffer handle directly (libedgetpu_util.so 0xf62bc, 0xf3a74,
 // 0xf3cb4 and 0xf6950).
+/* util's MemoryOptions is {u32 location, u8 coherent, u8 cached, u8 replicated}
+   (util 0xf7d5c-0xf7d74). Replicated only matters on multi-cluster parts; a
+   util-created Janeiro device offers none (F4), so fall back to the first. */
+extern int DarwinnApi2_MemoryOptions_GetLocation(void *);
+extern int DarwinnApi2_MemoryOptions_IsCoherent(void *);
+extern int DarwinnApi2_MemoryOptions_IsCached(void *);
+/* util 0xf7584: Buffer::MapToDevice() (MallocBuffer 0x10d3fc), no arguments.
+   A request with unmapped buffers fails "Buffer not mapped to device" (F6). */
+extern long DarwinnApi2_Buffer_MapToDevice(DarwinnApi2Buffer *);
+static void *pick_memory(void **supported, int count) {
+  int i, replicated;
+  void *pick = 0, *coherent = 0;
+
+  for (i = 0; i < count; i++) {
+    put("memory option ");
+    putdec(i);
+    put(": location ");
+    putdec(DarwinnApi2_MemoryOptions_GetLocation(supported[i]));
+    put(" coherent ");
+    putdec(DarwinnApi2_MemoryOptions_IsCoherent(supported[i]));
+    put(" cached ");
+    putdec(DarwinnApi2_MemoryOptions_IsCached(supported[i]));
+    put(" replicated ");
+    replicated = DarwinnApi2_MemoryOptions_IsReplicated(supported[i]);
+    putdec(replicated);
+    put("\n");
+    if (!pick && replicated) pick = supported[i];
+    if (!coherent && DarwinnApi2_MemoryOptions_IsCoherent(supported[i]))
+      coherent = supported[i];
+  }
+  if (!pick) pick = coherent;
+  if (!pick && count > 0) pick = supported[0];
+  return pick;
+}
+
 static int mini_inference(void *vd, void *graph) {
   static const unsigned char input[4] = {1, 2, 3, 4};
   DarwinnApi2Buffer *in = 0, *out = 0;
@@ -3335,62 +3429,123 @@ static int mini_inference(void *vd, void *graph) {
     return 1;
   }
   factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
+  put("mini: factory ");
+  puthex((unsigned long)factory);
+  put("\n");
   st = DarwinnApi2_BufferFactory_GetSupportedOptions(factory, &supported,
                                                      &count);
-  if (st) {
-    status("get memory options", st);
-    goto out;
-  }
-  for (i = 0; i < count; i++) {
-    if (DarwinnApi2_MemoryOptions_IsReplicated(supported[i])) {
-      memory = supported[i];
-      break;
-    }
-  }
+  status("mini: get memory options", st);
+  if (st) goto out;
+  put("mini: options ");
+  putdec(count);
+  put("\n");
+  memory = pick_memory(supported, count);
   if (!memory) {
     put("no replicated memory option\n");
     st = 1;
     goto out;
   }
   buffer_options = DarwinnApi2_AllocateBufferOptions(1, -1);
+  put("mini: buffer options ");
+  puthex((unsigned long)buffer_options);
+  put("\n");
   if (!buffer_options) goto out;
-  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, 4, memory,
-                                                buffer_options, &in);
-  if (st || !in) {
-    status("allocate input", st);
-    goto out;
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory, buffer_options,
+                                                4, &in);
+  status("mini: allocate input", st);
+  if (st || !in) goto out;
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory, buffer_options,
+                                                1, &out);
+  status("mini: allocate output", st);
+  if (st || !out) goto out;
+  /* TPU_CASES="a,b,c,d=e;...": one request per case on the same graph and
+     buffers. The output is pre-filled with 0xAA so an untouched buffer cannot
+     pass as a zero result. Default 37,0,0,1=6 holds for both mini models
+     (int8 and uint8: all zero points 0, round(0.01 * (16a - 8b + 4c + 8d))). */
+  {
+    const char *p = getenv("TPU_CASES");
+    int ncase = 0, npass = 0, mapped = 0;
+
+    if (!p || !*p) p = "37,0,0,1=6";
+    while (*p) {
+      long v[5];
+      int k;
+      unsigned char in4[4], sentinel = 0xaa;
+
+      for (k = 0; k < 5; k++) {
+        long sign = 1, n = 0;
+        while (*p == ' ' || *p == ',' || *p == '=') p++;
+        if (*p == '-') { sign = -1; p++; }
+        while (*p >= '0' && *p <= '9') n = n * 10 + (*p++ - '0');
+        v[k] = sign * n;
+      }
+      while (*p && *p != ';') p++;
+      if (*p == ';') p++;
+      for (k = 0; k < 4; k++) in4[k] = (unsigned char)v[k];
+      st = DarwinnApi2_Buffer_CopyFrom(in, in4, sizeof(in4), 0);
+      if (!st) st = DarwinnApi2_Buffer_CopyFrom(out, &sentinel, 1, 0);
+      status("mini: copy input", st);
+      if (st) goto out;
+      if (!mapped) {
+        st = DarwinnApi2_Buffer_MapToDevice(in);
+        status("mini: map input", st);
+        if (st) goto out;
+        st = DarwinnApi2_Buffer_MapToDevice(out);
+        status("mini: map output", st);
+        if (st) goto out;
+        mapped = 1;
+      }
+      st = DarwinnApi2_VirtualDevice_CreateInferenceRequest(vd, graph, &request);
+      status("create inference request", st);
+      if (st || !request) goto out;
+      st = DarwinnApi2_InferenceRequest_AddInput(request, 0, in);
+      if (!st) st = DarwinnApi2_InferenceRequest_AddOutput(request, 0, out);
+      status("add input/output", st);
+      if (st) goto out;
+      st = DarwinnApi2_VirtualDevice_Submit(vd, request);
+      status("submit inference", st);
+      if (st) goto out;
+      st = DarwinnApi2_Request_Wait(request);
+      status("wait inference", st);
+      if (st) goto out;
+      result = 0x55;
+      st = DarwinnApi2_Buffer_CopyTo(out, &result, 1, 0);
+      status("copy output", st);
+      if (st) goto out;
+      DarwinnApi2_InferenceRequest_Free(request);
+      request = 0;
+      ncase++;
+      put("case ");
+      putdec(ncase);
+      put(" input ");
+      for (k = 0; k < 4; k++) {
+        putdec(v[k]);
+        put(k < 3 ? "," : "");
+      }
+      put(" output ");
+      putdec((long)(signed char)result);
+      put(" (0x");
+      {
+        char h[3] = {"0123456789abcdef"[result >> 4],
+                     "0123456789abcdef"[result & 15], 0};
+        put(h);
+      }
+      put(") expected ");
+      putdec(v[4]);
+      if ((unsigned char)v[4] == result) {
+        npass++;
+        put(" ok\n");
+      } else {
+        put(" MISMATCH\n");
+      }
+    }
+    st = ncase > 0 && npass == ncase ? 0 : 1;
+    put("cases ");
+    putdec(npass);
+    put("/");
+    putdec(ncase);
+    put(st ? " INFERENCE FAIL\n" : " INFERENCE PASS\n");
   }
-  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, 1, memory,
-                                                buffer_options, &out);
-  if (st || !out) {
-    status("allocate output", st);
-    goto out;
-  }
-  st = DarwinnApi2_Buffer_CopyFrom(in, input);
-  if (st) {
-    status("copy input", st);
-    goto out;
-  }
-  st = DarwinnApi2_VirtualDevice_CreateInferenceRequest(vd, graph, &request);
-  status("create inference request", st);
-  if (st || !request) goto out;
-  st = DarwinnApi2_InferenceRequest_AddInput(request, 0, in);
-  status("add input", st);
-  if (st) goto out;
-  st = DarwinnApi2_InferenceRequest_AddOutput(request, 0, out);
-  status("add output", st);
-  if (st) goto out;
-  st = DarwinnApi2_VirtualDevice_Submit(vd, request);
-  status("submit inference", st);
-  if (st) goto out;
-  st = DarwinnApi2_Buffer_CopyTo(out, &result);
-  status("copy output", st);
-  if (st) goto out;
-  put("inference output ");
-  putdec(result);
-  put(" expected 6\n");
-  st = result == 6 ? 0 : 1;
-  put(st ? "INFERENCE FAIL\n" : "INFERENCE PASS\n");
 
 out:
   if (request) DarwinnApi2_InferenceRequest_Free(request);
@@ -3404,23 +3559,587 @@ out:
   return st ? 1 : 0;
 }
 
+/* TPU_INPUT=file: run a real graph. The file holds one or more frames of the
+   single input tensor (each SizeBytes long); every output tensor of every
+   frame is appended to TPU_OUTDIR/out<j>.bin (default /tmp/tpu-out). Outputs
+   are pre-filled with 0xAA before each request. TPU_REPEAT=n runs the frames
+   n times (files are written on the first pass only) and reports the
+   submit-to-wait time of every request. util 90908694: TensorInfo_Name 0xf4564
+   (strdup, FreeName = free), GetTensorShape(ti, int *n) 0xf461c,
+   GetTensorDataType 0xf45f8. */
+extern char *DarwinnApi2_TensorInfo_Name(void *);
+extern void DarwinnApi2_TensorInfo_FreeName(char *);
+extern int *DarwinnApi2_TensorInfo_GetTensorShape(void *, int *);
+extern void DarwinnApi2_TensorInfo_FreeTensorShape(int *);
+extern int DarwinnApi2_TensorInfo_GetTensorDataType(void *);
+extern int clock_gettime(int, void *);
+
+#define TENSOR_MAX 8
+
+static long now_us(void) {
+  long ts[2] = {0, 0};
+
+  clock_gettime(1 /* CLOCK_MONOTONIC */, ts);
+  return ts[0] * 1000000L + ts[1] / 1000L;
+}
+
+static void describe_tensor(const char *kind, int i, void *ti) {
+  char *name = DarwinnApi2_TensorInfo_Name(ti);
+  int n = 0, k;
+  int *shape = DarwinnApi2_TensorInfo_GetTensorShape(ti, &n);
+
+  put(kind);
+  putdec(i);
+  put(": ");
+  put(name ? name : "?");
+  put(" bytes ");
+  putdec((long)DarwinnApi2_TensorInfo_SizeBytes(ti));
+  put(" type ");
+  putdec(DarwinnApi2_TensorInfo_GetTensorDataType(ti));
+  put(" shape [");
+  for (k = 0; shape && k < n; k++) {
+    putdec(shape[k]);
+    put(k + 1 < n ? "," : "");
+  }
+  put("]\n");
+  if (shape) DarwinnApi2_TensorInfo_FreeTensorShape(shape);
+  if (name) DarwinnApi2_TensorInfo_FreeName(name);
+}
+
+static void out_path(char *dst, const char *dir, int j) {
+  int n = 0;
+
+  while (*dir && n < 200) dst[n++] = *dir++;
+  dst[n++] = '/';
+  dst[n++] = 'o';
+  dst[n++] = 'u';
+  dst[n++] = 't';
+  dst[n++] = (char)('0' + j);
+  dst[n++] = '.';
+  dst[n++] = 'b';
+  dst[n++] = 'i';
+  dst[n++] = 'n';
+  dst[n] = 0;
+}
+
+static int write_all(const char *path, const void *p, size_t len, int append) {
+  /* aarch64: O_WRONLY 1, O_CREAT 0100, O_TRUNC 01000, O_APPEND 02000 */
+  int fd = open(path, 01 | 0100 | (append ? 02000 : 01000), 0644);
+  const char *c = p;
+
+  if (fd < 0) return -1;
+  while (len) {
+    long w = write(fd, c, len);
+    if (w <= 0) {
+      close(fd);
+      return -1;
+    }
+    c += w;
+    len -= (size_t)w;
+  }
+  close(fd);
+  return 0;
+}
+
+static int tensor_inference(void *vd, void *graph) {
+  DarwinnApi2Buffer *in = 0, *out[TENSOR_MAX] = {0};
+  unsigned char *host[TENSOR_MAX] = {0}, *fill = 0;
+  size_t in_sz, out_sz[TENSOR_MAX], fill_sz = 0;
+  void *factory, *request = 0, *memory, *buffer_options = 0, **supported = 0;
+  const char *outdir = getenv("TPU_OUTDIR");
+  const char *rep = getenv("TPU_REPEAT");
+  void *frames = 0;
+  unsigned long frames_len = 0;
+  char path[256];
+  int ni, no, i, j, count = 0, nframes, repeat = 1, pass, f, nreq = 0;
+  long st = 1, t, tmin = -1, tmax = 0, tsum = 0;
+
+  if (!outdir || !*outdir) outdir = "/tmp/tpu-out";
+  if (rep && *rep) repeat = (int)strtoul(rep, 0, 10);
+  if (repeat < 1) repeat = 1;
+  ni = DarwinnApi2_Graph_NumInputTensors(graph);
+  no = DarwinnApi2_Graph_NumOutputTensors(graph);
+  put("tensor: inputs ");
+  putdec(ni);
+  put(" outputs ");
+  putdec(no);
+  put("\n");
+  if (ni != 1 || no < 1 || no > TENSOR_MAX) {
+    put("tensor: need one input and 1..8 outputs\n");
+    return 1;
+  }
+  {
+    void *ti = graph_tensor(graph, 0, 0);
+    if (!ti) {
+      put("tensor: no input tensor info\n");
+      return 1;
+    }
+    describe_tensor("input ", 0, ti);
+    in_sz = DarwinnApi2_TensorInfo_SizeBytes(ti);
+  }
+  for (j = 0; j < no; j++) {
+    void *ti = graph_tensor(graph, 1, j);
+    if (!ti) {
+      put("tensor: no output tensor info\n");
+      return 1;
+    }
+    describe_tensor("output ", j, ti);
+    out_sz[j] = DarwinnApi2_TensorInfo_SizeBytes(ti);
+    if (out_sz[j] > fill_sz) fill_sz = out_sz[j];
+  }
+  if (read_file(getenv("TPU_INPUT"), &frames, &frames_len)) {
+    put("tensor: cannot read TPU_INPUT\n");
+    return 1;
+  }
+  if (!in_sz || frames_len % in_sz) {
+    put("tensor: input file ");
+    putdec((long)frames_len);
+    put(" bytes is not a multiple of the input tensor\n");
+    return 1;
+  }
+  nframes = (int)(frames_len / in_sz);
+  put("tensor: frames ");
+  putdec(nframes);
+  put(" repeat ");
+  putdec(repeat);
+  put(" outdir ");
+  put(outdir);
+  put("\n");
+
+  fill = malloc(fill_sz);
+  if (!fill) return 1;
+  for (i = 0; i < (int)fill_sz; i++) fill[i] = 0xaa;
+  for (j = 0; j < no; j++) {
+    host[j] = malloc(out_sz[j]);
+    if (!host[j]) return 1;
+    out_path(path, outdir, j);
+    if (write_all(path, "", 0, 0)) {
+      put("tensor: cannot create ");
+      put(path);
+      put("\n");
+      return 1;
+    }
+  }
+
+  factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
+  st = DarwinnApi2_BufferFactory_GetSupportedOptions(factory, &supported, &count);
+  status("tensor: get memory options", st);
+  if (st) goto out;
+  memory = pick_memory(supported, count);
+  st = 1;
+  if (!memory) goto out;
+  buffer_options = DarwinnApi2_AllocateBufferOptions(1, -1);
+  if (!buffer_options) goto out;
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory, buffer_options,
+                                                in_sz, &in);
+  status("tensor: allocate input", st);
+  if (st || !in) goto out;
+  for (j = 0; j < no; j++) {
+    st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory,
+                                                  buffer_options, out_sz[j],
+                                                  &out[j]);
+    status("tensor: allocate output", st);
+    if (st || !out[j]) goto out;
+  }
+  st = DarwinnApi2_Buffer_MapToDevice(in);
+  for (j = 0; !st && j < no; j++) st = DarwinnApi2_Buffer_MapToDevice(out[j]);
+  status("tensor: map buffers", st);
+  if (st) goto out;
+
+  for (pass = 0; pass < repeat; pass++) {
+    for (f = 0; f < nframes; f++) {
+      st = DarwinnApi2_Buffer_CopyFrom(in, (char *)frames + (size_t)f * in_sz,
+                                       in_sz, 0);
+      for (j = 0; !st && j < no; j++)
+        st = DarwinnApi2_Buffer_CopyFrom(out[j], fill, out_sz[j], 0);
+      if (st) {
+        status("tensor: copy in", st);
+        goto out;
+      }
+      st = DarwinnApi2_VirtualDevice_CreateInferenceRequest(vd, graph, &request);
+      if (st || !request) {
+        status("tensor: create request", st);
+        st = 1;
+        goto out;
+      }
+      st = DarwinnApi2_InferenceRequest_AddInput(request, 0, in);
+      for (j = 0; !st && j < no; j++)
+        st = DarwinnApi2_InferenceRequest_AddOutput(request, j, out[j]);
+      if (st) {
+        status("tensor: add input/output", st);
+        goto out;
+      }
+      t = now_us();
+      st = DarwinnApi2_VirtualDevice_Submit(vd, request);
+      if (!st) st = DarwinnApi2_Request_Wait(request);
+      t = now_us() - t;
+      if (st) {
+        status("tensor: submit/wait", st);
+        goto out;
+      }
+      DarwinnApi2_InferenceRequest_Free(request);
+      request = 0;
+      nreq++;
+      tsum += t;
+      if (tmin < 0 || t < tmin) tmin = t;
+      if (t > tmax) tmax = t;
+      if (pass == 0) {
+        for (j = 0; j < no; j++) {
+          long left = 0, k;
+          st = DarwinnApi2_Buffer_CopyTo(out[j], host[j], out_sz[j], 0);
+          if (st) {
+            status("tensor: copy out", st);
+            goto out;
+          }
+          for (k = 0; k < (long)out_sz[j]; k++) left += host[j][k] == 0xaa;
+          out_path(path, outdir, j);
+          if (write_all(path, host[j], out_sz[j], 1)) {
+            put("tensor: write failed\n");
+            st = 1;
+            goto out;
+          }
+          put("frame ");
+          putdec(f);
+          put(" output ");
+          putdec(j);
+          put(" sentinel bytes left ");
+          putdec(left);
+          put("/");
+          putdec((long)out_sz[j]);
+          put("\n");
+        }
+      }
+      put("request ");
+      putdec(nreq);
+      put(" frame ");
+      putdec(f);
+      put(" us ");
+      putdec(t);
+      put("\n");
+    }
+  }
+  put("tensor: requests ");
+  putdec(nreq);
+  put(" us min ");
+  putdec(tmin);
+  put(" mean ");
+  putdec(nreq ? tsum / nreq : 0);
+  put(" max ");
+  putdec(tmax);
+  put("\ntensor: done\n");
+  st = 0;
+
+out:
+  if (request) DarwinnApi2_InferenceRequest_Free(request);
+  for (j = 0; j < TENSOR_MAX; j++)
+    if (out[j]) DarwinnApi2_Buffer_Free(out[j]);
+  if (in) DarwinnApi2_Buffer_Free(in);
+  if (buffer_options) DarwinnApi2_BufferOptions_Free(buffer_options);
+  if (supported) {
+    for (i = 0; i < count; i++) DarwinnApi2_MemoryOptions_Free(supported[i]);
+    DarwinnApi2_BufferFactory_FreeSupportedOptions(supported);
+  }
+  return st ? 1 : 0;
+}
+
+/* TPU_SERVE=1 (with TPU_INFER): a long-lived inference server for one graph.
+   Requests arrive on fd 3 and replies leave on fd 4; stdout/stderr stay the
+   log. All integers little-endian.
+     hello  "TPUS" u32 version(1) u32 input_bytes u32 n_outputs
+            u32 output_bytes[n_outputs]
+     request "TREQ" u64 seq u32 length  then length input bytes
+     reply   "TRSP" u64 seq i32 status u32 submit_wait_us
+            then, when status is 0, every output tensor in order
+   A request whose length is not input_bytes gets status -22 and no data; a
+   failed request ends the server after its reply (the caller starts a new
+   one). EOF on fd 3 ends it cleanly. Outputs are sentinel-filled before each
+   request so a request the TPU did not complete cannot pass as a result. */
+static int read_full(int fd, void *p, size_t n) {
+  char *c = p;
+
+  while (n) {
+    long r = read(fd, c, n);
+    if (r <= 0) return -1;
+    c += r;
+    n -= (size_t)r;
+  }
+  return 0;
+}
+
+static int write_full(int fd, const void *p, size_t n) {
+  const char *c = p;
+
+  while (n) {
+    long w = write(fd, c, n);
+    if (w <= 0) return -1;
+    c += w;
+    n -= (size_t)w;
+  }
+  return 0;
+}
+
+static void le32(unsigned char *b, unsigned v) {
+  b[0] = (unsigned char)v;
+  b[1] = (unsigned char)(v >> 8);
+  b[2] = (unsigned char)(v >> 16);
+  b[3] = (unsigned char)(v >> 24);
+}
+
+static unsigned rd32(const unsigned char *b) {
+  return b[0] | (unsigned)b[1] << 8 | (unsigned)b[2] << 16 | (unsigned)b[3] << 24;
+}
+
+static int serve_inference(void *vd, void *graph) {
+  DarwinnApi2Buffer *in = 0, *out[TENSOR_MAX] = {0};
+  unsigned char *host = 0, *fill = 0, *frame = 0, hdr[16 + 4 * TENSOR_MAX];
+  size_t in_sz, out_sz[TENSOR_MAX], fill_sz = 0, host_sz = 0, off;
+  void *factory, *request = 0, *memory, *buffer_options = 0, **supported = 0;
+  int ni, no, i, j, count = 0, nreq = 0;
+  long st = 1, t;
+
+  ni = DarwinnApi2_Graph_NumInputTensors(graph);
+  no = DarwinnApi2_Graph_NumOutputTensors(graph);
+  if (ni != 1 || no < 1 || no > TENSOR_MAX) {
+    put("serve: need one input and 1..8 outputs\n");
+    return 1;
+  }
+  {
+    void *ti = graph_tensor(graph, 0, 0);
+    if (!ti) return 1;
+    describe_tensor("input ", 0, ti);
+    in_sz = DarwinnApi2_TensorInfo_SizeBytes(ti);
+  }
+  for (j = 0; j < no; j++) {
+    void *ti = graph_tensor(graph, 1, j);
+    if (!ti) return 1;
+    describe_tensor("output ", j, ti);
+    out_sz[j] = DarwinnApi2_TensorInfo_SizeBytes(ti);
+    if (out_sz[j] > fill_sz) fill_sz = out_sz[j];
+    host_sz += out_sz[j];
+  }
+  fill = malloc(fill_sz);
+  host = malloc(host_sz);
+  frame = malloc(in_sz);
+  if (!fill || !host || !frame) return 1;
+  for (i = 0; i < (int)fill_sz; i++) fill[i] = 0xaa;
+
+  factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
+  st = DarwinnApi2_BufferFactory_GetSupportedOptions(factory, &supported, &count);
+  status("serve: get memory options", st);
+  if (st) goto out;
+  memory = pick_memory(supported, count);
+  st = 1;
+  if (!memory) goto out;
+  buffer_options = DarwinnApi2_AllocateBufferOptions(1, -1);
+  if (!buffer_options) goto out;
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory, buffer_options,
+                                                in_sz, &in);
+  if (st || !in) goto fail_alloc;
+  for (j = 0; j < no; j++) {
+    st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory,
+                                                  buffer_options, out_sz[j],
+                                                  &out[j]);
+    if (st || !out[j]) goto fail_alloc;
+  }
+  st = DarwinnApi2_Buffer_MapToDevice(in);
+  for (j = 0; !st && j < no; j++) st = DarwinnApi2_Buffer_MapToDevice(out[j]);
+  status("serve: map buffers", st);
+  if (st) goto out;
+
+  memcpy(hdr, "TPUS", 4);
+  le32(hdr + 4, 1);
+  le32(hdr + 8, (unsigned)in_sz);
+  le32(hdr + 12, (unsigned)no);
+  for (j = 0; j < no; j++) le32(hdr + 16 + 4 * j, (unsigned)out_sz[j]);
+  if (write_full(4, hdr, 16 + 4 * (size_t)no)) {
+    put("serve: cannot write hello\n");
+    st = 1;
+    goto out;
+  }
+  put("serve: ready\n");
+  g_quiet = !getenv("TPU_SERVE_VERBOSE");
+
+  for (;;) {
+    unsigned char rq[16], rs[20];
+    unsigned len;
+
+    if (read_full(3, rq, 16)) {
+      put("serve: end of requests after ");
+      putdec(nreq);
+      put("\n");
+      st = 0;
+      break;
+    }
+    if (memcmp(rq, "TREQ", 4)) {
+      put("serve: bad request magic\n");
+      st = 1;
+      break;
+    }
+    len = rd32(rq + 12);
+    memcpy(rs, "TRSP", 4);
+    memcpy(rs + 4, rq + 4, 8);
+    if (len != in_sz) {
+      /* drain the payload so the stream stays framed */
+      while (len) {
+        unsigned k = len > in_sz ? (unsigned)in_sz : len;
+        if (read_full(3, frame, k)) break;
+        len -= k;
+      }
+      le32(rs + 12, (unsigned)-22);
+      le32(rs + 16, 0);
+      if (write_full(4, rs, 20)) break;
+      continue;
+    }
+    if (read_full(3, frame, in_sz)) {
+      put("serve: short request\n");
+      st = 1;
+      break;
+    }
+    st = DarwinnApi2_Buffer_CopyFrom(in, frame, in_sz, 0);
+    for (j = 0; !st && j < no; j++)
+      st = DarwinnApi2_Buffer_CopyFrom(out[j], fill, out_sz[j], 0);
+    if (!st) {
+      st = DarwinnApi2_VirtualDevice_CreateInferenceRequest(vd, graph, &request);
+      if (!st && !request) st = 1;
+    }
+    if (!st) st = DarwinnApi2_InferenceRequest_AddInput(request, 0, in);
+    for (j = 0; !st && j < no; j++)
+      st = DarwinnApi2_InferenceRequest_AddOutput(request, j, out[j]);
+    t = now_us();
+    if (!st) st = DarwinnApi2_VirtualDevice_Submit(vd, request);
+    if (!st) st = DarwinnApi2_Request_Wait(request);
+    t = now_us() - t;
+    if (request) {
+      DarwinnApi2_InferenceRequest_Free(request);
+      request = 0;
+    }
+    for (j = 0, off = 0; !st && j < no; off += out_sz[j], j++)
+      st = DarwinnApi2_Buffer_CopyTo(out[j], host + off, out_sz[j], 0);
+    le32(rs + 12, (unsigned)(st ? (st > 0 ? st : -st) : 0));
+    le32(rs + 16, (unsigned)t);
+    if (write_full(4, rs, 20) || (!st && write_full(4, host, host_sz))) {
+      put("serve: reply write failed\n");
+      st = 1;
+      break;
+    }
+    if (st) {
+      status("serve: request failed", st);
+      break;
+    }
+    nreq++;
+  }
+
+out:
+  if (request) DarwinnApi2_InferenceRequest_Free(request);
+  for (j = 0; j < TENSOR_MAX; j++)
+    if (out[j]) DarwinnApi2_Buffer_Free(out[j]);
+  if (in) DarwinnApi2_Buffer_Free(in);
+  if (buffer_options) DarwinnApi2_BufferOptions_Free(buffer_options);
+  if (supported) {
+    for (i = 0; i < count; i++) DarwinnApi2_MemoryOptions_Free(supported[i]);
+    DarwinnApi2_BufferFactory_FreeSupportedOptions(supported);
+  }
+  return st ? 1 : 0;
+
+fail_alloc:
+  status("serve: allocate", st);
+  st = 1;
+  goto out;
+}
+
+// R30: register a complete graph container through the HAL-initialized inner
+// VirtualDevice. Keep AllocateBuffer's result opaque all the way through
+// CopyFrom, RegisterGraphByBuffer and Buffer_Free; it is not an inline
+// SharedPtr. Registration and tensor counts are the gate, so this path does
+// not create an inference request.
+static int hal_register_graph_by_buffer(void *vd, const void *model,
+                                        size_t model_len, void **graph_out) {
+  DarwinnApi2Buffer *buffer = 0;
+  void *factory = 0, *memory = 0, *buffer_options = 0, *graph = 0;
+  void **supported = 0;
+  int count = 0, i, rc = 1;
+  long st;
+
+  factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
+  if (!factory) {
+    put("hal buffer: no buffer factory\n");
+    goto out;
+  }
+  st = DarwinnApi2_BufferFactory_GetSupportedOptions(factory, &supported,
+                                                     &count);
+  if (st) {
+    status("hal buffer: get memory options", st);
+    goto out;
+  }
+  memory = pick_memory(supported, count);
+  if (!memory) {
+    put("hal buffer: no replicated memory option\n");
+    goto out;
+  }
+  buffer_options = DarwinnApi2_AllocateBufferOptions(1, -1);
+  if (!buffer_options) {
+    put("hal buffer: cannot allocate buffer options\n");
+    goto out;
+  }
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, memory, buffer_options,
+                                                model_len, &buffer);
+  status("hal buffer: allocate", st);
+  if (st || !buffer) goto out;
+  st = DarwinnApi2_Buffer_CopyFrom(buffer, model, model_len, 0);
+  status("hal buffer: copy from", st);
+  if (st) goto out;
+  st = DarwinnApi2_VirtualDevice_RegisterGraphByBuffer(vd, buffer, 0, 1, 0,
+                                                       &graph);
+  status("hal buffer: register graph", st);
+  DarwinnApi2_Buffer_Free(buffer);
+  buffer = 0;
+  if (st || !graph) goto out;
+
+  put("hal buffer: graph ");
+  puthex((unsigned long)graph);
+  put(" inputs ");
+  putdec(DarwinnApi2_Graph_NumInputTensors(graph));
+  put(" outputs ");
+  putdec(DarwinnApi2_Graph_NumOutputTensors(graph));
+  put("\n");
+  if (graph_out) *graph_out = graph;
+  rc = 0;
+
+out:
+  if (buffer) DarwinnApi2_Buffer_Free(buffer);
+  if (buffer_options) DarwinnApi2_BufferOptions_Free(buffer_options);
+  if (supported) {
+    for (i = 0; i < count; i++) DarwinnApi2_MemoryOptions_Free(supported[i]);
+    DarwinnApi2_BufferFactory_FreeSupportedOptions(supported);
+  }
+  return rc;
+}
+
 // Call into the stock HAL's function table (U7, U11). The AIDL service's main
 // calls entry[1] to create the LibDarwinnHal object and entry[3] with it, so
 // that pair is the HAL's own initialisation path; if any HAL call opens
 // /dev/edgetpu and sends the firmware setup the app runtime never sends, it is
 // in this path. "call N A0 A1 A2" reaches any other entry by index.
 static void halcall_mode(int argc, char **argv) {
-  void **t = hal_functions();
+  void **t;
   unsigned long h = 0, s = 0;
   long r;
 
+  if (argc > 2 && streq(argv[2], "buffer") &&
+      (argc < 4 || !argv[3][0])) {
+    mini_rc = 1;
+    put("usage: halcall buffer MODEL\n");
+    return;
+  }
+  t = hal_functions();
   put("hal table ");
   puthex((unsigned long)t);
   put(" version ");
   putdec((long)(unsigned)((unsigned *)t)[0]);
   put("\n");
   if (argc < 3) {
-    put("usage: halcall init | halcall call N [A0 A1 A2]\n");
+    put("usage: halcall init | halcall buffer MODEL | "
+        "halcall call N [A0 A1 A2]\n");
     return;
   }
   if (streq(argv[2], "init")) {
@@ -3441,8 +4160,10 @@ static void halcall_mode(int argc, char **argv) {
   // device path, the object entry[1] creates (the compiler spawner) at +0x10,
   // and an fd of -1. Passing zero there leaves the HAL's compiler_ null and
   // it aborts before RegisterGraphByBuffer (U615).
-  if (streq(argv[2], "device") || streq(argv[2], "infer")) {
+  if (streq(argv[2], "device") || streq(argv[2], "infer") ||
+      streq(argv[2], "buffer")) {
     int want_infer = streq(argv[2], "infer");
+    int want_buffer = streq(argv[2], "buffer");
     struct {
       unsigned version, flags;
       const char *path;
@@ -3453,7 +4174,7 @@ static void halcall_mode(int argc, char **argv) {
     long pr;
 
     unsigned long th;
-    if (want_infer) mini_rc = 1;
+    if (want_infer || want_buffer) mini_rc = 1;
 
     pr = ((long (*)(unsigned long *))t[1])(&h);
     status("entry[1]", pr);
@@ -3470,10 +4191,15 @@ static void halcall_mode(int argc, char **argv) {
     // Keep the device (and with it the group and the firmware) alive while the
     // log is read: the HAL sends its setup during the device's lifetime.
     if (!r && s) {
-      const char *mp = argc > 4 ? argv[4] : getenv("HAL_MODEL");
+      const char *mp = want_buffer
+                           ? argv[3]
+                           : (argc > 4 ? argv[4] : getenv("HAL_MODEL"));
       void *model = 0;
       unsigned long mlen = 0;
       void *graph = 0;
+      const char *mip = argc > 5 ? argv[5] : getenv("HAL_MODEL_INFO");
+      void *model_info = 0;
+      unsigned long model_info_len = 0;
       long st;
 
       if (!mp || !*mp) mp = "/vendor/etc/mini-fc-u8-dgc0.bin";
@@ -3492,17 +4218,30 @@ static void halcall_mode(int argc, char **argv) {
         put("\ninner device ");
         puthex((unsigned long)vd);
         put("\n");
+        if (!want_buffer && mip && *mip) {
+          if (read_file(mip, &model_info, &model_info_len)) {
+            put("cannot read HAL_MODEL_INFO\n");
+            return;
+          }
+          put("model info bytes ");
+          putdec((long)model_info_len);
+          put("\n");
+        }
         /* libedgetpu_util.so 0x13e558-0x13e670 rejects the explicit
            num_interpreters argument when it is non-positive. The stock HAL
            passes one (libdarwinn_hal.so 0x169e0c8). */
         g_graph_bytes = model;
         g_graph_bytes_len = mlen;
-        st = DarwinnApi2_VirtualDevice_RegisterGraph(vd, model, mlen, 0, 0, 1,
-                                                     0, &graph);
-        status("register graph", st);
-        put("graph ");
-        puthex((unsigned long)graph);
-        put("\n");
+        if (want_buffer) {
+          mini_rc = hal_register_graph_by_buffer(vd, model, (size_t)mlen, 0);
+        } else {
+          st = DarwinnApi2_VirtualDevice_RegisterGraph(
+              vd, model, mlen, model_info, model_info_len, 1, 0, &graph);
+          status("register graph", st);
+          put("graph ");
+          puthex((unsigned long)graph);
+          put("\n");
+        }
         if (graph || (want_infer && getenv("HAL_SECOND_MODEL"))) {
           if (graph) {
             put("inputs ");
@@ -3542,7 +4281,7 @@ static void halcall_mode(int argc, char **argv) {
                   putdec(i);
                   put(" bytes ");
                   putdec((long)DarwinnApi2_TensorInfo_SizeBytes(
-                      DarwinnApi2_Graph_GetInputTensor(second_graph, i)));
+                      graph_tensor(second_graph, 0, i)));
                   put("\n");
                 }
                 for (i = 0; i < no; i++) {
@@ -3550,7 +4289,7 @@ static void halcall_mode(int argc, char **argv) {
                   putdec(i);
                   put(" bytes ");
                   putdec((long)DarwinnApi2_TensorInfo_SizeBytes(
-                      DarwinnApi2_Graph_GetOutputTensor(second_graph, i)));
+                      graph_tensor(second_graph, 1, i)));
                   put("\n");
                 }
               }
@@ -3564,7 +4303,7 @@ static void halcall_mode(int argc, char **argv) {
         struct {
           long sec;
           long nsec;
-        } ts = {argc > 3 ? (long)argdec(argv[3]) : 20, 0};
+        } ts = {!want_buffer && argc > 3 ? (long)argdec(argv[3]) : 20, 0};
 
         put("holding the device open\n");
         syscall(101, &ts, 0); /* nanosleep */
@@ -3602,6 +4341,17 @@ static void halcall_mode(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+  g_capture_only = getenv("HAL_CAPTURE_ONLY") != 0;
+  g_iova_only = getenv("TPU_IOVA_ONLY") != 0;
+  /* bionic heap pointer tagging (TBI): a handle that loses its top byte on
+     the way back to free() aborts the process. M_BIONIC_SET_HEAP_TAGGING_LEVEL
+     (-204) to M_HEAP_TAGGING_LEVEL_NONE (0); a bring-up tool, not a runtime. */
+  if (getenv("TPU_NO_TAGGING")) {
+    put("heap tagging off: ");
+    putdec(mallopt(-204, 0));
+    put("\n");
+  }
+  if (g_iova_only) put("TPU_IOVA_ONLY: no address substitution\n");
   /* The preload harness runs its DBA flow on a thread and returns from its
      constructor; this keeps the process (and the thread) alive while it
      works. The constructor cannot hold the process itself: it runs under
@@ -3868,6 +4618,20 @@ int main(int argc, char **argv) {
   put("\n");
   if (!vd) return 1;
 
+  /* TPU_INFER: register with util's replicated memory option and buffer
+     options (NULL options fault in AllocateBuffer, F3), then run the mini
+     request. Every object here comes from libedgetpu_util.so; the HAL's
+     VirtualDevice (halcall) is the HAL's own static copy of the driver, and
+     util's C wrappers reach its buffer factory through mismatched vtable
+     slots (F2, 2026-12-02). */
+  if (getenv("TPU_INFER")) {
+    if (hal_register_graph_by_buffer(vd, model, (size_t)size, &graph) || !graph)
+      return 1;
+    if (getenv("TPU_SERVE")) return serve_inference(vd, graph);
+    if (getenv("TPU_INPUT")) return tensor_inference(vd, graph);
+    return mini_inference(vd, graph);
+  }
+
   put("call get buffer factory\n");
   factory = DarwinnApi2_VirtualDevice_GetBufferFactory(vd);
   put("buffer factory: ");
@@ -3876,7 +4640,7 @@ int main(int argc, char **argv) {
   if (!factory) return 1;
 
   put("call allocate buffer\n");
-  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, (size_t)size, 0, 0,
+  st = DarwinnApi2_BufferFactory_AllocateBuffer(factory, 0, 0, (size_t)size,
                                                &buffer);
   status("allocate status", st);
   put("buffer: ");
@@ -3885,7 +4649,7 @@ int main(int argc, char **argv) {
   if (!buffer) return 1;
 
   put("call copy\n");
-  st = DarwinnApi2_Buffer_CopyFrom(buffer, model);
+  st = DarwinnApi2_Buffer_CopyFrom(buffer, model, (size_t)size, 0);
   status("copy status", st);
 
   put("call register graph\n");

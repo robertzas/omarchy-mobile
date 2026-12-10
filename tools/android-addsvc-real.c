@@ -10,11 +10,15 @@
 // Build: clang --target=aarch64-linux-android30 -shared -fPIC -nostdlib \
 //          -fno-stack-protector -o libaddsvcreal.so android-addsvc-real.c
 
+#include <stdint.h>
+
 typedef struct AIBinder AIBinder;
 typedef struct AStatus AStatus;
 
 extern void *dlopen(const char *name, int flags);
 extern void *dlsym(void *handle, const char *symbol);
+extern char *getenv(const char *name);
+extern int strcmp(const char *a, const char *b);
 extern long write(int fd, const void *buf, unsigned long count);
 
 #define RTLD_NOW 2
@@ -81,4 +85,33 @@ AStatus *AServiceManager_addService(AIBinder *binder, const char *instance)
 	exc = status && code ? code(status) : -999;
 	mark(instance ? instance : "(null)", status, exc, status && ok ? ok(status) : -1);
 	return status;
+}
+
+/* LIBBINDER_NDK34 returns binder_status_t (0 on success), not AStatus *.
+ * Forward it so NNAPI IDevice is genuinely published. ADDSVC_INSTANCE adds
+ * the instance the NNAPI runtime is configured to find alongside google-edgetpu. */
+int AServiceManager_addServiceWithFlags(AIBinder *binder, const char *instance,
+					uint32_t flags)
+{
+	typedef int (*add_fn)(AIBinder *, const char *, uint32_t);
+	add_fn real = (add_fn)dlsym(libbinder(),
+				    "AServiceManager_addServiceWithFlags");
+	const char *forced = getenv("ADDSVC_INSTANCE");
+	int status, second = 0;
+
+	if (!real) {
+		put("ADDSVC-REAL no flags symbol\n");
+		return -1;
+	}
+	status = real(binder, instance, flags);
+	put("ADDSVC-REAL flags ");
+	puthex((unsigned long)(long)status);
+	/* Keep the stock google-edgetpu declaration usable while also publishing
+	 * the explicitly requested default for the NNAPI runtime. */
+	if (forced && forced[0] && strcmp(forced, instance)) {
+		second = real(binder, forced, flags);
+		put("ADDSVC-REAL default ");
+		puthex((unsigned long)(long)second);
+	}
+	return status ? status : second;
 }
